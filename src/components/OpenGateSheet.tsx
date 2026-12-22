@@ -9,6 +9,7 @@ import {
   PhotoFormat,
 } from '../types/camera';
 import {
+  ACCENT_THEMES,
   BITRATE_QUICK_STOPS,
   CODEC_META,
   DESQUEEZE_OPTIONS,
@@ -47,39 +48,44 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
   const mbPerMin = Math.round((bitrate * 60) / 8);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black text-white">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0c0c0f] text-white">
       <div
-        className="flex h-full w-full max-w-[520px] flex-col bg-black"
+        className="flex h-full w-full max-w-[520px] flex-col bg-[#0c0c0f]"
         role="dialog"
         aria-label="Camera settings"
       >
-        {/* Native Header: Back arrow · Camera settings · Info */}
+        {/* Expressive tonal header */}
         <header className="flex items-center justify-between px-4 py-3">
           <button
             type="button"
             onClick={onClose}
             aria-label="Close camera settings"
-            className="flex h-10 w-10 items-center justify-center rounded-full text-white hover:bg-white/10 transition-colors"
+            className="flex h-10 w-10 items-center justify-center rounded-full bg-[#18181d] border border-white/10 text-white hover:bg-[#222229] transition-colors"
           >
             <ArrowLeft className="h-5 w-5" />
           </button>
-          <h2 className="text-[19px] font-medium tracking-[-0.01em] text-white">
-            Camera settings
-          </h2>
+          <div className="flex flex-col items-center">
+            <h2 className="text-[18px] font-semibold tracking-[-0.01em] text-white">
+              {showInfo ? 'Camera diagnostics' : 'Settings'}
+            </h2>
+            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.0</span>
+          </div>
           <button
             type="button"
             onClick={() => setShowInfo((v) => !v)}
             aria-label="Hardware info"
-            className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
-              showInfo ? 'text-[#ffd60a] bg-white/10' : 'text-white hover:bg-white/10'
+            className={`flex h-10 w-10 items-center justify-center rounded-full border transition-colors ${
+              showInfo
+                ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--accent)]'
+                : 'bg-[#18181d] border-white/10 text-white hover:bg-[#222229]'
             }`}
           >
             <Info className="h-5 w-5" />
           </button>
         </header>
 
-        {/* Segmented 3-tab bar: Photo | Video | General */}
-        <div className="grid grid-cols-3 gap-2 px-4 py-1.5">
+        {/* Capsule Segmented 3-tab switcher */}
+        <div className="mx-4 my-1 grid grid-cols-3 gap-1 rounded-[22px] bg-[#15151a] border border-white/10 p-1">
           {(['photo', 'video', 'general'] as SettingsTab[]).map((tab) => {
             const active = activeTab === tab && !showInfo;
             const label = tab.charAt(0).toUpperCase() + tab.slice(1);
@@ -91,10 +97,10 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                   setShowInfo(false);
                   setActiveTab(tab);
                 }}
-                className={`h-10 rounded-[12px] text-[14px] transition-colors ${
+                className={`h-9 rounded-[18px] text-[13px] transition-colors ${
                   active
-                    ? 'bg-[#28282d] text-white font-semibold'
-                    : 'border border-white/12 text-white/60 hover:text-white'
+                    ? 'bg-[#2b2b33] text-[var(--accent)] font-semibold'
+                    : 'text-white/60 hover:text-white font-medium'
                 }`}
               >
                 {label}
@@ -580,10 +586,64 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
             </>
           ) : (
             <>
+              {/* Accent Theme Picker Card */}
+              <section className="rounded-[24px] bg-[#18181d] border border-white/10 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-[15px] font-semibold text-white">Accent theme</h3>
+                    <p className="text-[11px] text-white/50">
+                      Updates active controls, mode pill and settings
+                    </p>
+                  </div>
+                  <span className="rounded-[10px] bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-[10px] font-semibold text-[var(--accent)]">
+                    {ACCENT_THEMES.find((t) => t.id === settings.accentTheme)?.label ?? 'Amber'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-6 gap-2">
+                  {ACCENT_THEMES.map((theme) => {
+                    const selected = settings.accentTheme === theme.id;
+                    return (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        onClick={() => onUpdate({ accentTheme: theme.id })}
+                        className={`flex flex-col items-center gap-1.5 rounded-[14px] py-2.5 transition-colors border ${
+                          selected
+                            ? 'bg-white/10 border-[var(--accent)]'
+                            : 'bg-[#222229] border-transparent hover:bg-white/12'
+                        }`}
+                      >
+                        <span
+                          className={`h-5 w-5 rounded-full ${selected ? 'ring-2 ring-white' : ''}`}
+                          style={{ backgroundColor: theme.primary }}
+                        />
+                        <span
+                          className={`text-[10px] ${
+                            selected ? 'text-[var(--accent)] font-semibold' : 'text-white/60'
+                          }`}
+                        >
+                          {theme.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Group Selfie Auto-Wide Card */}
+              <section className="rounded-[24px] bg-[#18181d] border border-white/10 p-4">
+                <ToggleRow
+                  title="Group selfie auto-wide"
+                  subtitle="Auto-switch to wide (0.8× / 0.6×) when 2+ faces appear. Manual zoom overrides it."
+                  checked={settings.autoWideSelfie}
+                  onToggle={() => onUpdate({ autoWideSelfie: !settings.autoWideSelfie })}
+                />
+              </section>
+
               {/* Framing Guides & Grid Card */}
-              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-4">
+              <section className="rounded-[24px] bg-[#18181d] border border-white/10 p-4 space-y-4">
                 <div>
-                  <h3 className="text-[15px] font-medium text-white mb-2">Framing guide</h3>
+                  <h3 className="text-[15px] font-semibold text-white mb-2">Framing guide</h3>
                   <div className="grid grid-cols-5 gap-1.5">
                     {GUIDE_RATIOS.map((g) => (
                       <button
@@ -592,10 +652,10 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                         onClick={() =>
                           onUpdate({ guideRatio: g.id as GuideRatio, showCropCompare: false })
                         }
-                        className={`h-8 rounded-[8px] font-mono text-[10px] transition-colors ${
+                        className={`h-8 rounded-[10px] font-mono text-[10px] transition-colors ${
                           settings.guideRatio === g.id
-                            ? 'bg-[#ffd60a] text-black font-semibold'
-                            : 'bg-white/10 text-white/80'
+                            ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold'
+                            : 'bg-[#222229] text-white/80'
                         }`}
                       >
                         {g.label}
@@ -611,7 +671,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                       step={0.05}
                       value={settings.guideOpacity}
                       onChange={(e) => onUpdate({ guideOpacity: Number(e.target.value) })}
-                      className="flex-1 accent-[#ffd60a] h-1 bg-white/15 appearance-none rounded-full"
+                      className="flex-1 accent-[var(--accent)] h-1 bg-white/15 appearance-none rounded-full"
                     />
                     <span className="font-mono text-[10px] tabular-nums text-white w-8 text-right">
                       {Math.round(settings.guideOpacity * 100)}%
@@ -622,7 +682,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 <div className="h-px bg-white/8" />
 
                 <div>
-                  <h3 className="text-[15px] font-medium text-white mb-2">Gridlines</h3>
+                  <h3 className="text-[15px] font-semibold text-white mb-2">Gridlines</h3>
                   <div className="grid grid-cols-5 gap-1.5">
                     {(['NONE', 'THIRDS', 'GOLDEN', 'CROSSHAIR', 'DIAGONAL'] as GridOverlay[]).map(
                       (grid) => (
@@ -630,10 +690,10 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                           key={grid}
                           type="button"
                           onClick={() => onUpdate({ gridOverlay: grid })}
-                          className={`h-8 rounded-[8px] font-mono text-[9px] transition-colors ${
+                          className={`h-8 rounded-[10px] font-mono text-[9px] transition-colors ${
                             settings.gridOverlay === grid
-                              ? 'bg-[#ffd60a] text-black font-semibold'
-                              : 'bg-white/10 text-white/80'
+                              ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold'
+                              : 'bg-[#222229] text-white/80'
                           }`}
                         >
                           {grid === 'CROSSHAIR' ? 'CROSS' : grid === 'DIAGONAL' ? 'DIAG' : grid}
@@ -646,17 +706,17 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 <div className="h-px bg-white/8" />
 
                 <div>
-                  <h3 className="text-[15px] font-medium text-white mb-2">Anamorphic desqueeze</h3>
+                  <h3 className="text-[15px] font-semibold text-white mb-2">Anamorphic desqueeze</h3>
                   <div className="grid grid-cols-6 gap-1.5">
                     {DESQUEEZE_OPTIONS.map((d) => (
                       <button
                         key={d}
                         type="button"
                         onClick={() => onUpdate({ desqueeze: d as DesqueezeRatio })}
-                        className={`h-8 rounded-[8px] font-mono text-[10px] tabular-nums transition-colors ${
+                        className={`h-8 rounded-[10px] font-mono text-[10px] tabular-nums transition-colors ${
                           settings.desqueeze === d
-                            ? 'bg-[#ffd60a] text-black font-semibold'
-                            : 'bg-white/10 text-white/80'
+                            ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold'
+                            : 'bg-[#222229] text-white/80'
                         }`}
                       >
                         {d.toFixed(d % 1 === 0 ? 0 : 2)}×
@@ -667,7 +727,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
               </section>
 
               {/* Assists & Motion Card */}
-              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-3">
+              <section className="rounded-[24px] bg-[#18181d] border border-white/10 p-4 space-y-3">
                 <ToggleRow
                   title="Horizon level"
                   subtitle="Electronic balance line in the viewfinder"
@@ -690,10 +750,10 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                         key={z}
                         type="button"
                         onClick={() => onUpdate({ zebraLevel: z, zebras: true })}
-                        className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] tabular-nums ${
+                        className={`rounded-[8px] px-2.5 py-1 font-mono text-[10px] tabular-nums ${
                           settings.zebraLevel === z
-                            ? 'bg-[#ffd60a] text-black font-semibold'
-                            : 'bg-white/10 text-white/75'
+                            ? 'bg-[var(--accent)] text-[var(--accent-on)] font-semibold'
+                            : 'bg-[#222229] text-white/75'
                         }`}
                       >
                         {z}%
@@ -703,18 +763,22 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 </div>
               </section>
 
-              {/* Simple Changelog Card */}
-              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-2.5">
+              {/* What's new v0.4.0 */}
+              <section className="rounded-[24px] bg-[#18181d] border border-white/10 p-4 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-[15px] font-medium text-white">What&apos;s new</h3>
-                  <span className="font-mono text-[11px] text-[#ffd60a]">v0.3.0</span>
+                  <h3 className="text-[15px] font-semibold text-white">What&apos;s new</h3>
+                  <span className="rounded-[10px] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
+                    v0.4.0
+                  </span>
                 </div>
                 <ul className="space-y-1.5 text-[12px] text-white/65 leading-snug">
-                  <li>Removed manual contrast &amp; shadow lift curves so photos keep native shadows and highlights.</li>
-                  <li>New Natural (Open Camera-style) default processing with strict hardware mode checks.</li>
-                  <li>Added 4:3, 16:9, 1:1, and Full photo ratios plus 1440p, 1080p, and 720p 16:9 video sizes.</li>
-                  <li>Fixed top quick-utility strip overlap when manual controls are open.</li>
-                  <li>Horizon level now defaults to off for a cleaner viewfinder.</li>
+                  <li>Seamless animated 0.6× ↔ 1× lens transitions with crossfade.</li>
+                  <li>Front-camera wide detection + face-triggered group auto-wide.</li>
+                  <li>6 customizable accent color themes in General settings.</li>
+                  <li>Material 3–inspired tonal settings &amp; Open Camera–style icon.</li>
+                  <li>Upgraded ARRI LogC3, Sony S-Log3 &amp; Rec.2100 HLG video curves.</li>
+                  <li>Default video bitrate set to 30 Mbps HEVC.</li>
+                  <li>Consistent APK signing key so future updates install in place.</li>
                 </ul>
               </section>
             </>
@@ -748,11 +812,17 @@ function ToggleRow({
         <div className="text-[11px] text-white/50">{subtitle}</div>
       </div>
       <span
-        className={`flex h-[26px] w-[46px] shrink-0 items-center rounded-full p-[3px] transition-colors ${
-          checked ? 'bg-[#2e7dff] justify-end' : 'bg-white/22 justify-start'
+        className={`flex h-[30px] w-[52px] shrink-0 items-center rounded-full p-[4px] transition-colors ${
+          checked
+            ? 'bg-[var(--accent)] justify-end'
+            : 'bg-[#2e2e37] border border-white/20 justify-start'
         }`}
       >
-        <span className="h-5 w-5 rounded-full bg-white" />
+        <span
+          className={`rounded-full transition-all ${
+            checked ? 'h-[22px] w-[22px] bg-[var(--accent-on)]' : 'h-4 w-4 bg-white/85'
+          }`}
+        />
       </span>
     </button>
   );

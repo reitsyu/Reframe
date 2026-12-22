@@ -92,6 +92,8 @@ export interface SampleScene {
   defaultKelvin: number;
 }
 
+export type AccentTheme = 'amber' | 'glacier' | 'emerald' | 'coral' | 'iris' | 'mono';
+
 export interface CameraSettings {
   mode: CaptureMode;
   orientation: OrientationLayout;
@@ -141,6 +143,9 @@ export interface CameraSettings {
   aberrationMode: 'OFF' | 'FAST' | 'HQ';
   jpegQuality: 92 | 95 | 98 | 100;
   oisMode: 'OFF' | 'OPTICAL' | 'LOCKED';
+  // Appearance & Front Auto-Wide
+  accentTheme: AccentTheme;
+  autoWideSelfie: boolean;
   // Motion & Source
   animationsEnabled: boolean;
   useLiveCamera: boolean;

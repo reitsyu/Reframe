@@ -171,6 +171,8 @@ data class DetectedLens(
     val supportsFlash: Boolean,
     val supportsToneMapCurve: Boolean,
     val supportsHlg10: Boolean,
+    val supportsFaceDetect: Boolean,
+    val maxFaceDetectMode: Int,
     val supportedNrModes: IntArray,
     val supportedEdgeModes: IntArray,
     val supportedShadingModes: IntArray,
@@ -213,7 +215,7 @@ data class ManualExposureState(
     val oisEnabled: Boolean = true,
     val audioEnabled: Boolean = true,
     val videoProfile: VideoProfile = VideoProfile.STANDARD,
-    val videoBitrateMbps: Int = 50,
+    val videoBitrateMbps: Int = 30,
     // Photo aspect ratio & chosen resolution ("WxH", null = largest supported for aspect)
     val photoAspect: PhotoAspect = PhotoAspect.RATIO_4_3,
     val selectedPhotoSizeKey: String? = null,
@@ -258,6 +260,14 @@ class Camera2Engine(private val context: Context) {
     private var sessionGeneration: Int = 0
     @Volatile
     private var onCaptureSavedCallback: ((Uri, Boolean, String) -> Unit)? = null
+    @Volatile
+    var onFaceCountChanged: ((Int) -> Unit)? = null
+    @Volatile
+    private var lastFaceCount: Int = -1
+    @Volatile
+    private var lastFaceReportMs: Long = 0L
+    @Volatile
+    private var maxToneMapCurvePoints: Int = 32
     @Volatile
     private var pendingRawCaptureResult: TotalCaptureResult? = null
     @Volatile
@@ -333,6 +343,8 @@ class Camera2Engine(private val context: Context) {
         pendingRawImage = null
         pendingRawCaptureResult = null
         previewRequestBuilder = null
+        lastFaceCount = -1
+        onFaceCountChanged?.invoke(0)
     }
 
     /**
@@ -462,13 +474,40 @@ class Camera2Engine(private val context: Context) {
 
         val labeledBack = uniqueBack.sortedBy { it.eq35mm }.map(::labelBack)
 
-        val frontLenses = allFound
+        // Preserve distinct front lenses (e.g., 0.8x/0.6x wide selfie + 1.0x standard)
+        val frontCandidates = allFound
             .filter { it.facing == CameraCharacteristics.LENS_FACING_FRONT }
-            .sortedWith(compareBy<DetectedLens> { it.isProbed }.thenBy { it.physicalCameraId != null })
-            .take(1)
-            .map { it.copy(opticalMult = 1f, zoomLabel = "F") }
+            .sortedWith(
+                compareBy<DetectedLens> { it.isProbed }
+                    .thenBy { it.physicalCameraId != null }
+                    .thenByDescending { it.minZoom < 0.96f }
+                    .thenByDescending { it.maxOpenGateSize.width * it.maxOpenGateSize.height }
+            )
+        val uniqueFront = mutableListOf<DetectedLens>()
+        for (fl in frontCandidates) {
+            val dup = uniqueFront.any { existing ->
+                abs(existing.eq35mm - fl.eq35mm) <= 2 &&
+                    !(fl.minZoom < 0.96f && existing.minZoom >= 0.96f)
+            }
+            if (!dup) uniqueFront.add(fl)
+        }
+        val mainFrontEq = (uniqueFront.maxByOrNull { it.eq35mm }?.eq35mm ?: 24).toFloat().coerceAtLeast(16f)
+        val labeledFront = uniqueFront.sortedBy { it.eq35mm }.map { fl ->
+            if (uniqueFront.size <= 1) {
+                fl.copy(opticalMult = 1f, zoomLabel = "F")
+            } else {
+                val ratio = (fl.eq35mm / mainFrontEq).coerceIn(0.45f, 1.0f)
+                val rounded = when {
+                    ratio < 0.68f -> 0.6f
+                    ratio < 0.90f -> 0.8f
+                    else -> 1.0f
+                }
+                val lbl = if (rounded >= 0.95f) "1×" else String.format("%.1f×", rounded)
+                fl.copy(opticalMult = rounded, zoomLabel = lbl)
+            }
+        }
 
-        return labeledBack + frontLenses
+        return labeledBack + labeledFront
     }
 
     private fun <T> safeCharGet(chars: CameraCharacteristics, key: CameraCharacteristics.Key<T>): T? {
@@ -539,6 +578,14 @@ class Camera2Engine(private val context: Context) {
             supportsToneMapCurve -> VideoProfile.DIRECT_LOG
             else -> VideoProfile.STANDARD
         }
+
+        val faceDetectModes = safeCharGet(chars, CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES) ?: IntArray(0)
+        val maxFaceMode = when {
+            faceDetectModes.contains(CameraMetadata.STATISTICS_FACE_DETECT_MODE_FULL) -> CameraMetadata.STATISTICS_FACE_DETECT_MODE_FULL
+            faceDetectModes.contains(CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE) -> CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE
+            else -> CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF
+        }
+        val supportsFaceDetect = maxFaceMode != CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF
 
         val nrModes = safeCharGet(chars, CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0)
         val edgeModes = safeCharGet(chars, CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: IntArray(0)
@@ -655,6 +702,8 @@ class Camera2Engine(private val context: Context) {
             supportsFlash = supportsFlash,
             supportsToneMapCurve = supportsToneMapCurve,
             supportsHlg10 = supportsHlg10,
+            supportsFaceDetect = supportsFaceDetect,
+            maxFaceDetectMode = maxFaceMode,
             supportedNrModes = nrModes,
             supportedEdgeModes = edgeModes,
             supportedShadingModes = shadingModes,
@@ -763,6 +812,7 @@ class Camera2Engine(private val context: Context) {
         evRange = safeCharGet(chars, CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
         evStep = safeCharGet(chars, CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 3f)
         minFocusDistance = safeCharGet(chars, CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        maxToneMapCurvePoints = (safeCharGet(chars, CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 32).coerceIn(16, 64)
 
         val optimalPreview = pickOptimalPreviewSize(lens, exposure.photoAspect)
 
@@ -959,7 +1009,12 @@ class Camera2Engine(private val context: Context) {
                         }
                         captureSession = session
                         try {
-                            session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+                            val repeatingCb = if (lens.supportsFaceDetect && lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                                faceDetectCallback
+                            } else {
+                                null
+                            }
+                            session.setRepeatingRequest(builder.build(), repeatingCb, backgroundHandler)
                             onReady(previewSize)
                         } catch (e: Throwable) {
                             onError("Preview start failed: ${e.message}")
@@ -1278,12 +1333,36 @@ class Camera2Engine(private val context: Context) {
         }
     }
 
+    private val faceDetectCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult
+        ) {
+            val cb = onFaceCountChanged ?: return
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastFaceReportMs < 220L) return
+            val faces = try { result.get(CaptureResult.STATISTICS_FACES) } catch (_: Throwable) { null }
+            val count = faces?.size ?: 0
+            if (count != lastFaceCount) {
+                lastFaceCount = count
+                lastFaceReportMs = now
+                cb(count)
+            }
+        }
+    }
+
     fun updateExposure(exposure: ManualExposureState, mode: ReframeMode, lens: DetectedLens) {
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
         applyManualControls(builder, exposure, mode, lens)
         try {
-            session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+            val repeatingCb = if (lens.supportsFaceDetect && lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                faceDetectCallback
+            } else {
+                null
+            }
+            session.setRepeatingRequest(builder.build(), repeatingCb, backgroundHandler)
         } catch (_: Throwable) {
             // ignore
         }
@@ -1474,17 +1553,26 @@ class Camera2Engine(private val context: Context) {
             }
         }
 
+        // Enable hardware Face Detection on front camera for smart group-selfie auto-widen
+        if (lens.supportsFaceDetect && lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+            safeSet(builder, CaptureRequest.STATISTICS_FACE_DETECT_MODE, lens.maxFaceDetectMode)
+        } else {
+            safeSet(builder, CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF)
+        }
+
         // Clean Open Camera–style tone handling:
-        // NEVER override the phone ISP's adaptive tone curve in Photo/RAW or Rec.709 Video
-        // (manual linear curves make photos darker and lift shadows into noisy gray).
+        // NEVER override the phone ISP's adaptive tone curve in Photo/RAW or Rec.709 Video.
+        // In Video mode, apply mathematically researched Log transfer curves (LogC3 / S-Log3 / HLG)
+        // anchored strictly from (0,0) to (1,1) with monotonic clamping to avoid HAL artifacts.
         val useVideoLogCurve = mode == ReframeMode.VIDEO &&
             lens.supportsToneMapCurve &&
             (state.videoProfile == VideoProfile.FLAT ||
                 state.videoProfile == VideoProfile.DIRECT_LOG ||
-                state.videoProfile == VideoProfile.S_LOG_STYLE)
+                state.videoProfile == VideoProfile.S_LOG_STYLE ||
+                (state.videoProfile == VideoProfile.HLG10 && !lens.supportsHlg10))
 
         if (useVideoLogCurve) {
-            val curve = buildToneMapCurve(profile = state.videoProfile)
+            val curve = buildToneMapCurve(profile = state.videoProfile, maxPoints = maxToneMapCurvePoints)
             if (curve != null) {
                 try {
                     builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
@@ -1497,7 +1585,9 @@ class Camera2Engine(private val context: Context) {
 
         // Strict hardware-gated Camera2 ISP pipeline controls (resolve against supported modes)
         val nrInt = mapNrMode(resolveSupportedIspLevel(state.noiseReductionMode, lens.supportedNrModes, ::mapNrMode))
-        val edgeInt = mapEdgeMode(resolveSupportedIspLevel(state.edgeMode, lens.supportedEdgeModes, ::mapEdgeMode))
+        // Keep edge sharpening OFF during Log video recording to prevent halo ringing in grading
+        val desiredEdge = if (useVideoLogCurve) IspLevel.OFF else state.edgeMode
+        val edgeInt = mapEdgeMode(resolveSupportedIspLevel(desiredEdge, lens.supportedEdgeModes, ::mapEdgeMode))
         val shadingInt = mapShadingMode(resolveSupportedIspLevel(state.shadingMode, lens.supportedShadingModes, ::mapShadingMode))
         val hotPixelInt = mapHotPixelMode(resolveSupportedIspLevel(state.hotPixelMode, lens.supportedHotPixelModes, ::mapHotPixelMode))
         val aberrationInt = mapAberrationMode(resolveSupportedIspLevel(state.aberrationMode, lens.supportedAberrationModes, ::mapAberrationMode))
@@ -1522,19 +1612,71 @@ class Camera2Engine(private val context: Context) {
         }
     }
 
-    private fun buildToneMapCurve(profile: VideoProfile): TonemapCurve? {
-        val steps = 16
-        val points = FloatArray((steps + 1) * 2)
-        for (i in 0..steps) {
-            val x = i.toFloat() / steps.toFloat()
-            val y = when (profile) {
-                VideoProfile.FLAT -> (0.04f + 0.90f * x.pow(0.76f))
-                VideoProfile.DIRECT_LOG -> (0.06f + 0.88f * (ln(1f + x * 9f) / ln(10f)))
-                VideoProfile.S_LOG_STYLE -> (0.08f + 0.84f * (ln(1f + x * 18f) / ln(19f)))
+    /**
+     * Generates hardware-safe, strictly monotonic cinema transfer curves anchored at (0,0)->(1,1).
+     * Samples are denser in the shadows (t^1.65) to prevent banding in the toe region.
+     */
+    private fun buildToneMapCurve(profile: VideoProfile, maxPoints: Int): TonemapCurve? {
+        val count = maxPoints.coerceIn(16, 48)
+        val points = FloatArray(count * 2)
+        var prevY = 0f
+
+        // Precompute normalization endpoints so every curve cleanly spans [0.0, 1.0]
+        val rawEval: (Float) -> Float = { x ->
+            when (profile) {
+                VideoProfile.FLAT -> {
+                    // Gentle filmic power curve with soft linear shadow toe (avoids milky gray blacks)
+                    if (x < 0.025f) x * 2.1f else (0.0525f + 0.9475f * ((x - 0.025f) / 0.975f).pow(0.76f))
+                }
+                VideoProfile.DIRECT_LOG -> {
+                    // Exact ARRI LogC3 (EI 800) C0-continuous linear toe + base-10 log segment
+                    val cut = 0.010591f
+                    if (x <= cut) {
+                        5.367655f * x + 0.092809f
+                    } else {
+                        0.247190f * kotlin.math.log10(5.555556f * x + 0.052272f) + 0.385537f
+                    }
+                }
+                VideoProfile.S_LOG_STYLE -> {
+                    // Exact Sony S-Log3 C0-continuous linear toe + wide-latitude log segment
+                    val cut = 0.01125f
+                    if (x < cut) {
+                        (x * (171.210295f - 95f) / 0.01125f + 95f) / 1023f
+                    } else {
+                        (420f + kotlin.math.log10((x + 0.01f) / 0.19f) * 261.5f) / 1023f
+                    }
+                }
+                VideoProfile.HLG10 -> {
+                    // Rec.2100 HLG OETF fallback for devices without native 10-bit HLG stream
+                    val a = 0.17883277f
+                    val b = 0.28466892f
+                    val c = 0.55991073f
+                    if (x <= 1f / 12f) sqrt(3f * x) else (a * ln((12f * x - b).coerceAtLeast(1e-4f)) + c)
+                }
                 else -> x
             }
+        }
+
+        val y0 = rawEval(0f)
+        val y1 = rawEval(1f)
+        val denom = (y1 - y0).coerceAtLeast(0.001f)
+
+        for (i in 0 until count) {
+            val t = i.toFloat() / (count - 1).toFloat()
+            val x = when (i) {
+                0 -> 0f
+                count - 1 -> 1f
+                else -> t.pow(1.65f)
+            }
+            val normY = ((rawEval(x) - y0) / denom).coerceIn(0f, 1f)
+            val y = when (i) {
+                0 -> 0f
+                count - 1 -> 1f
+                else -> normY.coerceAtLeast(prevY).coerceIn(0f, 1f)
+            }
+            prevY = y
             points[i * 2] = x
-            points[i * 2 + 1] = y.coerceIn(0f, 1f)
+            points[i * 2 + 1] = y
         }
         return try {
             TonemapCurve(points, points, points)

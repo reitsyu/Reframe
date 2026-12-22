@@ -944,9 +944,9 @@ export default function App() {
     </div>
   );
 
-  // Iconic iOS Mode Carousel
+  // Mereframe / HyperOS pill Mode Carousel
   const ModeCarousel = (
-    <div className="flex items-center justify-center gap-6">
+    <div className="flex items-center justify-center gap-2 rounded-full bg-[#141418] p-1">
       {ALL_MODES.map((m) => {
         const active = settings.mode === m;
         return (
@@ -957,9 +957,9 @@ export default function App() {
               if (recording) return;
               updateSettings({ mode: m });
             }}
-            className={`text-[12px] tracking-[0.06em] whitespace-nowrap transition-colors duration-150 reframe-ease ${
+            className={`rounded-full px-3.5 py-1 text-[11px] tracking-[0.06em] whitespace-nowrap transition-colors duration-150 reframe-ease ${
               active
-                ? 'font-semibold text-[#ffd60a]'
+                ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
                 : 'font-medium text-white/60 hover:text-white/90'
             }`}
           >
@@ -1019,6 +1019,7 @@ export default function App() {
   return (
     <div
       data-motion={settings.animationsEnabled ? 'on' : 'off'}
+      data-accent={settings.accentTheme}
       className="flex h-full w-full flex-col overflow-hidden bg-black text-white"
     >
       {TopBar}

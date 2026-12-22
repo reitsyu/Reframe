@@ -2,6 +2,9 @@ package app.reframe.camera.ui
 
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -19,10 +23,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
@@ -64,22 +70,30 @@ private enum class SettingsTab(val label: String) {
     GENERAL("General")
 }
 
+private enum class BadgeKind {
+    CAMERA, SLIDERS, FRAME, FILM, SPEED, RATIO, SOUND, GRID, MOTION, PALETTE, FACES, INFO, SPARK
+}
+
 private object SettingsColors {
-    val Bg = Color(0xFF000000)
-    val Card = Color(0xFF17171A)
-    val TabActive = Color(0xFF28282D)
-    val TabBorder = Color(0x20FFFFFF)
-    val Divider = Color(0x14FFFFFF)
-    val Accent = Color(0xFFFFD60A)
-    val BlueToggle = Color(0xFF2E7DFF)
-    val Muted = Color(0x88FFFFFF)
-    val Subtle = Color(0x58FFFFFF)
-    val GoodGreen = Color(0xFF30D158)
+    val Bg = Color(0xFF0C0C0F)
+    val Surface = Color(0xFF18181D)
+    val SurfaceElevated = Color(0xFF222229)
+    val TabTrack = Color(0xFF15151A)
+    val TabActive = Color(0xFF2B2B33)
+    val Border = Color(0x16FFFFFF)
+    val Divider = Color(0x12FFFFFF)
+    val Ink = Color(0xFFF5F5F7)
+    val Muted = Color(0x98FFFFFF)
+    val Subtle = Color(0x60FFFFFF)
+    val GoodGreen = Color(0xFF34D399)
+    val GoodContainer = Color(0x2634D399)
 }
 
 /**
- * Full-screen tabbed Camera Settings screen modeled after clean native HyperOS/iOS camera preferences
- * with Photo (incl. full Camera2 WYSIWYG Processing) | Video | General sections and Camera ID diagnostics.
+ * Material 3–inspired expressive tonal Settings screen for Reframe.
+ * Keeps Photo (with clean Open Camera–style Camera2 ISP processing), Video (exact Log transfer curves
+ * & 30 Mbps default HEVC bitrate), and General (Accent Theme picker, Group Selfie Auto-Wide & diagnostics)
+ * organized into high-contrast rounded containers with vector badges.
  */
 @Composable
 fun SettingsSheet(
@@ -97,6 +111,9 @@ fun SettingsSheet(
     showProBarInPhoto: Boolean,
     volumeShutterEnabled: Boolean,
     keepScreenOn: Boolean,
+    autoWideSelfie: Boolean,
+    frontWideAvailable: Boolean,
+    accent: ReframeAccent,
     exposure: ManualExposureState,
     onSelectPreset: (OpenGatePreset) -> Unit,
     onSelectFps: (Int) -> Unit,
@@ -110,6 +127,8 @@ fun SettingsSheet(
     onToggleProBarInPhoto: () -> Unit,
     onToggleVolumeShutter: () -> Unit,
     onToggleKeepScreenOn: () -> Unit,
+    onToggleAutoWideSelfie: () -> Unit,
+    onSelectAccent: (ReframeAccent) -> Unit,
     onUpdateExposure: (ManualExposureState) -> Unit,
     onToggleOis: () -> Unit,
     onToggleAudio: () -> Unit,
@@ -131,9 +150,13 @@ fun SettingsSheet(
             .statusBarsPadding()
             .displayCutoutPadding()
             .navigationBarsPadding()
-            .clickable(enabled = false) {}
+            .clickable(
+                enabled = true,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {}
     ) {
-        // Header bar: Back arrow · Camera settings · Info (i)
+        // Expressive top bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -143,55 +166,83 @@ fun SettingsSheet(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
+                    .background(SettingsColors.Surface)
+                    .border(0.75.dp, SettingsColors.Border, CircleShape)
                     .clickable(onClick = onClose),
                 contentAlignment = Alignment.Center
             ) {
-                BackArrowIcon(modifier = Modifier.size(22.dp), color = Color.White)
+                BackArrowIcon(modifier = Modifier.size(20.dp), color = SettingsColors.Ink)
             }
-            BasicText(
-                text = if (showLensInfo) "Camera diagnostics" else "Camera settings",
-                style = TextStyle(
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Medium
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                BasicText(
+                    text = if (showLensInfo) "Camera diagnostics" else "Settings",
+                    style = TextStyle(
+                        color = SettingsColors.Ink,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.2).sp
+                    )
                 )
-            )
+                BasicText(
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.0",
+                    style = TextStyle(
+                        color = SettingsColors.Subtle,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp
+                    )
+                )
+            }
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
+                    .background(if (showLensInfo) accent.container else SettingsColors.Surface)
+                    .border(
+                        width = 0.75.dp,
+                        color = if (showLensInfo) accent.primary else SettingsColors.Border,
+                        shape = CircleShape
+                    )
                     .clickable { showLensInfo = !showLensInfo },
                 contentAlignment = Alignment.Center
             ) {
                 InfoCircleIcon(
-                    modifier = Modifier.size(22.dp),
-                    color = if (showLensInfo) SettingsColors.Accent else Color.White
+                    modifier = Modifier.size(20.dp),
+                    color = if (showLensInfo) accent.primary else SettingsColors.Ink
                 )
             }
         }
 
-        // Segmented 3-Tab Switcher: Photo | Video | General
+        // Capsule Segmented Tab Switcher (Material 3 tonal track + raised indicator)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(SettingsColors.TabTrack)
+                .border(0.75.dp, SettingsColors.Border, RoundedCornerShape(22.dp))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             SettingsTab.entries.forEach { tab ->
                 val selected = tab == activeTab && !showLensInfo
+                val bg by animateColorAsState(
+                    targetValue = if (selected) SettingsColors.TabActive else Color.Transparent,
+                    animationSpec = tween(if (animationsEnabled) 160 else 0),
+                    label = "tabBg"
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (selected) accent.primary else SettingsColors.Muted,
+                    animationSpec = tween(if (animationsEnabled) 160 else 0),
+                    label = "tabFg"
+                )
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) SettingsColors.TabActive else Color.Transparent)
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) Color.Transparent else SettingsColors.TabBorder,
-                            shape = RoundedCornerShape(12.dp)
-                        )
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(bg)
                         .clickable {
                             showLensInfo = false
                             activeTab = tab
@@ -201,22 +252,22 @@ fun SettingsSheet(
                     BasicText(
                         text = tab.label,
                         style = TextStyle(
-                            color = if (selected) Color.White else SettingsColors.Muted,
-                            fontSize = 14.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            color = fg,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                         )
                     )
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(scroll)
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (showLensInfo) {
@@ -224,6 +275,7 @@ fun SettingsSheet(
                     activeLens = activeLens,
                     rawDiagnostics = rawDiagnostics,
                     reportedCameraIds = reportedCameraIds,
+                    accent = accent,
                     onForceSelectLens = { lens ->
                         onForceSelectLens(lens)
                         showLensInfo = false
@@ -233,8 +285,8 @@ fun SettingsSheet(
             } else {
                 when (activeTab) {
                     SettingsTab.PHOTO -> {
-                        // Photo Aspect Ratio & Real Resolution Card (supports more than 4:3 Open Gate!)
-                        SettingsCard {
+                        // Photo Aspect Ratio & Resolution
+                        TonalSettingsCard {
                             val activeAspect = exposure.photoAspect
                             val aspectSizes = remember(activeLens?.key, activeAspect) {
                                 activeLens?.let { Camera2Engine.companionPhotoSizesForAspect(it, activeAspect) }
@@ -247,26 +299,29 @@ fun SettingsSheet(
                                 } ?: aspectSizes.firstOrNull()
                                 if (chosen != null) {
                                     val mp = (chosen.width.toLong() * chosen.height.toLong()) / 1_000_000f
-                                    "${chosen.width}×${chosen.height} · ${String.format("%.1f", mp)}MP"
+                                    "${chosen.width}×${chosen.height} · ${String.format("%.1f", mp)} MP"
                                 } else {
                                     activeAspect.label
                                 }
                             }
 
-                            CardHeaderRow("Photo aspect & size", activeAspect.label)
-                            BasicText(
-                                text = currentSizeLabel,
-                                style = TextStyle(color = SettingsColors.Muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                            CardTitleHeader(
+                                kind = BadgeKind.CAMERA,
+                                title = "Aspect & resolution",
+                                subtitle = currentSizeLabel,
+                                value = activeAspect.label,
+                                accent = accent
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 PhotoAspect.entries.forEach { aspect ->
-                                    ChipOption(
+                                    TonalChip(
                                         label = aspect.label,
                                         active = activeAspect == aspect,
+                                        accent = accent,
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         onUpdateExposure(
@@ -280,28 +335,29 @@ fun SettingsSheet(
                             }
 
                             if (aspectSizes.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(10.dp))
+                                Spacer(modifier = Modifier.height(12.dp))
                                 CardDivider()
-                                Spacer(modifier = Modifier.height(6.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 BasicText(
                                     text = if (activeAspect == PhotoAspect.RATIO_4_3) {
-                                        "Full sensor 4:3 resolutions reported by this lens"
+                                        "Native 4:3 sensor resolutions reported by this lens"
                                     } else {
                                         "Supported ${activeAspect.label} JPEG resolutions on this lens"
                                     },
-                                    style = TextStyle(color = SettingsColors.Subtle, fontSize = 10.sp)
+                                    style = TextStyle(color = SettingsColors.Subtle, fontSize = 11.sp)
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 aspectSizes.forEachIndexed { idx, sz ->
                                     val key = "${sz.width}x${sz.height}"
                                     val mp = (sz.width.toLong() * sz.height.toLong()) / 1_000_000f
                                     val isSelected = if (exposure.selectedPhotoSizeKey == null) idx == 0 else exposure.selectedPhotoSizeKey == key
-                                    OptionSelectRow(
+                                    TonalSelectRow(
                                         title = "${sz.width}×${sz.height}",
-                                        subtitle = if (idx == 0) "Max available for ${activeAspect.label}" else "Downscaled native output",
+                                        subtitle = if (idx == 0) "Max available for ${activeAspect.label}" else "Native downscaled output",
                                         trailing = String.format("%.1f MP", mp),
                                         selected = isSelected,
-                                        enabled = true
+                                        enabled = true,
+                                        accent = accent
                                     ) {
                                         onUpdateExposure(exposure.copy(selectedPhotoSizeKey = key))
                                     }
@@ -309,23 +365,26 @@ fun SettingsSheet(
                             }
                         }
 
-                        // Clean Open Camera–style Processing Card (NO manual darkening tone curve!)
-                        SettingsCard {
-                            CardHeaderRow("Processing (Camera2 ISP)", exposure.processingPreset.shortLabel)
-                            BasicText(
-                                text = "Keeps the phone's natural tone curve intact. Unavailable modes are automatically skipped.",
-                                style = TextStyle(color = SettingsColors.Muted, fontSize = 11.sp)
+                        // Camera2 ISP Processing
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.SLIDERS,
+                                title = "Processing",
+                                subtitle = "Natural sensor curve — unsupported modes are skipped",
+                                value = exposure.processingPreset.shortLabel,
+                                accent = accent
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 ProcessingPreset.entries.forEach { pp ->
-                                    ChipOption(
+                                    TonalChip(
                                         label = pp.shortLabel,
                                         active = exposure.processingPreset == pp,
+                                        accent = accent,
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         onUpdateExposure(
@@ -337,7 +396,7 @@ fun SettingsSheet(
                             Spacer(modifier = Modifier.height(6.dp))
                             BasicText(
                                 text = exposure.processingPreset.description,
-                                style = TextStyle(color = SettingsColors.Subtle, fontSize = 10.sp)
+                                style = TextStyle(color = SettingsColors.Subtle, fontSize = 11.sp)
                             )
 
                             Spacer(modifier = Modifier.height(10.dp))
@@ -348,6 +407,7 @@ fun SettingsSheet(
                                 selected = exposure.noiseReductionMode,
                                 options = listOf(IspLevel.OFF, IspLevel.MINIMAL, IspLevel.FAST, IspLevel.HIGH_QUALITY),
                                 supported = activeLens?.supportedNrModes ?: intArrayOf(),
+                                accent = accent,
                                 mapToInt = {
                                     when (it) {
                                         IspLevel.OFF -> CameraMetadata.NOISE_REDUCTION_MODE_OFF
@@ -363,6 +423,7 @@ fun SettingsSheet(
                                 selected = exposure.edgeMode,
                                 options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
                                 supported = activeLens?.supportedEdgeModes ?: intArrayOf(),
+                                accent = accent,
                                 mapToInt = {
                                     when (it) {
                                         IspLevel.OFF -> CameraMetadata.EDGE_MODE_OFF
@@ -377,6 +438,7 @@ fun SettingsSheet(
                                 selected = exposure.distortionMode,
                                 options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
                                 supported = activeLens?.supportedDistortionModes ?: intArrayOf(),
+                                accent = accent,
                                 mapToInt = {
                                     when (it) {
                                         IspLevel.OFF -> CameraMetadata.DISTORTION_CORRECTION_MODE_OFF
@@ -391,6 +453,7 @@ fun SettingsSheet(
                                 selected = exposure.shadingMode,
                                 options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
                                 supported = activeLens?.supportedShadingModes ?: intArrayOf(),
+                                accent = accent,
                                 mapToInt = {
                                     when (it) {
                                         IspLevel.OFF -> CameraMetadata.SHADING_MODE_OFF
@@ -405,6 +468,7 @@ fun SettingsSheet(
                                 selected = exposure.hotPixelMode,
                                 options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
                                 supported = activeLens?.supportedHotPixelModes ?: intArrayOf(),
+                                accent = accent,
                                 mapToInt = {
                                     when (it) {
                                         IspLevel.OFF -> CameraMetadata.HOT_PIXEL_MODE_OFF
@@ -419,6 +483,7 @@ fun SettingsSheet(
                                 selected = exposure.aberrationMode,
                                 options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
                                 supported = activeLens?.supportedAberrationModes ?: intArrayOf(),
+                                accent = accent,
                                 mapToInt = {
                                     when (it) {
                                         IspLevel.OFF -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_OFF
@@ -430,31 +495,37 @@ fun SettingsSheet(
 
                             Spacer(modifier = Modifier.height(6.dp))
                             CardDivider()
-                            Spacer(modifier = Modifier.height(6.dp))
-                            CardHeaderRow("JPEG capture quality", "${exposure.jpegQuality}%")
+                            Spacer(modifier = Modifier.height(8.dp))
+                            CardValueRow("JPEG quality", "${exposure.jpegQuality}%", accent)
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 listOf(92, 95, 98, 100).forEach { q ->
-                                    ChipOption("$q%", exposure.jpegQuality == q, Modifier.weight(1f)) {
+                                    TonalChip("$q%", exposure.jpegQuality == q, accent, Modifier.weight(1f)) {
                                         onUpdateExposure(exposure.copy(jpegQuality = q))
                                     }
                                 }
                             }
                         }
 
-                        // Framing Guides Group
-                        SettingsCard {
-                            CardHeaderRow("Framing guides", frameGuide.label)
-                            Spacer(modifier = Modifier.height(10.dp))
+                        // Framing Guides
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.FRAME,
+                                title = "Framing guides",
+                                subtitle = "Overlay crop reference lines without altering saved files",
+                                value = frameGuide.label,
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 FrameGuide.entries.take(4).forEach { g ->
-                                    ChipOption(g.label, g == frameGuide, Modifier.weight(1f)) {
+                                    TonalChip(g.label, g == frameGuide, accent, Modifier.weight(1f)) {
                                         onSelectGuide(g)
                                     }
                                 }
@@ -465,54 +536,60 @@ fun SettingsSheet(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 FrameGuide.entries.drop(4).forEach { g ->
-                                    ChipOption(g.label, g == frameGuide, Modifier.weight(1f)) {
+                                    TonalChip(g.label, g == frameGuide, accent, Modifier.weight(1f)) {
                                         onSelectGuide(g)
                                     }
                                 }
                             }
                         }
 
-                        SettingsCard {
-                            SwitchRow(
-                                title = "Show manual bar in Photo",
-                                subtitle = "Keep EV, S, ISO, WB and AF/MF visible right above the mode strip",
+                        TonalSettingsCard {
+                            M3SwitchRow(
+                                title = "Manual bar in Photo",
+                                subtitle = "Show EV, shutter, ISO, WB and AF/MF above the mode strip",
                                 checked = showProBarInPhoto,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
                                 onToggle = onToggleProBarInPhoto
                             )
                         }
                     }
 
                     SettingsTab.VIDEO -> {
-                        // Dedicated Video Profile Card
-                        SettingsCard {
+                        // Video Profile (Exact transfer curves)
+                        TonalSettingsCard {
                             val rec = activeLens?.recommendedVideoProfile ?: VideoProfile.DIRECT_LOG
-                            CardHeaderRow("Video profile", exposure.videoProfile.label)
-                            BasicText(
-                                text = "Best profile for this lens is marked BEST. All profiles stay unlocked.",
-                                style = TextStyle(color = SettingsColors.Muted, fontSize = 11.sp)
+                            CardTitleHeader(
+                                kind = BadgeKind.FILM,
+                                title = "Log & color profiles",
+                                subtitle = "ARRI LogC3, Sony S-Log3 & Rec.2100 HLG curves stay unlocked",
+                                value = exposure.videoProfile.shortLabel,
+                                accent = accent
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
                             VideoProfile.entries.forEach { profile ->
                                 val selected = profile == exposure.videoProfile
                                 val isBest = profile == rec
                                 val supportNote = when (profile) {
-                                    VideoProfile.HLG10 -> if (activeLens?.supportsHlg10 == true) "Native 10-bit HLG" else "SDR curve fallback"
+                                    VideoProfile.HLG10 -> if (activeLens?.supportsHlg10 == true) "Native 10-bit HLG" else "Rec.2100 HLG curve"
                                     VideoProfile.STANDARD -> "Rec.709 output"
-                                    else -> if (activeLens?.supportsToneMapCurve == true) "Direct Camera2 curve" else "Best-effort curve"
+                                    VideoProfile.DIRECT_LOG -> if (activeLens?.supportsToneMapCurve == true) "ARRI LogC3 EI 800 curve" else "Best-effort curve"
+                                    VideoProfile.S_LOG_STYLE -> if (activeLens?.supportsToneMapCurve == true) "Sony S-Log3 curve" else "Best-effort curve"
+                                    VideoProfile.FLAT -> if (activeLens?.supportsToneMapCurve == true) "Soft filmic toe" else "Best-effort curve"
                                 }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 3.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) Color(0x22FFD60A) else Color(0x0EFFFFFF))
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (selected) accent.container else SettingsColors.SurfaceElevated)
                                         .border(
                                             width = if (selected) 1.dp else 0.dp,
-                                            color = if (selected) SettingsColors.Accent else Color.Transparent,
-                                            shape = RoundedCornerShape(12.dp)
+                                            color = if (selected) accent.primary else Color.Transparent,
+                                            shape = RoundedCornerShape(16.dp)
                                         )
                                         .clickable { onSelectVideoProfile(profile) }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -524,17 +601,17 @@ fun SettingsSheet(
                                             BasicText(
                                                 text = profile.label,
                                                 style = TextStyle(
-                                                    color = if (selected) SettingsColors.Accent else Color.White,
+                                                    color = if (selected) accent.primary else SettingsColors.Ink,
                                                     fontSize = 14.sp,
-                                                    fontWeight = FontWeight.Medium
+                                                    fontWeight = FontWeight.SemiBold
                                                 )
                                             )
                                             if (isBest) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(5.dp))
-                                                        .background(Color(0x2830D158))
-                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(SettingsColors.GoodContainer)
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
                                                 ) {
                                                     BasicText(
                                                         text = "BEST",
@@ -548,26 +625,34 @@ fun SettingsSheet(
                                                 }
                                             }
                                         }
+                                        Spacer(modifier = Modifier.height(2.dp))
                                         BasicText(
                                             text = "${profile.description} · $supportNote",
-                                            style = TextStyle(color = SettingsColors.Muted, fontSize = 10.sp)
+                                            style = TextStyle(color = SettingsColors.Muted, fontSize = 11.sp)
                                         )
                                     }
-                                    BasicText(
-                                        text = profile.shortLabel,
-                                        style = TextStyle(
-                                            color = if (selected) SettingsColors.Accent else SettingsColors.Muted,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) accent.primary else Color(0x14FFFFFF))
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        BasicText(
+                                            text = profile.shortLabel,
+                                            style = TextStyle(
+                                                color = if (selected) accent.onPrimary else SettingsColors.Muted,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             }
                         }
 
-                        // Video Bitrate Card (10–200 Mbps)
-                        SettingsCard {
+                        // Video Bitrate Card (default 30 Mbps)
+                        TonalSettingsCard {
                             val mbps = exposure.videoBitrateMbps.coerceIn(10, 200)
                             val mbPerMin = ((mbps * 60f) / 8f).roundToInt()
                             val totalMin = ((128f * 1024f) / (mbps / 8f) / 60f).roundToInt()
@@ -575,46 +660,51 @@ fun SettingsSheet(
                                 "${totalMin / 60}h ${String.format("%02d", totalMin % 60)}m"
                             } else "${totalMin}m"
 
-                            CardHeaderRow("Video bitrate (HEVC)", "$mbps Mbps")
-                            BasicText(
-                                text = "$mbPerMin MB/min · ~$estTime continuous on 128GB",
-                                style = TextStyle(
-                                    color = SettingsColors.Muted,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp
-                                )
+                            CardTitleHeader(
+                                kind = BadgeKind.SPEED,
+                                title = "Bitrate (HEVC)",
+                                subtitle = "$mbPerMin MB/min · ~$estTime on 128 GB",
+                                value = "$mbps Mbps",
+                                accent = accent
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            BitrateTrackSlider(mbps, 10, 200, onSelectBitrateMbps)
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
+                            ExpressiveBitrateSlider(mbps, 10, 200, accent, onSelectBitrateMbps)
+                            Spacer(modifier = Modifier.height(12.dp))
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                listOf(10, 25, 50, 75, 100, 150, 200).forEach { stop ->
-                                    ChipOption("$stop", mbps == stop, Modifier.width(50.dp)) {
+                                listOf(10, 20, 30, 50, 75, 100, 150, 200).forEach { stop ->
+                                    TonalChip("$stop", mbps == stop, accent, Modifier.width(50.dp)) {
                                         onSelectBitrateMbps(stop)
                                     }
                                 }
                             }
                         }
 
-                        // Frame Rate & Resolution Card
-                        SettingsCard {
+                        // Frame Rate & Resolution
+                        TonalSettingsCard {
                             val supportedFps = activeLens?.supportedFps ?: listOf(24, 30, 60)
-                            CardHeaderRow("Frame rate", "${exposure.fps} fps")
-                            Spacer(modifier = Modifier.height(8.dp))
+                            CardTitleHeader(
+                                kind = BadgeKind.RATIO,
+                                title = "Frame rate & size",
+                                subtitle = "${preset.outputWidth}×${preset.outputHeight} · ${exposure.fps} fps",
+                                value = preset.shortLabel,
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 listOf(24, 25, 30, 60).forEach { fps ->
                                     val supported = fps in supportedFps
-                                    ChipOption(
+                                    TonalChip(
                                         label = "$fps",
                                         active = exposure.fps == fps,
+                                        accent = accent,
                                         modifier = Modifier.weight(1f),
                                         enabled = supported
                                     ) { onSelectFps(fps) }
@@ -622,9 +712,7 @@ fun SettingsSheet(
                             }
                             Spacer(modifier = Modifier.height(12.dp))
                             CardDivider()
-                            Spacer(modifier = Modifier.height(10.dp))
-                            CardHeaderRow("Video resolution", preset.shortLabel)
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
                             BasicText(
                                 text = "OPEN GATE (4:3)",
                                 style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
@@ -640,12 +728,13 @@ fun SettingsSheet(
                                             it.width >= p.outputWidth - 120
                                     }
                                 }
-                                OptionSelectRow(
+                                TonalSelectRow(
                                     title = p.shortLabel,
                                     subtitle = if (p.isDownscaledFrom4K) "${p.outputWidth}×${p.outputHeight} · 4:3 downscaled" else "${p.outputWidth}×${p.outputHeight}",
                                     trailing = if (supported) "4:3 OG" else "N/A",
                                     selected = p == preset,
-                                    enabled = supported
+                                    enabled = supported,
+                                    accent = accent
                                 ) { onSelectPreset(p) }
                             }
                             Spacer(modifier = Modifier.height(8.dp))
@@ -663,26 +752,37 @@ fun SettingsSheet(
                                             it.width >= p.outputWidth - 120
                                     }
                                 }
-                                OptionSelectRow(
+                                TonalSelectRow(
                                     title = p.shortLabel,
                                     subtitle = "${p.outputWidth}×${p.outputHeight}",
                                     trailing = if (supported) "16:9" else "N/A",
                                     selected = p == preset,
-                                    enabled = supported
+                                    enabled = supported,
+                                    accent = accent
                                 ) { onSelectPreset(p) }
                             }
                         }
 
-                        // Audio & Stabilization Card
-                        SettingsCard {
-                            SwitchRow(
+                        // Audio & Stabilization
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.SOUND,
+                                title = "Audio & stabilization",
+                                subtitle = "Microphone capture and hardware OIS control",
+                                value = if (exposure.audioEnabled) "AAC" else "MUTE",
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            M3SwitchRow(
                                 title = "Record audio",
                                 subtitle = "AAC 48 kHz stereo microphone track in MP4",
                                 checked = exposure.audioEnabled,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
                                 onToggle = onToggleAudio
                             )
                             CardDivider()
-                            SwitchRow(
+                            M3SwitchRow(
                                 title = "Optical stabilization (OIS)",
                                 subtitle = if (activeLens?.supportsOis == true) {
                                     "Reduce handheld shake on supported lenses"
@@ -691,114 +791,237 @@ fun SettingsSheet(
                                 },
                                 checked = exposure.oisEnabled,
                                 enabled = activeLens?.supportsOis == true,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
                                 onToggle = onToggleOis
                             )
                         }
                     }
 
                     SettingsTab.GENERAL -> {
-                        SettingsCard {
-                            CardHeaderRow("Gridlines", gridMode.label)
-                            Spacer(modifier = Modifier.height(10.dp))
+                        // Material 3 Accent Theme Picker
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.PALETTE,
+                                title = "Accent theme",
+                                subtitle = "Updates active controls, rulers, focus box and settings",
+                                value = accent.label,
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ReframeAccent.entries.forEach { option ->
+                                    val selected = option == accent
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (selected) option.container else SettingsColors.SurfaceElevated)
+                                            .border(
+                                                width = if (selected) 1.5.dp else 0.75.dp,
+                                                color = if (selected) option.primary else Color.Transparent,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                            .clickable { onSelectAccent(option) }
+                                            .padding(vertical = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(option.primary)
+                                                .border(
+                                                    width = if (selected) 2.dp else 0.dp,
+                                                    color = if (selected) Color.White else Color.Transparent,
+                                                    shape = CircleShape
+                                                )
+                                        )
+                                        BasicText(
+                                            text = option.label,
+                                            style = TextStyle(
+                                                color = if (selected) option.primary else SettingsColors.Muted,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Group Selfie Face-Detection Auto-Wide
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.FACES,
+                                title = "Front camera",
+                                subtitle = "Automatic wide selfie framing for group shots",
+                                value = if (!frontWideAvailable) "N/A" else if (autoWideSelfie) "ON" else "OFF",
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            M3SwitchRow(
+                                title = "Group selfie auto-wide",
+                                subtitle = if (frontWideAvailable) {
+                                    "Auto-switch to wide (0.8× / 0.6×) when 2+ faces appear. Manual zoom overrides it."
+                                } else {
+                                    "Device HAL only exposes a single 1× front field of view"
+                                },
+                                checked = autoWideSelfie && frontWideAvailable,
+                                enabled = frontWideAvailable,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
+                                onToggle = onToggleAutoWideSelfie
+                            )
+                        }
+
+                        // Viewfinder Overlays
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.GRID,
+                                title = "Composition",
+                                subtitle = "Clean overlays inspired by Mereframe & HyperOS",
+                                value = gridMode.label,
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 GridMode.entries.forEach { g ->
-                                    ChipOption(g.label, g == gridMode, Modifier.weight(1f)) {
+                                    TonalChip(g.label, g == gridMode, accent, Modifier.weight(1f)) {
                                         onSelectGrid(g)
                                     }
                                 }
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             CardDivider()
-                            SwitchRow(
+                            M3SwitchRow(
                                 title = "Horizon level",
                                 subtitle = "Show balanced electronic tilt reference line",
                                 checked = showLevel,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
                                 onToggle = onToggleLevel
                             )
                             CardDivider()
-                            SwitchRow(
-                                title = "Live histogram",
-                                subtitle = "Display compact corner exposure indicator",
+                            M3SwitchRow(
+                                title = "Exposure indicator",
+                                subtitle = "Display compact corner EV & ISO badge",
                                 checked = showHistogram,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
                                 onToggle = onToggleHistogram
                             )
                         }
 
-                        SettingsCard {
-                            SwitchRow(
+                        // Controls & Performance
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.MOTION,
+                                title = "Behavior",
+                                subtitle = "Motion speed, hardware shutter and awake state",
+                                value = if (animationsEnabled) "SMOOTH" else "FAST",
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            M3SwitchRow(
                                 title = "Smooth animations",
-                                subtitle = "Lightweight GPU transitions (turn off for instant cuts)",
+                                subtitle = "Lightweight transitions (off for instant cuts)",
                                 checked = animationsEnabled,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
                                 onToggle = onToggleAnimations
                             )
                             CardDivider()
-                            SwitchRow(
+                            M3SwitchRow(
                                 title = "Volume buttons shutter",
-                                subtitle = "Use hardware volume keys to take photos or record",
+                                subtitle = "Press volume keys to capture or start/stop video",
                                 checked = volumeShutterEnabled,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
                                 onToggle = onToggleVolumeShutter
                             )
                             CardDivider()
-                            SwitchRow(
+                            M3SwitchRow(
                                 title = "Keep screen awake",
-                                subtitle = "Prevent screen sleep while framing shots",
+                                subtitle = "Prevent display sleep while framing shots",
                                 checked = keepScreenOn,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
                                 onToggle = onToggleKeepScreenOn
                             )
                         }
 
-                        SettingsCard {
+                        // Hardware Diagnostics Link
+                        TonalSettingsCard {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { showLensInfo = true }
-                                    .padding(vertical = 4.dp),
+                                    .padding(vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
-                                    BasicText(
-                                        text = "Camera IDs & lens diagnostics",
-                                        style = TextStyle(color = Color.White, fontSize = 15.sp)
-                                    )
-                                    BasicText(
-                                        text = "${allLenses.size} lenses active · ${rawDiagnostics.size} total IDs probed",
-                                        style = TextStyle(color = SettingsColors.Muted, fontSize = 11.sp)
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    TonalIconBadge(BadgeKind.INFO, accent)
+                                    Column {
+                                        BasicText(
+                                            text = "Camera IDs & lens diagnostics",
+                                            style = TextStyle(color = SettingsColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                        )
+                                        BasicText(
+                                            text = "${allLenses.size} lenses active · ${rawDiagnostics.size} IDs probed",
+                                            style = TextStyle(color = SettingsColors.Muted, fontSize = 11.sp)
+                                        )
+                                    }
                                 }
                                 ChevronRightIcon(modifier = Modifier.size(16.dp), color = SettingsColors.Muted)
                             }
                         }
 
-                        // Simple Changelog Card
-                        SettingsCard {
-                            CardHeaderRow("What's new", "v0.3.0")
-                            Spacer(modifier = Modifier.height(8.dp))
+                        // What's New Changelog
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.SPARK,
+                                title = "What's new",
+                                subtitle = "Highlights in this release",
+                                value = "v0.4.0",
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
                             listOf(
-                                "Removed manual photo tone curve that darkened shots",
-                                "Added Natural (Open Camera style) default ISP tuning",
-                                "Presets now strictly skip unsupported lens modes",
-                                "Added 4:3, 16:9, 1:1 & Full photo and video sizes",
-                                "Fixed quick strip overlap when manual bar is open",
-                                "Horizon level is now off by default"
+                                "Seamless animated 0.6× ↔ 1× lens transitions with crossfade",
+                                "Front-camera wide detection + face-triggered group auto-wide",
+                                "6 customizable accent color themes in General settings",
+                                "Material 3–inspired tonal settings & Open Camera–style icon",
+                                "Upgraded ARRI LogC3, Sony S-Log3 & Rec.2100 HLG video curves",
+                                "Default video bitrate set to 30 Mbps HEVC",
+                                "Consistent APK signing key so future updates install in place"
                             ).forEach { note ->
                                 Row(
-                                    modifier = Modifier.padding(vertical = 2.5.dp),
+                                    modifier = Modifier.padding(vertical = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(4.dp)
+                                            .size(5.dp)
                                             .clip(CircleShape)
-                                            .background(SettingsColors.Accent)
+                                            .background(accent.primary)
                                     )
                                     BasicText(
                                         text = note,
-                                        style = TextStyle(color = SettingsColors.Muted, fontSize = 11.sp)
+                                        style = TextStyle(color = SettingsColors.Muted, fontSize = 12.sp)
                                     )
                                 }
                             }
@@ -807,7 +1030,7 @@ fun SettingsSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(28.dp))
         }
     }
 }
@@ -817,18 +1040,20 @@ private fun LensHardwareCard(
     activeLens: DetectedLens?,
     rawDiagnostics: List<DetectedLens>,
     reportedCameraIds: List<String>,
+    accent: ReframeAccent,
     onForceSelectLens: (DetectedLens) -> Unit
 ) {
-    SettingsCard {
-        CardHeaderRow("Camera2 diagnostics", "${rawDiagnostics.size} found")
-        Spacer(modifier = Modifier.height(6.dp))
-        BasicText(
-            text = "Reported cameraIdList: ${if (reportedCameraIds.isEmpty()) "none" else reportedCameraIds.joinToString(", ")}",
-            style = TextStyle(color = SettingsColors.Muted, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+    TonalSettingsCard {
+        CardTitleHeader(
+            kind = BadgeKind.INFO,
+            title = "Camera2 diagnostics",
+            subtitle = "cameraIdList: ${if (reportedCameraIds.isEmpty()) "none" else reportedCameraIds.joinToString(", ")}",
+            value = "${rawDiagnostics.size} IDs",
+            accent = accent
         )
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         BasicText(
-            text = "On some Xiaomi/HyperOS phones, the system HAL hides the 0.6× ultra-wide ID from third-party apps. Tap any ID below to test it directly.",
+            text = "On some HyperOS devices, the vendor HAL hides auxiliary lenses (like front 0.8× or back 0.6×) from third-party apps. Tap any ID below to test it directly.",
             style = TextStyle(color = SettingsColors.Subtle, fontSize = 11.sp)
         )
         Spacer(modifier = Modifier.height(10.dp))
@@ -844,6 +1069,7 @@ private fun LensHardwareCard(
                 add(lens.hardwareLevelLabel)
                 if (lens.isProbed) add("PROBED")
                 if (lens.isLogicalMultiCam) add("MULTI(${lens.physicalIds.joinToString(",")})")
+                if (lens.supportsFaceDetect) add("FACE")
                 if (lens.supportsRaw) add("RAW")
                 if (lens.supportsHlg10) add("HLG10")
             }.joinToString(" · ")
@@ -857,9 +1083,9 @@ private fun LensHardwareCard(
                     BasicText(
                         text = "${lens.zoomLabel}  ID ${lens.cameraId}${lens.physicalCameraId?.let { ":$it" } ?: ""}",
                         style = TextStyle(
-                            color = if (isActive) SettingsColors.Accent else Color.White,
+                            color = if (isActive) accent.primary else SettingsColors.Ink,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.SemiBold
                         )
                     )
                     BasicText(
@@ -871,7 +1097,7 @@ private fun LensHardwareCard(
                         )
                     )
                     BasicText(
-                        text = "Zoom ${String.format("%.2f", lens.minZoom)}×–${String.format("%.1f", lens.maxZoom)}× · OG ${lens.maxOpenGateSize.width}×${lens.maxOpenGateSize.height} · Orient ${lens.sensorOrientation}°",
+                        text = "Zoom ${String.format("%.2f", lens.minZoom)}×–${String.format("%.1f", lens.maxZoom)}× · OG ${lens.maxOpenGateSize.width}×${lens.maxOpenGateSize.height} · ${lens.sensorOrientation}°",
                         style = TextStyle(
                             color = SettingsColors.Subtle,
                             fontFamily = FontFamily.Monospace,
@@ -881,15 +1107,15 @@ private fun LensHardwareCard(
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isActive) SettingsColors.Accent else Color(0x22FFFFFF))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isActive) accent.primary else SettingsColors.SurfaceElevated)
                         .clickable { onForceSelectLens(lens) }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     BasicText(
                         text = if (isActive) "Active" else "Use",
                         style = TextStyle(
-                            color = if (isActive) Color.Black else Color.White,
+                            color = if (isActive) accent.onPrimary else SettingsColors.Ink,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -906,6 +1132,7 @@ private fun IspModeRow(
     selected: IspLevel,
     options: List<IspLevel>,
     supported: IntArray,
+    accent: ReframeAccent,
     mapToInt: (IspLevel) -> Int,
     onSelect: (IspLevel) -> Unit
 ) {
@@ -918,7 +1145,7 @@ private fun IspModeRow(
             BasicText(
                 text = title,
                 style = TextStyle(
-                    color = if (supported.isEmpty()) SettingsColors.Subtle else Color.White,
+                    color = if (supported.isEmpty()) SettingsColors.Subtle else SettingsColors.Ink,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -938,9 +1165,10 @@ private fun IspModeRow(
             ) {
                 options.forEach { lvl ->
                     val isSupported = mapToInt(lvl) in supported
-                    ChipOption(
+                    TonalChip(
                         label = lvl.shortLabel,
                         active = selected == lvl && isSupported,
+                        accent = accent,
                         modifier = Modifier.weight(1f),
                         enabled = isSupported
                     ) { onSelect(lvl) }
@@ -951,19 +1179,73 @@ private fun IspModeRow(
 }
 
 @Composable
-private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
+private fun TonalSettingsCard(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(SettingsColors.Card)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .clip(RoundedCornerShape(24.dp))
+            .background(SettingsColors.Surface)
+            .border(0.75.dp, SettingsColors.Border, RoundedCornerShape(24.dp))
+            .padding(horizontal = 16.dp, vertical = 16.dp),
         content = content
     )
 }
 
 @Composable
-private fun CardHeaderRow(title: String, value: String) {
+private fun CardTitleHeader(
+    kind: BadgeKind,
+    title: String,
+    subtitle: String,
+    value: String,
+    accent: ReframeAccent
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).padding(end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            TonalIconBadge(kind, accent)
+            Column {
+                BasicText(
+                    text = title,
+                    style = TextStyle(
+                        color = SettingsColors.Ink,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+                BasicText(
+                    text = subtitle,
+                    style = TextStyle(color = SettingsColors.Subtle, fontSize = 11.sp)
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(accent.container)
+                .padding(horizontal = 9.dp, vertical = 4.dp)
+        ) {
+            BasicText(
+                text = value,
+                style = TextStyle(
+                    color = accent.primary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun CardValueRow(title: String, value: String, accent: ReframeAccent) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -971,11 +1253,16 @@ private fun CardHeaderRow(title: String, value: String) {
     ) {
         BasicText(
             text = title,
-            style = TextStyle(color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            style = TextStyle(color = SettingsColors.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         )
         BasicText(
             text = value,
-            style = TextStyle(color = SettingsColors.Muted, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            style = TextStyle(
+                color = accent.primary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         )
     }
 }
@@ -992,22 +1279,28 @@ private fun CardDivider() {
 }
 
 @Composable
-private fun OptionSelectRow(
+private fun TonalSelectRow(
     title: String,
     subtitle: String,
     trailing: String,
     selected: Boolean,
     enabled: Boolean,
+    accent: ReframeAccent,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Color(0x20FFD60A) else Color(0x0AFFFFFF))
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) accent.container else SettingsColors.SurfaceElevated)
+            .border(
+                width = if (selected) 1.dp else 0.dp,
+                color = if (selected) accent.primary else Color.Transparent,
+                shape = RoundedCornerShape(14.dp)
+            )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 13.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1017,11 +1310,11 @@ private fun OptionSelectRow(
                 style = TextStyle(
                     color = when {
                         !enabled -> Color(0x40FFFFFF)
-                        selected -> SettingsColors.Accent
-                        else -> Color.White
+                        selected -> accent.primary
+                        else -> SettingsColors.Ink
                     },
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 )
             )
             BasicText(
@@ -1036,31 +1329,33 @@ private fun OptionSelectRow(
         BasicText(
             text = trailing,
             style = TextStyle(
-                color = if (selected) SettingsColors.Accent else SettingsColors.Muted,
+                color = if (selected) accent.primary else SettingsColors.Muted,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
             )
         )
     }
 }
 
 @Composable
-private fun ChipOption(
+private fun TonalChip(
     label: String,
     active: Boolean,
+    accent: ReframeAccent,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .height(36.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(
                 when {
-                    !enabled -> Color(0x0CFFFFFF)
-                    active -> SettingsColors.Accent
-                    else -> Color(0x18FFFFFF)
+                    !enabled -> Color(0x0BFFFFFF)
+                    active -> accent.primary
+                    else -> SettingsColors.SurfaceElevated
                 }
             )
             .clickable(enabled = enabled, onClick = onClick),
@@ -1071,24 +1366,47 @@ private fun ChipOption(
             style = TextStyle(
                 color = when {
                     !enabled -> Color(0x40FFFFFF)
-                    active -> Color.Black
-                    else -> Color.White
+                    active -> accent.onPrimary
+                    else -> SettingsColors.Ink
                 },
                 fontSize = 11.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
             )
         )
     }
 }
 
 @Composable
-private fun SwitchRow(
+private fun M3SwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    accent: ReframeAccent,
+    animationsEnabled: Boolean,
     enabled: Boolean = true,
     onToggle: () -> Unit
 ) {
+    val activeState = checked && enabled
+    val trackColor by animateColorAsState(
+        targetValue = when {
+            !enabled -> Color(0x16FFFFFF)
+            activeState -> accent.primary
+            else -> Color(0xFF2E2E37)
+        },
+        animationSpec = tween(if (animationsEnabled) 150 else 0),
+        label = "switchTrack"
+    )
+    val thumbSize by animateDpAsState(
+        targetValue = if (activeState) 22.dp else 16.dp,
+        animationSpec = tween(if (animationsEnabled) 150 else 0),
+        label = "switchThumb"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (activeState) 26.dp else 7.dp,
+        animationSpec = tween(if (animationsEnabled) 150 else 0),
+        label = "switchOffset"
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1101,8 +1419,9 @@ private fun SwitchRow(
             BasicText(
                 text = title,
                 style = TextStyle(
-                    color = if (enabled) Color.White else Color(0x45FFFFFF),
-                    fontSize = 15.sp
+                    color = if (enabled) SettingsColors.Ink else Color(0x45FFFFFF),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
                 )
             )
             Spacer(modifier = Modifier.height(2.dp))
@@ -1116,34 +1435,40 @@ private fun SwitchRow(
         }
         Box(
             modifier = Modifier
-                .width(46.dp)
-                .height(27.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(
-                    when {
-                        !enabled -> Color(0x18FFFFFF)
-                        checked -> SettingsColors.BlueToggle
-                        else -> Color(0x36FFFFFF)
-                    }
-                )
-                .padding(3.dp),
-            contentAlignment = if (checked && enabled) Alignment.CenterEnd else Alignment.CenterStart
+                .width(52.dp)
+                .height(30.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(trackColor)
+                .border(
+                    width = if (activeState) 0.dp else 1.2.dp,
+                    color = if (enabled) Color(0x36FFFFFF) else Color(0x16FFFFFF),
+                    shape = RoundedCornerShape(15.dp)
+                ),
+            contentAlignment = Alignment.CenterStart
         ) {
             Box(
                 modifier = Modifier
-                    .size(21.dp)
+                    .offset(x = thumbOffset)
+                    .size(thumbSize)
                     .clip(CircleShape)
-                    .background(if (enabled) Color.White else Color(0x55FFFFFF))
+                    .background(
+                        when {
+                            !enabled -> Color(0x55FFFFFF)
+                            activeState -> accent.onPrimary
+                            else -> Color(0xCCFFFFFF)
+                        }
+                    )
             )
         }
     }
 }
 
 @Composable
-private fun BitrateTrackSlider(
+private fun ExpressiveBitrateSlider(
     bitrateMbps: Int,
     minMbps: Int,
     maxMbps: Int,
+    accent: ReframeAccent,
     onChange: (Int) -> Unit
 ) {
     val span = (maxMbps - minMbps).toFloat().coerceAtLeast(1f)
@@ -1152,7 +1477,7 @@ private fun BitrateTrackSlider(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(36.dp)
             .pointerInput(minMbps, maxMbps) {
                 detectTapGestures { offset ->
                     val ratio = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
@@ -1172,27 +1497,120 @@ private fun BitrateTrackSlider(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cy = size.height / 2f
-            val pad = 12f
+            val pad = 14f
             val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
             val norm = ((bitrateMbps - minMbps) / span).coerceIn(0f, 1f)
             val thumbX = pad + norm * trackW
 
             drawLine(
-                color = Color(0x32FFFFFF),
+                color = Color(0xFF2E2E37),
                 start = Offset(pad, cy),
                 end = Offset(size.width - pad, cy),
-                strokeWidth = 6f,
+                strokeWidth = 10f,
                 cap = StrokeCap.Round
             )
             drawLine(
-                color = SettingsColors.Accent,
+                color = accent.primary,
                 start = Offset(pad, cy),
                 end = Offset(thumbX, cy),
-                strokeWidth = 6f,
+                strokeWidth = 10f,
                 cap = StrokeCap.Round
             )
-            drawCircle(color = Color.White, radius = 15f, center = Offset(thumbX, cy))
-            drawCircle(color = SettingsColors.Accent, radius = 6f, center = Offset(thumbX, cy))
+            drawCircle(color = accent.primary, radius = 16f, center = Offset(thumbX, cy))
+            drawCircle(color = accent.onPrimary, radius = 6.5f, center = Offset(thumbX, cy))
+        }
+    }
+}
+
+@Composable
+private fun TonalIconBadge(kind: BadgeKind, accent: ReframeAccent) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(accent.container),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(18.dp)) {
+            val w = size.width
+            val h = size.height
+            val c = accent.primary
+            val s = w * 0.095f
+            when (kind) {
+                BadgeKind.CAMERA -> {
+                    drawRoundRect(c, Offset(w * 0.10f, h * 0.24f), Size(w * 0.80f, h * 0.56f), CornerRadius(w * 0.12f), Stroke(s))
+                    drawCircle(c, w * 0.16f, Offset(w * 0.50f, h * 0.52f), style = Stroke(s))
+                }
+                BadgeKind.SLIDERS -> {
+                    drawLine(c, Offset(w * 0.14f, h * 0.28f), Offset(w * 0.86f, h * 0.28f), s, StrokeCap.Round)
+                    drawCircle(c, w * 0.10f, Offset(w * 0.36f, h * 0.28f))
+                    drawLine(c, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), s, StrokeCap.Round)
+                    drawCircle(c, w * 0.10f, Offset(w * 0.66f, h * 0.50f))
+                    drawLine(c, Offset(w * 0.14f, h * 0.72f), Offset(w * 0.86f, h * 0.72f), s, StrokeCap.Round)
+                    drawCircle(c, w * 0.10f, Offset(w * 0.44f, h * 0.72f))
+                }
+                BadgeKind.FRAME -> {
+                    drawRoundRect(c, Offset(w * 0.14f, h * 0.22f), Size(w * 0.72f, h * 0.56f), CornerRadius(w * 0.08f), Stroke(s))
+                    drawLine(c, Offset(w * 0.14f, h * 0.36f), Offset(w * 0.86f, h * 0.36f), s * 0.75f)
+                    drawLine(c, Offset(w * 0.14f, h * 0.64f), Offset(w * 0.86f, h * 0.64f), s * 0.75f)
+                }
+                BadgeKind.FILM -> {
+                    drawRoundRect(c, Offset(w * 0.12f, h * 0.18f), Size(w * 0.76f, h * 0.64f), CornerRadius(w * 0.10f), Stroke(s))
+                    drawLine(c, Offset(w * 0.32f, h * 0.18f), Offset(w * 0.32f, h * 0.82f), s * 0.7f)
+                    drawLine(c, Offset(w * 0.68f, h * 0.18f), Offset(w * 0.68f, h * 0.82f), s * 0.7f)
+                }
+                BadgeKind.SPEED -> {
+                    drawArc(c, 150f, 240f, false, Offset(w * 0.14f, h * 0.18f), Size(w * 0.72f, h * 0.72f), style = Stroke(s, cap = StrokeCap.Round))
+                    drawLine(c, Offset(w * 0.50f, h * 0.56f), Offset(w * 0.70f, h * 0.34f), s, StrokeCap.Round)
+                    drawCircle(c, w * 0.07f, Offset(w * 0.50f, h * 0.56f))
+                }
+                BadgeKind.RATIO -> {
+                    drawRoundRect(c, Offset(w * 0.10f, h * 0.24f), Size(w * 0.80f, h * 0.52f), CornerRadius(w * 0.10f), Stroke(s))
+                    drawLine(c, Offset(w * 0.30f, h * 0.42f), Offset(w * 0.30f, h * 0.58f), s, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.70f, h * 0.42f), Offset(w * 0.70f, h * 0.58f), s, StrokeCap.Round)
+                }
+                BadgeKind.SOUND -> {
+                    drawLine(c, Offset(w * 0.22f, h * 0.40f), Offset(w * 0.22f, h * 0.60f), s, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.40f, h * 0.24f), Offset(w * 0.40f, h * 0.76f), s, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.58f, h * 0.34f), Offset(w * 0.58f, h * 0.66f), s, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.76f, h * 0.20f), Offset(w * 0.76f, h * 0.80f), s, StrokeCap.Round)
+                }
+                BadgeKind.GRID -> {
+                    drawRoundRect(c, Offset(w * 0.14f, h * 0.14f), Size(w * 0.72f, h * 0.72f), CornerRadius(w * 0.10f), Stroke(s))
+                    drawLine(c, Offset(w * 0.38f, h * 0.14f), Offset(w * 0.38f, h * 0.86f), s * 0.75f)
+                    drawLine(c, Offset(w * 0.62f, h * 0.14f), Offset(w * 0.62f, h * 0.86f), s * 0.75f)
+                    drawLine(c, Offset(w * 0.14f, h * 0.38f), Offset(w * 0.86f, h * 0.38f), s * 0.75f)
+                    drawLine(c, Offset(w * 0.14f, h * 0.62f), Offset(w * 0.86f, h * 0.62f), s * 0.75f)
+                }
+                BadgeKind.MOTION -> {
+                    drawCircle(c, w * 0.18f, Offset(w * 0.32f, h * 0.50f), style = Stroke(s))
+                    drawCircle(c, w * 0.18f, Offset(w * 0.52f, h * 0.50f), style = Stroke(s * 0.8f))
+                    drawCircle(c, w * 0.18f, Offset(w * 0.70f, h * 0.50f), style = Stroke(s * 0.55f))
+                }
+                BadgeKind.PALETTE -> {
+                    drawCircle(c, w * 0.38f, Offset(w * 0.50f, h * 0.50f), style = Stroke(s))
+                    drawCircle(c, w * 0.08f, Offset(w * 0.38f, h * 0.38f))
+                    drawCircle(c, w * 0.08f, Offset(w * 0.62f, h * 0.40f))
+                    drawCircle(c, w * 0.08f, Offset(w * 0.46f, h * 0.64f))
+                }
+                BadgeKind.FACES -> {
+                    drawCircle(c, w * 0.16f, Offset(w * 0.36f, h * 0.36f), style = Stroke(s))
+                    drawCircle(c, w * 0.14f, Offset(w * 0.66f, h * 0.40f), style = Stroke(s))
+                    drawArc(c, 200f, 140f, false, Offset(w * 0.14f, h * 0.56f), Size(w * 0.44f, h * 0.38f), style = Stroke(s, cap = StrokeCap.Round))
+                    drawArc(c, 200f, 140f, false, Offset(w * 0.46f, h * 0.60f), Size(w * 0.40f, h * 0.32f), style = Stroke(s, cap = StrokeCap.Round))
+                }
+                BadgeKind.INFO -> {
+                    drawCircle(c, w * 0.38f, Offset(w * 0.50f, h * 0.50f), style = Stroke(s))
+                    drawCircle(c, w * 0.06f, Offset(w * 0.50f, h * 0.32f))
+                    drawLine(c, Offset(w * 0.50f, h * 0.46f), Offset(w * 0.50f, h * 0.70f), s, StrokeCap.Round)
+                }
+                BadgeKind.SPARK -> {
+                    drawLine(c, Offset(w * 0.50f, h * 0.14f), Offset(w * 0.50f, h * 0.86f), s, StrokeCap.Round, )
+                    drawLine(c, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), s, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.28f, h * 0.28f), Offset(w * 0.72f, h * 0.72f), s * 0.75f, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.72f, h * 0.28f), Offset(w * 0.28f, h * 0.72f), s * 0.75f, StrokeCap.Round)
+                }
+            }
         }
     }
 }

@@ -1,24 +1,56 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist 4:3 Open Gate rounded frame -->
+    <!-- Outer silver-white camera lens barrel ring (inspired by classic Open Camera icon) -->
+    <path
+        android:fillColor="#EEF3F8"
+        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z" />
+    <!-- Subtle inner metallic bezel -->
+    <path
+        android:fillColor="#273240"
+        android:pathData="M54,32.5 A21.5,21.5 0 1,1 53.99,32.5 Z" />
+    <!-- Deep dark optic housing -->
+    <path
+        android:fillColor="#0E1722"
+        android:pathData="M54,35.5 A18.5,18.5 0 1,1 53.99,35.5 Z" />
+    <!-- Rich sapphire optical glass element -->
+    <path android:pathData="M54,38.5 A15.5,15.5 0 1,1 53.99,38.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="67"
+                android:endY="67"
+                android:startX="41"
+                android:startY="41"
+                android:type="linear">
+                <item android:color="#49A6FF" android:offset="0.0" />
+                <item android:color="#19559C" android:offset="0.48" />
+                <item android:color="#0C2240" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Inner shutter aperture pupil -->
+    <path
+        android:fillColor="#0B1320"
+        android:pathData="M54,45.5 A8.5,8.5 0 1,1 53.99,45.5 Z" />
+    <!-- Clean specular curved glass highlight (top-left) -->
+    <path
+        android:fillColor="#F0F8FF"
+        android:fillAlpha="0.88"
+        android:pathData="M45.5,48.5 A3.8,3.8 0 1,1 45.49,48.5 Z" />
+    <!-- Secondary small optical glint (bottom-right) -->
+    <path
+        android:fillColor="#7CD2FF"
+        android:fillAlpha="0.72"
+        android:pathData="M61.2,59.8 A2.1,2.1 0 1,1 61.19,59.8 Z" />
+    <!-- Subtle inner iris accent ring -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M34,37 L74,37 C77.3,37 80,39.7 80,43 L80,65 C80,68.3 77.3,71 74,71 L34,71 C30.7,71 28,68.3 28,65 L28,43 C28,39.7 30.7,37 34,37 Z"
-        android:strokeColor="#F4F4F6"
-        android:strokeLineJoin="round"
-        android:strokeWidth="3.6" />
-    <!-- Centered precision lens ring -->
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M54,43.5 A10.5,10.5 0 1,1 53.99,43.5 Z"
-        android:strokeColor="#F4F4F6"
-        android:strokeWidth="3.4" />
-    <!-- Subtle shutter/sensor index dot (brand yellow) -->
-    <path
-        android:fillColor="#FFD60A"
-        android:pathData="M71.5,43.5 A2.4,2.4 0 1,1 71.49,43.5 Z" />
+        android:pathData="M54,41.5 A12.5,12.5 0 1,1 53.99,41.5 Z"
+        android:strokeAlpha="0.32"
+        android:strokeColor="#B8E0FF"
+        android:strokeWidth="1.1" />
 </vector>

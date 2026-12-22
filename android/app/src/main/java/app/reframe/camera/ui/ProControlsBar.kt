@@ -54,6 +54,7 @@ fun ProControlsBar(
     exposure: ManualExposureState,
     engine: Camera2Engine,
     selectedParam: ProParameter?,
+    accent: ReframeAccent,
     animationsEnabled: Boolean,
     iconRotationDeg: Float,
     onSelectParam: (ProParameter?) -> Unit,
@@ -85,13 +86,14 @@ fun ProControlsBar(
                     mode = mode,
                     exposure = exposure,
                     engine = engine,
+                    accent = accent,
                     onChange = onChangeExposure,
                     onClose = { onSelectParam(null) }
                 )
             }
         }
 
-        // Balanced 5-column stacked readout bar (Value above Label)
+        // Balanced 5-column stacked readout bar (Mereframe single-dial priority feel: Auto until tapped)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -106,6 +108,7 @@ fun ProControlsBar(
                 supported = evSupported,
                 active = selectedParam == ProParameter.EV || exposure.evStepIndex != 0,
                 selected = selectedParam == ProParameter.EV,
+                accent = accent,
                 iconRotationDeg = iconRotationDeg,
                 modifier = Modifier.weight(1f)
             ) {
@@ -119,6 +122,7 @@ fun ProControlsBar(
                 supported = manualSensor,
                 active = selectedParam == ProParameter.S || !exposure.shutterAuto,
                 selected = selectedParam == ProParameter.S,
+                accent = accent,
                 iconRotationDeg = iconRotationDeg,
                 modifier = Modifier.weight(1f)
             ) {
@@ -132,6 +136,7 @@ fun ProControlsBar(
                 supported = manualSensor,
                 active = selectedParam == ProParameter.ISO || !exposure.isoAuto,
                 selected = selectedParam == ProParameter.ISO,
+                accent = accent,
                 iconRotationDeg = iconRotationDeg,
                 modifier = Modifier.weight(1f)
             ) {
@@ -145,6 +150,7 @@ fun ProControlsBar(
                 supported = wbSupported,
                 active = selectedParam == ProParameter.WB || !exposure.wbAuto,
                 selected = selectedParam == ProParameter.WB,
+                accent = accent,
                 iconRotationDeg = iconRotationDeg,
                 modifier = Modifier.weight(1f)
             ) {
@@ -161,6 +167,7 @@ fun ProControlsBar(
                 supported = mfSupported,
                 active = selectedParam == ProParameter.MF || exposure.manualFocus,
                 selected = selectedParam == ProParameter.MF,
+                accent = accent,
                 iconRotationDeg = iconRotationDeg,
                 modifier = Modifier.weight(1f)
             ) {
@@ -178,16 +185,16 @@ private fun ParamSlot(
     supported: Boolean,
     active: Boolean,
     selected: Boolean,
+    accent: ReframeAccent,
     iconRotationDeg: Float,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val accent = Color(0xFFFFD60A)
     Column(
         modifier = modifier
             .alpha(if (supported) 1f else 0.28f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected && supported) Color(0x22FFD60A) else Color.Transparent)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected && supported) accent.container else Color.Transparent)
             .clickable(
                 enabled = supported,
                 interactionSource = remember { MutableInteractionSource() },
@@ -201,7 +208,7 @@ private fun ParamSlot(
         BasicText(
             text = if (supported) value else "—",
             style = TextStyle(
-                color = if (active && supported) accent else Color.White,
+                color = if (active && supported) accent.primary else Color.White,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
                 fontWeight = if (active && supported) FontWeight.SemiBold else FontWeight.Medium
@@ -211,7 +218,7 @@ private fun ParamSlot(
         BasicText(
             text = label,
             style = TextStyle(
-                color = if (selected && supported) accent else Color(0x88FFFFFF),
+                color = if (selected && supported) accent.primary else Color(0x88FFFFFF),
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Medium,
                 letterSpacing = 0.5.sp
@@ -226,6 +233,7 @@ private fun ParameterAdjustmentRuler(
     mode: ReframeMode,
     exposure: ManualExposureState,
     engine: Camera2Engine,
+    accent: ReframeAccent,
     onChange: (ManualExposureState) -> Unit,
     onClose: () -> Unit
 ) {
@@ -259,7 +267,7 @@ private fun ParameterAdjustmentRuler(
             BasicText(
                 text = title,
                 style = TextStyle(
-                    color = Color(0xFFFFD60A),
+                    color = accent.primary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -326,7 +334,7 @@ private fun ParameterAdjustmentRuler(
                     }
                     val markerX = norm * size.width
                     drawLine(
-                        color = Color(0xFFFFD60A),
+                        color = accent.primary,
                         start = Offset(markerX, 0f),
                         end = Offset(markerX, size.height),
                         strokeWidth = 3.2f,
@@ -347,14 +355,14 @@ private fun ParameterAdjustmentRuler(
                             angleStops.forEach { deg ->
                                 val active = !exposure.shutterAuto && abs(exposure.shutterAngleDeg - deg) < 0.5f
                                 val lbl = if (deg % 1f == 0f) "${deg.roundToInt()}°" else "${deg}°"
-                                StopPill(lbl, active) {
+                                StopPill(lbl, active, accent) {
                                     onChange(exposure.copy(shutterAngleDeg = deg, shutterAuto = false, isoAuto = false))
                                 }
                             }
                         } else {
                             shutterStops.forEach { s ->
                                 val active = !exposure.shutterAuto && exposure.shutterSpeedDenom == s
-                                StopPill("1/$s", active) {
+                                StopPill("1/$s", active, accent) {
                                     onChange(exposure.copy(shutterSpeedDenom = s, shutterAuto = false, isoAuto = false))
                                 }
                             }
@@ -362,14 +370,14 @@ private fun ParameterAdjustmentRuler(
                     }
                     ProParameter.ISO -> {
                         isoStops.filter { it in engine.isoRange.lower..engine.isoRange.upper }.forEach { iso ->
-                            StopPill("$iso", !exposure.isoAuto && exposure.iso == iso) {
+                            StopPill("$iso", !exposure.isoAuto && exposure.iso == iso, accent) {
                                 onChange(exposure.copy(iso = iso, isoAuto = false, shutterAuto = false))
                             }
                         }
                     }
                     ProParameter.WB -> {
                         listOf(2800, 3200, 4000, 4600, 5200, 5600, 6200, 7000, 8000).forEach { k ->
-                            StopPill("${k}K", !exposure.wbAuto && exposure.kelvin == k) {
+                            StopPill("${k}K", !exposure.wbAuto && exposure.kelvin == k, accent) {
                                 onChange(exposure.copy(kelvin = k, wbAuto = false))
                             }
                         }
@@ -377,7 +385,7 @@ private fun ParameterAdjustmentRuler(
                     ProParameter.MF -> {
                         listOf(0f, 0.15f, 0.3f, 0.45f, 0.6f, 0.75f, 0.9f, 1f).forEach { d ->
                             val lbl = if (d >= 0.96f) "∞" else "${(d * 100).roundToInt()}%"
-                            StopPill(lbl, exposure.manualFocus && abs(exposure.focusDistanceNormalized - d) < 0.05f) {
+                            StopPill(lbl, exposure.manualFocus && abs(exposure.focusDistanceNormalized - d) < 0.05f, accent) {
                                 onChange(exposure.copy(focusDistanceNormalized = d, manualFocus = true))
                             }
                         }
@@ -390,12 +398,12 @@ private fun ParameterAdjustmentRuler(
 }
 
 @Composable
-private fun StopPill(text: String, active: Boolean, onClick: () -> Unit) {
+private fun StopPill(text: String, active: Boolean, accent: ReframeAccent, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .height(34.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (active) Color(0xFFFFD60A) else Color(0x1CFFFFFF))
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) accent.primary else Color(0x1CFFFFFF))
             .clickable(onClick = onClick)
             .padding(horizontal = 13.dp),
         contentAlignment = Alignment.Center
@@ -403,7 +411,7 @@ private fun StopPill(text: String, active: Boolean, onClick: () -> Unit) {
         BasicText(
             text = text,
             style = TextStyle(
-                color = if (active) Color.Black else Color.White,
+                color = if (active) accent.onPrimary else Color.White,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal

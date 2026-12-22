@@ -102,15 +102,18 @@ import app.reframe.camera.ui.GridIcon
 import app.reframe.camera.ui.GridMode
 import app.reframe.camera.ui.ProControlsBar
 import app.reframe.camera.ui.ProParameter
+import app.reframe.camera.ui.ReframeAccent
 import app.reframe.camera.ui.SettingsGearIcon
 import app.reframe.camera.ui.SettingsSheet
 import app.reframe.camera.ui.SunIcon
 import app.reframe.camera.ui.ZoomControlDeck
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private object ReframeColors {
@@ -374,8 +377,17 @@ private fun ReframeCameraApp(
     val backLenses = remember(detectedLenses) {
         detectedLenses.filter { it.facing == CameraCharacteristics.LENS_FACING_BACK }
     }
-    val frontLens = remember(detectedLenses) {
-        detectedLenses.firstOrNull { it.facing == CameraCharacteristics.LENS_FACING_FRONT }
+    val frontLenses = remember(detectedLenses) {
+        detectedLenses.filter { it.facing == CameraCharacteristics.LENS_FACING_FRONT }
+    }
+    val frontLens = remember(frontLenses) {
+        frontLenses.firstOrNull { it.opticalMult >= 0.92f } ?: frontLenses.firstOrNull()
+    }
+    val frontWideLens = remember(frontLenses) {
+        frontLenses.firstOrNull { it.opticalMult < 0.92f }
+    }
+    val frontWideAvailable = remember(frontLenses, frontLens, frontWideLens) {
+        frontWideLens != null || (frontLens?.minZoom ?: 1f) < 0.96f
     }
 
     var selectedLens by remember(detectedLenses) {
@@ -410,6 +422,20 @@ private fun ReframeCameraApp(
     var showProBarInPhoto by remember { mutableStateOf(initial.showProBarInPhoto) }
     var volumeShutterEnabled by remember { mutableStateOf(initial.volumeShutterEnabled) }
     var keepScreenOn by remember { mutableStateOf(initial.keepScreenOn) }
+    var autoWideSelfie by remember { mutableStateOf(initial.autoWideSelfie) }
+    var accentTheme by remember { mutableStateOf(initial.accentTheme) }
+
+    // Face detection auto-wide state (never overrides manual front zoom selection)
+    var detectedFaceCount by remember { mutableStateOf(0) }
+    var frontManualOverride by remember { mutableStateOf(false) }
+    var autoWideActive by remember { mutableStateOf(false) }
+
+    // Smooth lens switch snapshot crossfade + animated logical zoom job
+    var transitionSnapshot by remember { mutableStateOf<Bitmap?>(null) }
+    var snapshotVisible by remember { mutableStateOf(false) }
+    var awaitingNewLensFrame by remember { mutableStateOf(false) }
+    var newLensFrameCount by remember { mutableStateOf(0) }
+    var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
 
     var drawerExpanded by remember { mutableStateOf(false) }
     var selectedProParam by remember { mutableStateOf<ProParameter?>(null) }
@@ -465,11 +491,23 @@ private fun ReframeCameraApp(
     val latestSelectedLens by rememberUpdatedState(selectedLens)
     val latestPhysicalOrientation by rememberUpdatedState(physicalOrientationDeg)
 
+    // Wire hardware face detection count callback from Camera2Engine
+    DisposableEffect(engine) {
+        engine.onFaceCountChanged = { count ->
+            activity.runOnUiThread {
+                detectedFaceCount = count
+            }
+        }
+        onDispose {
+            engine.onFaceCountChanged = null
+        }
+    }
+
     // Persist ALL applied settings immediately whenever they change
     LaunchedEffect(
         mode, preset, frameGuide, gridMode, showHistogram, showLevel,
         animationsEnabled, showProBarInPhoto, volumeShutterEnabled, keepScreenOn,
-        userPickedProfile, selectedLens?.key, exposure
+        autoWideSelfie, accentTheme, userPickedProfile, selectedLens?.key, exposure
     ) {
         prefs.save(
             PersistedAppState(
@@ -483,6 +521,8 @@ private fun ReframeCameraApp(
                 showProBarInPhoto = showProBarInPhoto,
                 volumeShutterEnabled = volumeShutterEnabled,
                 keepScreenOn = keepScreenOn,
+                autoWideSelfie = autoWideSelfie,
+                accentTheme = accentTheme,
                 userPickedProfile = userPickedProfile,
                 lastLensKey = selectedLens?.key,
                 exposure = exposure
@@ -614,22 +654,148 @@ private fun ReframeCameraApp(
         selectedLens?.let { engine.updateExposure(next, mode, it) }
     }
 
-    val switchLensSafely: (DetectedLens, Float) -> Unit = { target, targetLocalZoom ->
-        val clampedLocal = targetLocalZoom.coerceIn(target.minZoom, target.maxZoom)
-        focusLocked = false
-        focusPoint = null
-        val updated = exposure.copy(
-            zoomRatio = clampedLocal,
-            aeLocked = false,
-            afLocked = false,
-            fps = if (exposure.fps in target.supportedFps) exposure.fps else target.supportedFps.first(),
-            videoProfile = if (userPickedProfile) exposure.videoProfile else target.recommendedVideoProfile
-        )
-        exposure = updated
-        if (target.key == selectedLens?.key) {
-            engine.updateExposure(updated, mode, target)
+    val animateZoomTo: (DetectedLens, Float) -> Unit = { target, destLocalZoom ->
+        zoomAnimJob?.cancel()
+        val startZoom = exposure.zoomRatio.coerceIn(target.minZoom, target.maxZoom)
+        val endZoom = destLocalZoom.coerceIn(target.minZoom, target.maxZoom)
+        if (!animationsEnabled || abs(endZoom - startZoom) < 0.02f) {
+            val next = exposure.copy(zoomRatio = endZoom)
+            exposure = next
+            engine.updateExposure(next, mode, target)
         } else {
-            selectedLens = target
+            zoomAnimJob = scope.launch {
+                val durationMs = 220L
+                val startTime = SystemClock.uptimeMillis()
+                while (true) {
+                    val elapsed = (SystemClock.uptimeMillis() - startTime).coerceAtLeast(0L)
+                    val t = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    // Smooth cubic ease-out for HyperOS/iOS-like optical zoom ramp
+                    val eased = 1f - (1f - t).pow(3)
+                    val current = startZoom + (endZoom - startZoom) * eased
+                    val updated = latestExposure.copy(zoomRatio = current)
+                    exposure = updated
+                    engine.updateExposure(updated, latestMode, target)
+                    if (t >= 1f) break
+                    delay(14L)
+                }
+            }
+        }
+    }
+
+    val captureTransitionSnapshot: () -> Unit = {
+        if (animationsEnabled) {
+            try {
+                val tv = textureViewRef
+                if (tv != null && tv.width > 0 && tv.height > 0 && tv.isAvailable) {
+                    val snapW = (tv.width / 2).coerceIn(180, 540)
+                    val snapH = (tv.height / 2).coerceIn(180, 720)
+                    val bmp = tv.getBitmap(snapW, snapH)
+                    if (bmp != null) {
+                        transitionSnapshot = bmp
+                        snapshotVisible = true
+                        awaitingNewLensFrame = true
+                        newLensFrameCount = 0
+                    }
+                }
+            } catch (_: Throwable) {
+                // Ignore transient SurfaceTexture race
+            }
+        }
+    }
+
+    val switchLensSafely: (DetectedLens, Float, Boolean, Boolean) -> Unit =
+        { target, targetLocalZoom, animateSameLens, isManual ->
+            val current = selectedLens
+            val clampedLocal = targetLocalZoom.coerceIn(target.minZoom, target.maxZoom)
+            if (isManual && target.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                frontManualOverride = true
+                autoWideActive = false
+            }
+            focusLocked = false
+            focusPoint = null
+
+            val baseUpdated = exposure.copy(
+                aeLocked = false,
+                afLocked = false,
+                fps = if (exposure.fps in target.supportedFps) exposure.fps else target.supportedFps.first(),
+                videoProfile = if (userPickedProfile) exposure.videoProfile else target.recommendedVideoProfile
+            )
+
+            if (current != null && target.key == current.key) {
+                exposure = baseUpdated
+                if (animateSameLens) {
+                    animateZoomTo(target, clampedLocal)
+                } else {
+                    zoomAnimJob?.cancel()
+                    val instant = baseUpdated.copy(zoomRatio = clampedLocal)
+                    exposure = instant
+                    engine.updateExposure(instant, mode, target)
+                }
+            } else {
+                zoomAnimJob?.cancel()
+                captureTransitionSnapshot()
+                exposure = baseUpdated.copy(zoomRatio = clampedLocal)
+                selectedLens = target
+            }
+        }
+
+    // Fallback safety so snapshot overlay never gets stuck if a camera HAL delays frame delivery
+    LaunchedEffect(snapshotVisible) {
+        if (snapshotVisible) {
+            delay(650L)
+            snapshotVisible = false
+            awaitingNewLensFrame = false
+        }
+    }
+
+    // Clear snapshot once the newly opened camera renders a fresh frame
+    LaunchedEffect(newLensFrameCount) {
+        if (snapshotVisible && !awaitingNewLensFrame && newLensFrameCount >= 2) {
+            snapshotVisible = false
+        }
+    }
+
+    // Smart Face-Detection Auto-Wide on Front Camera (strictly yields to manual selection!)
+    LaunchedEffect(
+        detectedFaceCount,
+        autoWideSelfie,
+        frontManualOverride,
+        selectedLens?.key,
+        frontWideLens?.key,
+        frontLens?.key,
+        frontWideAvailable
+    ) {
+        val lens = selectedLens ?: return@LaunchedEffect
+        if (lens.facing != CameraCharacteristics.LENS_FACING_FRONT ||
+            !autoWideSelfie ||
+            frontManualOverride ||
+            !frontWideAvailable
+        ) {
+            if (!autoWideSelfie || lens.facing != CameraCharacteristics.LENS_FACING_FRONT) {
+                autoWideActive = false
+            }
+            return@LaunchedEffect
+        }
+
+        val isWideNow = (frontWideLens != null && lens.key == frontWideLens.key) ||
+            (lens.minZoom < 0.96f && exposure.zoomRatio < 0.94f)
+
+        if (detectedFaceCount >= 2 && !isWideNow) {
+            delay(750L)
+            if (detectedFaceCount >= 2 && !frontManualOverride && autoWideSelfie) {
+                autoWideActive = true
+                if (frontWideLens != null) {
+                    switchLensSafely(frontWideLens, 1f, true, false)
+                } else if (frontLens != null && frontLens.minZoom < 0.96f) {
+                    switchLensSafely(frontLens, frontLens.minZoom, true, false)
+                }
+            }
+        } else if (detectedFaceCount <= 1 && isWideNow && autoWideActive) {
+            delay(1500L)
+            if (detectedFaceCount <= 1 && !frontManualOverride && autoWideSelfie && frontLens != null) {
+                autoWideActive = false
+                switchLensSafely(frontLens, 1f, true, false)
+            }
         }
     }
 
@@ -667,10 +833,16 @@ private fun ReframeCameraApp(
                     textureViewRef?.let { tv ->
                         configureTextureTransform(tv, tv.width, tv.height, size.width, size.height)
                     }
+                    awaitingNewLensFrame = false
+                    newLensFrameCount = 0
                 }
             },
             onError = { msg ->
-                scope.launch { errorText = msg }
+                scope.launch {
+                    errorText = msg
+                    snapshotVisible = false
+                    awaitingNewLensFrame = false
+                }
             }
         )
     }
@@ -777,7 +949,7 @@ private fun ReframeCameraApp(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .background(if (exposure.flashMode > 0 && flashSupported) Color(0x33FFD60A) else ReframeColors.Circle)
+                                .background(if (exposure.flashMode > 0 && flashSupported) accentTheme.container else ReframeColors.Circle)
                                 .alpha(if (flashSupported) 1f else 0.30f)
                                 .clickable(enabled = flashSupported) {
                                     applyExposure(exposure.copy(flashMode = (exposure.flashMode + 1) % 3))
@@ -790,7 +962,7 @@ private fun ReframeCameraApp(
                                     .graphicsLayer { rotationZ = iconRotationDeg },
                                 color = when {
                                     !flashSupported -> ReframeColors.InkMuted
-                                    exposure.flashMode == 2 -> ReframeColors.Yellow
+                                    exposure.flashMode == 2 -> accentTheme.primary
                                     exposure.flashMode == 1 -> ReframeColors.Ink
                                     else -> ReframeColors.InkMuted
                                 },
@@ -881,7 +1053,7 @@ private fun ReframeCameraApp(
                             BasicText(
                                 text = badgeLabel,
                                 style = TextStyle(
-                                    color = if (mode == ReframeMode.VIDEO) ReframeColors.Yellow else ReframeColors.Ink,
+                                    color = if (mode == ReframeMode.VIDEO) accentTheme.primary else ReframeColors.Ink,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -909,7 +1081,8 @@ private fun ReframeCameraApp(
                         if (mode != ReframeMode.VIDEO) {
                             QuickChip(
                                 label = exposure.photoAspect.label,
-                                active = exposure.photoAspect != PhotoAspect.RATIO_4_3
+                                active = exposure.photoAspect != PhotoAspect.RATIO_4_3,
+                                accent = accentTheme
                             ) {
                                 val all = PhotoAspect.entries
                                 val next = all[(all.indexOf(exposure.photoAspect) + 1) % all.size]
@@ -917,7 +1090,8 @@ private fun ReframeCameraApp(
                             }
                             QuickChip(
                                 label = exposure.processingPreset.shortLabel,
-                                active = exposure.processingPreset != ProcessingPreset.NATURAL
+                                active = exposure.processingPreset != ProcessingPreset.NATURAL,
+                                accent = accentTheme
                             ) {
                                 val all = ProcessingPreset.entries
                                 val nextPreset = all[(all.indexOf(exposure.processingPreset) + 1) % all.size]
@@ -926,30 +1100,35 @@ private fun ReframeCameraApp(
                         }
                         QuickChip(
                             label = "GRID ${gridMode.label}",
-                            active = gridMode != GridMode.OFF
+                            active = gridMode != GridMode.OFF,
+                            accent = accentTheme
                         ) {
                             val all = GridMode.entries
                             gridMode = all[(all.indexOf(gridMode) + 1) % all.size]
                         }
                         QuickChip(
                             label = "GUIDE ${frameGuide.label}",
-                            active = frameGuide != FrameGuide.OFF
+                            active = frameGuide != FrameGuide.OFF,
+                            accent = accentTheme
                         ) {
                             val all = FrameGuide.entries
                             frameGuide = all[(all.indexOf(frameGuide) + 1) % all.size]
                         }
                         QuickChip(
                             label = "LEVEL",
-                            active = showLevel
+                            active = showLevel,
+                            accent = accentTheme
                         ) { showLevel = !showLevel }
                         QuickChip(
                             label = "HIST",
-                            active = showHistogram
+                            active = showHistogram,
+                            accent = accentTheme
                         ) { showHistogram = !showHistogram }
                         if (mode == ReframeMode.VIDEO) {
                             QuickChip(
                                 label = exposure.videoProfile.shortLabel,
-                                active = exposure.videoProfile != VideoProfile.STANDARD
+                                active = exposure.videoProfile != VideoProfile.STANDARD,
+                                accent = accentTheme
                             ) {
                                 userPickedProfile = true
                                 val all = VideoProfile.entries
@@ -958,7 +1137,8 @@ private fun ReframeCameraApp(
                             }
                             QuickChip(
                                 label = "${exposure.videoBitrateMbps} Mbps",
-                                active = exposure.videoBitrateMbps >= 80
+                                active = exposure.videoBitrateMbps >= 80,
+                                accent = accentTheme
                             ) {
                                 settingsOpenVideoTab = true
                                 showSettings = true
@@ -966,7 +1146,8 @@ private fun ReframeCameraApp(
                         }
                         QuickChip(
                             label = if (animationsEnabled) "MOTION ON" else "MOTION OFF",
-                            active = animationsEnabled
+                            active = animationsEnabled,
+                            accent = accentTheme
                         ) { animationsEnabled = !animationsEnabled }
                     }
                 }
@@ -1003,6 +1184,11 @@ private fun ReframeCameraApp(
                                 detectTransformGestures { _, _, zoomChange, _ ->
                                     val lens = activeLens ?: return@detectTransformGestures
                                     if (abs(zoomChange - 1f) > 0.01f) {
+                                        if (lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                                            frontManualOverride = true
+                                            autoWideActive = false
+                                        }
+                                        zoomAnimJob?.cancel()
                                         val nextZ = (exposure.zoomRatio * zoomChange)
                                             .coerceIn(lens.minZoom, lens.maxZoom)
                                         applyExposure(exposure.copy(zoomRatio = nextZ))
@@ -1107,16 +1293,40 @@ private fun ReframeCameraApp(
                                             return true
                                         }
 
-                                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                                            if (snapshotVisible && !awaitingNewLensFrame) {
+                                                newLensFrameCount++
+                                            }
+                                        }
                                     }
                                 }
                             }
                         )
 
+                        // Smooth snapshot crossfade overlay during physical camera ID switches
+                        AnimatedVisibility(
+                            visible = snapshotVisible && transitionSnapshot != null,
+                            enter = fadeIn(tween(0)),
+                            exit = fadeOut(tween(if (animationsEnabled) 220 else 0))
+                        ) {
+                            transitionSnapshot?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            alpha = 0.92f
+                                        }
+                                )
+                            }
+                        }
+
                         CompositionOverlay(gridMode = gridMode, frameGuide = frameGuide)
 
                         if (showLevel) {
-                            HorizonLevelOverlay(tiltDeg = tiltAngleDeg)
+                            HorizonLevelOverlay(tiltDeg = tiltAngleDeg, accent = accentTheme)
                         }
 
                         if (showHistogram) {
@@ -1135,8 +1345,8 @@ private fun ReframeCameraApp(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 12.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(ReframeColors.Yellow)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(accentTheme.primary)
                                     .clickable {
                                         focusLocked = false
                                         focusPoint = null
@@ -1146,16 +1356,36 @@ private fun ReframeCameraApp(
                                             engine.unlockFocusAndExposure(exposure, mode, lens)
                                         }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .padding(horizontal = 11.dp, vertical = 4.dp)
                             ) {
                                 BasicText(
                                     text = "AE/AF LOCK · TAP TO UNLOCK",
                                     style = TextStyle(
-                                        color = Color.Black,
+                                        color = accentTheme.onPrimary,
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 0.6.sp
+                                    )
+                                )
+                            }
+                        } else if (autoWideActive && activeLens?.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ReframeColors.Glass)
+                                    .border(0.75.dp, accentTheme.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                            ) {
+                                BasicText(
+                                    text = "${detectedFaceCount} faces · Auto wide",
+                                    style = TextStyle(
+                                        color = accentTheme.primary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 )
                             }
@@ -1167,6 +1397,7 @@ private fun ReframeCameraApp(
                                 point = pt,
                                 locked = focusLocked,
                                 containerSize = viewfinderSize,
+                                accent = accentTheme,
                                 evRatio = run {
                                     val span = (engine.evRange.upper - engine.evRange.lower).coerceAtLeast(1)
                                     (exposure.evStepIndex - engine.evRange.lower).toFloat() / span.toFloat()
@@ -1217,17 +1448,19 @@ private fun ReframeCameraApp(
                         if (activeLens != null) {
                             ZoomControlDeck(
                                 backLenses = backLenses,
+                                frontLenses = frontLenses,
                                 activeLens = activeLens,
                                 localZoomRatio = exposure.zoomRatio,
                                 showArc = showZoomArc,
+                                accent = accentTheme,
                                 animationsEnabled = animationsEnabled,
                                 iconRotationDeg = iconRotationDeg,
                                 onSelectStop = { stop ->
                                     showZoomArc = false
-                                    switchLensSafely(stop.targetLens, stop.localZoomRatio)
+                                    switchLensSafely(stop.targetLens, stop.localZoomRatio, true, true)
                                 },
                                 onScrubEffectiveZoom = { _, targetLens, localZoom ->
-                                    switchLensSafely(targetLens, localZoom)
+                                    switchLensSafely(targetLens, localZoom, false, true)
                                 },
                                 onToggleArc = { showZoomArc = it },
                                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -1244,6 +1477,7 @@ private fun ReframeCameraApp(
                         exposure = exposure,
                         engine = engine,
                         selectedParam = selectedProParam,
+                        accent = accentTheme,
                         animationsEnabled = animationsEnabled,
                         iconRotationDeg = iconRotationDeg,
                         onSelectParam = { selectedProParam = it },
@@ -1251,24 +1485,29 @@ private fun ReframeCameraApp(
                     )
                 }
 
-                // 4. Bottom Mode Carousel & Shutter Deck
+                // 4. Bottom Mode Carousel & Shutter Deck (Mereframe / HyperOS pill indicator)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(ReframeColors.Black)
-                        .padding(top = 6.dp, bottom = 14.dp),
+                        .padding(top = 8.dp, bottom = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(22.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(bottom = 14.dp)
+                        modifier = Modifier
+                            .padding(bottom = 14.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF141418))
+                            .padding(horizontal = 4.dp, vertical = 3.dp)
                     ) {
                         availableModes.forEach { m ->
                             val active = m == mode
-                            BasicText(
-                                text = formatModeLabel(m),
+                            Box(
                                 modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (active) accentTheme.container else Color.Transparent)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
@@ -1281,14 +1520,19 @@ private fun ReframeCameraApp(
                                             exposure = exposure.copy(videoProfile = activeLens.recommendedVideoProfile)
                                         }
                                     }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                style = TextStyle(
-                                    color = if (active) ReframeColors.Yellow else ReframeColors.InkMuted,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    letterSpacing = 1.1.sp
+                                    .padding(horizontal = 14.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(
+                                    text = formatModeLabel(m),
+                                    style = TextStyle(
+                                        color = if (active) accentTheme.primary else ReframeColors.InkMuted,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        letterSpacing = 1.0.sp
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
 
@@ -1375,7 +1619,11 @@ private fun ReframeCameraApp(
                                         frontLens!!
                                     }
                                     showZoomArc = false
-                                    switchLensSafely(nextLens, 1f)
+                                    if (!isCurrentlyFront) {
+                                        frontManualOverride = false
+                                        autoWideActive = false
+                                    }
+                                    switchLensSafely(nextLens, 1f, false, false)
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -1411,6 +1659,9 @@ private fun ReframeCameraApp(
                 showProBarInPhoto = showProBarInPhoto,
                 volumeShutterEnabled = volumeShutterEnabled,
                 keepScreenOn = keepScreenOn,
+                autoWideSelfie = autoWideSelfie,
+                frontWideAvailable = frontWideAvailable,
+                accent = accentTheme,
                 exposure = exposure,
                 onSelectPreset = { preset = it },
                 onSelectFps = { fps -> applyExposure(exposure.copy(fps = fps)) },
@@ -1429,10 +1680,16 @@ private fun ReframeCameraApp(
                 onToggleProBarInPhoto = { showProBarInPhoto = !showProBarInPhoto },
                 onToggleVolumeShutter = { volumeShutterEnabled = !volumeShutterEnabled },
                 onToggleKeepScreenOn = { keepScreenOn = !keepScreenOn },
+                onToggleAutoWideSelfie = {
+                    autoWideSelfie = !autoWideSelfie
+                    frontManualOverride = false
+                    if (!autoWideSelfie) autoWideActive = false
+                },
+                onSelectAccent = { accentTheme = it },
                 onUpdateExposure = { next -> applyExposure(next) },
                 onToggleOis = { applyExposure(exposure.copy(oisEnabled = !exposure.oisEnabled)) },
                 onToggleAudio = { applyExposure(exposure.copy(audioEnabled = !exposure.audioEnabled)) },
-                onForceSelectLens = { lens -> switchLensSafely(lens, 1f) },
+                onForceSelectLens = { lens -> switchLensSafely(lens, 1f, false, true) },
                 onClose = { showSettings = false }
             )
         }
@@ -1557,19 +1814,19 @@ private fun CrashReportScreen(
 }
 
 @Composable
-private fun QuickChip(label: String, active: Boolean, onClick: () -> Unit) {
+private fun QuickChip(label: String, active: Boolean, accent: ReframeAccent, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (active) Color(0x28FFD60A) else Color(0x1CFFFFFF))
-            .border(0.75.dp, if (active) ReframeColors.Yellow else Color.Transparent, RoundedCornerShape(8.dp))
+            .background(if (active) accent.container else Color(0x1CFFFFFF))
+            .border(0.75.dp, if (active) accent.primary else Color.Transparent, RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         BasicText(
             text = label,
             style = TextStyle(
-                color = if (active) ReframeColors.Yellow else Color.White,
+                color = if (active) accent.primary else Color.White,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium
@@ -1625,13 +1882,13 @@ private fun CompositionOverlay(gridMode: GridMode, frameGuide: FrameGuide) {
 }
 
 @Composable
-private fun HorizonLevelOverlay(tiltDeg: Float) {
+private fun HorizonLevelOverlay(tiltDeg: Float, accent: ReframeAccent) {
     val isLevel = abs(tiltDeg) < 1.8f
     Canvas(modifier = Modifier.fillMaxSize()) {
         val cx = size.width / 2f
         val cy = size.height / 2f
         val halfSpan = size.width * 0.14f
-        val color = if (isLevel) ReframeColors.Yellow else Color(0x66FFFFFF)
+        val color = if (isLevel) accent.primary else Color(0x66FFFFFF)
         val rad = Math.toRadians((-tiltDeg).toDouble())
         val dx = (kotlin.math.cos(rad) * halfSpan).toFloat()
         val dy = (kotlin.math.sin(rad) * halfSpan).toFloat()
@@ -1663,6 +1920,7 @@ private fun FocusReticleWithEv(
     point: Offset,
     locked: Boolean,
     containerSize: IntSize,
+    accent: ReframeAccent,
     evRatio: Float,
     onDragEvDelta: (Float) -> Unit,
     onTimeout: () -> Unit
@@ -1693,14 +1951,14 @@ private fun FocusReticleWithEv(
         Box(
             modifier = Modifier
                 .size(boxSize)
-                .border(if (locked) 2.2.dp else 1.4.dp, ReframeColors.Yellow),
+                .border(if (locked) 2.2.dp else 1.4.dp, accent.primary),
             contentAlignment = Alignment.Center
         ) {
             if (locked) {
                 Box(
                     modifier = Modifier
                         .size(46.dp)
-                        .border(1.dp, Color(0xAAFFD60A))
+                        .border(1.dp, accent.primary.copy(alpha = 0.65f))
                 )
             }
         }
@@ -1712,14 +1970,14 @@ private fun FocusReticleWithEv(
                 modifier = Modifier
                     .width(1.5.dp)
                     .weight((1f - evRatio).coerceAtLeast(0.05f))
-                    .background(Color(0x99FFD60A))
+                    .background(accent.primary.copy(alpha = 0.6f))
             )
-            SunIcon(modifier = Modifier.size(16.dp), color = ReframeColors.Yellow)
+            SunIcon(modifier = Modifier.size(16.dp), color = accent.primary)
             Box(
                 modifier = Modifier
                     .width(1.5.dp)
                     .weight(evRatio.coerceAtLeast(0.05f))
-                    .background(Color(0x99FFD60A))
+                    .background(accent.primary.copy(alpha = 0.6f))
             )
         }
     }

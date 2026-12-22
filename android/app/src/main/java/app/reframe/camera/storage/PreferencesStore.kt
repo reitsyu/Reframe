@@ -11,6 +11,7 @@ import app.reframe.camera.engine.ReframeMode
 import app.reframe.camera.engine.VideoProfile
 import app.reframe.camera.ui.FrameGuide
 import app.reframe.camera.ui.GridMode
+import app.reframe.camera.ui.ReframeAccent
 
 data class PersistedAppState(
     val mode: ReframeMode,
@@ -23,6 +24,8 @@ data class PersistedAppState(
     val showProBarInPhoto: Boolean,
     val volumeShutterEnabled: Boolean,
     val keepScreenOn: Boolean,
+    val autoWideSelfie: Boolean,
+    val accentTheme: ReframeAccent,
     val userPickedProfile: Boolean,
     val lastLensKey: String?,
     val exposure: ManualExposureState
@@ -30,7 +33,7 @@ data class PersistedAppState(
 
 /**
  * Lightweight SharedPreferences persistence so all user camera, video profile,
- * bitrate, processing, and UI preferences survive app restarts.
+ * bitrate, theme, processing, and UI preferences survive app restarts.
  */
 class PreferencesStore(context: Context) {
     private val prefs: SharedPreferences =
@@ -42,6 +45,7 @@ class PreferencesStore(context: Context) {
             val preset = readEnum("preset", OpenGatePreset.OG_28K)
             val guide = readEnum("frame_guide", FrameGuide.OFF)
             val grid = readEnum("grid_mode", GridMode.THIRDS)
+            val accentTheme = readEnum("accent_theme", ReframeAccent.AMBER)
             val videoProfile = readEnum("video_profile", VideoProfile.STANDARD)
             val photoAspect = readEnum("photo_aspect", PhotoAspect.RATIO_4_3)
             val procPreset = readEnum("processing_preset", ProcessingPreset.NATURAL)
@@ -59,7 +63,7 @@ class PreferencesStore(context: Context) {
                 oisEnabled = prefs.getBoolean("ois_enabled", true),
                 audioEnabled = prefs.getBoolean("audio_enabled", true),
                 videoProfile = videoProfile,
-                videoBitrateMbps = prefs.getInt("video_bitrate_mbps", 50).coerceIn(10, 200),
+                videoBitrateMbps = prefs.getInt("video_bitrate_mbps", 30).coerceIn(10, 200),
                 photoAspect = photoAspect,
                 selectedPhotoSizeKey = prefs.getString("photo_size_key", null),
                 processingPreset = procPreset,
@@ -84,6 +88,8 @@ class PreferencesStore(context: Context) {
                 showProBarInPhoto = prefs.getBoolean("show_pro_bar_photo", true),
                 volumeShutterEnabled = prefs.getBoolean("volume_shutter", true),
                 keepScreenOn = prefs.getBoolean("keep_screen_on", true),
+                autoWideSelfie = prefs.getBoolean("auto_wide_selfie", true),
+                accentTheme = accentTheme,
                 userPickedProfile = prefs.getBoolean("user_picked_profile", false),
                 lastLensKey = prefs.getString("last_lens_key", null),
                 exposure = exposure
@@ -100,6 +106,8 @@ class PreferencesStore(context: Context) {
                 showProBarInPhoto = true,
                 volumeShutterEnabled = true,
                 keepScreenOn = true,
+                autoWideSelfie = true,
+                accentTheme = ReframeAccent.AMBER,
                 userPickedProfile = false,
                 lastLensKey = null,
                 exposure = ManualExposureState()
@@ -121,6 +129,8 @@ class PreferencesStore(context: Context) {
                 .putBoolean("show_pro_bar_photo", state.showProBarInPhoto)
                 .putBoolean("volume_shutter", state.volumeShutterEnabled)
                 .putBoolean("keep_screen_on", state.keepScreenOn)
+                .putBoolean("auto_wide_selfie", state.autoWideSelfie)
+                .putString("accent_theme", state.accentTheme.name)
                 .putBoolean("user_picked_profile", state.userPickedProfile)
                 .putString("last_lens_key", state.lastLensKey)
                 .putInt("fps", e.fps)

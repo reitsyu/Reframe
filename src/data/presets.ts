@@ -1,4 +1,5 @@
 import {
+  AccentTheme,
   CameraSettings,
   CodecFormat,
   DesqueezeRatio,
@@ -9,6 +10,20 @@ import {
   SampleScene,
   VideoProfileOption,
 } from '../types/camera';
+
+export const ACCENT_THEMES: Array<{
+  id: AccentTheme;
+  label: string;
+  primary: string;
+  onPrimary: string;
+}> = [
+  { id: 'amber', label: 'Amber', primary: '#ffd60a', onPrimary: '#141100' },
+  { id: 'glacier', label: 'Glacier', primary: '#5ca8ff', onPrimary: '#001a36' },
+  { id: 'emerald', label: 'Emerald', primary: '#34d399', onPrimary: '#002114' },
+  { id: 'coral', label: 'Coral', primary: '#ff6b57', onPrimary: '#280600' },
+  { id: 'iris', label: 'Iris', primary: '#b49aff', onPrimary: '#1a093a' },
+  { id: 'mono', label: 'Mono', primary: '#f5f5f7', onPrimary: '#111114' },
+];
 
 export const OPEN_GATE_PRESETS: OpenGatePreset[] = [
   {
@@ -352,7 +367,7 @@ export const VIDEO_PROFILES: VideoProfileOption[] = [
   },
 ];
 
-export const BITRATE_QUICK_STOPS = [10, 25, 50, 75, 100, 150, 200];
+export const BITRATE_QUICK_STOPS = [10, 20, 30, 50, 75, 100, 150, 200];
 
 export const CODEC_META: Record<
   CodecFormat,
@@ -435,7 +450,7 @@ export const DEFAULT_SETTINGS: CameraSettings = {
   fps: 24,
   codec: 'HEVC_10_422',
   videoProfile: 'standard',
-  videoBitrateMbps: 50,
+  videoBitrateMbps: 30,
   photoFormat: 'DNG_12BIT',
   photoAspect: '4:3',
   lutId: 'natural-rec709',
@@ -474,6 +489,8 @@ export const DEFAULT_SETTINGS: CameraSettings = {
   aberrationMode: 'FAST',
   jpegQuality: 95,
   oisMode: 'OPTICAL',
+  accentTheme: 'amber',
+  autoWideSelfie: true,
   animationsEnabled: true,
   useLiveCamera: false,
   sampleSceneId: 'street-rain',

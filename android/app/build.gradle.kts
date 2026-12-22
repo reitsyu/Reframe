@@ -14,8 +14,23 @@ android {
         applicationId = "app.reframe.camera"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.3.0"
+        versionCode = 3
+        versionName = "0.4.0"
+    }
+
+    // Deterministic debug keystore so every GitHub Actions APK shares one signature
+    // and installs cleanly as an update without "package conflicts with an existing package".
+    signingConfigs {
+        getByName("debug") {
+            val ciStore = file("reframe-debug.p12")
+            if (ciStore.exists()) {
+                storeFile = ciStore
+                storeType = "PKCS12"
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildFeatures {

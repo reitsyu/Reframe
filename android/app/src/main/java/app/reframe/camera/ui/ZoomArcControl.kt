@@ -55,20 +55,61 @@ data class ZoomStop(
 )
 
 /**
- * Builds zoom stops combining EVERY detected physical/standalone back lens (so 0.6x ultra-wide
- * ALWAYS appears even when the main camera reports minZoom=1.0) plus convenient digital crops.
+ * Builds zoom stops combining EVERY detected lens while STRONGLY preferring logical multi-camera
+ * CONTROL_ZOOM_RATIO when mainLens reports minZoom < 0.85f — eliminating camera reopen lag on
+ * 1.0× ↔ 0.6× transitions (just like HyperOS & iOS built-in cameras!).
+ * Also surfaces front-camera wide stops (0.8× / 0.6×) when supported.
  */
-fun buildZoomStops(backLenses: List<DetectedLens>, activeLens: DetectedLens): List<ZoomStop> {
+fun buildZoomStops(
+    backLenses: List<DetectedLens>,
+    frontLenses: List<DetectedLens>,
+    activeLens: DetectedLens
+): List<ZoomStop> {
     if (activeLens.facing == CameraCharacteristics.LENS_FACING_FRONT || backLenses.isEmpty()) {
-        return listOf(ZoomStop("1×", 1f, activeLens, 1f))
+        val stops = mutableListOf<ZoomStop>()
+        val wideFrontLens = frontLenses.firstOrNull { it.opticalMult < 0.92f }
+        val mainFrontLens = frontLenses.firstOrNull { it.opticalMult >= 0.92f } ?: activeLens
+        if (wideFrontLens != null) {
+            stops.add(
+                ZoomStop(
+                    label = formatStopLabel(wideFrontLens.opticalMult),
+                    effectiveZoom = wideFrontLens.opticalMult,
+                    targetLens = wideFrontLens,
+                    localZoomRatio = 1f
+                )
+            )
+        } else if (mainFrontLens.minZoom < 0.96f) {
+            stops.add(
+                ZoomStop(
+                    label = formatStopLabel(mainFrontLens.minZoom),
+                    effectiveZoom = mainFrontLens.minZoom,
+                    targetLens = mainFrontLens,
+                    localZoomRatio = mainFrontLens.minZoom
+                )
+            )
+        }
+        stops.add(ZoomStop("1", 1f, mainFrontLens, 1f))
+        return stops.distinctBy { it.label }.sortedBy { it.effectiveZoom }
     }
 
     val stops = mutableListOf<ZoomStop>()
     val mainLens = backLenses.firstOrNull { it.opticalMult in 0.88f..1.16f } ?: backLenses.first()
+    val logicalCoversUw = mainLens.minZoom < 0.85f
     val ultraWide = backLenses.firstOrNull { it.opticalMult < 0.78f }
 
-    // Always include Ultra-Wide stop if detected as standalone/physical OR via logical minZoom
-    if (ultraWide != null) {
+    // Prefer seamless logical zoom ratio on main camera when supported (zero-blackout transition!)
+    if (logicalCoversUw) {
+        val uwLabel = if (mainLens.minZoom < 0.56f) "0.5" else "0.6"
+        val uwZoom = mainLens.minZoom.coerceIn(0.5f, 0.75f)
+        stops.add(
+            ZoomStop(
+                label = uwLabel,
+                effectiveZoom = uwZoom,
+                targetLens = mainLens,
+                localZoomRatio = mainLens.minZoom
+            )
+        )
+    } else if (ultraWide != null) {
         val local = if (ultraWide.key == mainLens.key && mainLens.minZoom < 0.8f) mainLens.minZoom else 1f
         stops.add(
             ZoomStop(
@@ -76,15 +117,6 @@ fun buildZoomStops(backLenses: List<DetectedLens>, activeLens: DetectedLens): Li
                 effectiveZoom = ultraWide.opticalMult,
                 targetLens = ultraWide,
                 localZoomRatio = local
-            )
-        )
-    } else if (mainLens.minZoom < 0.8f) {
-        stops.add(
-            ZoomStop(
-                label = formatStopLabel(mainLens.minZoom),
-                effectiveZoom = mainLens.minZoom,
-                targetLens = mainLens,
-                localZoomRatio = mainLens.minZoom
             )
         )
     }
@@ -99,7 +131,7 @@ fun buildZoomStops(backLenses: List<DetectedLens>, activeLens: DetectedLens): Li
         )
     )
 
-    // Any detected telephoto lenses + useful 2x / 5x crop stops
+    // Telephoto lenses + useful 2x / 5x crop stops
     val teleLenses = backLenses.filter { it.opticalMult >= 1.7f }
     val maxEffective = maxOf(
         mainLens.maxZoom,
@@ -110,17 +142,18 @@ fun buildZoomStops(backLenses: List<DetectedLens>, activeLens: DetectedLens): Li
         stops.add(ZoomStop("2", 2f, mainLens, 2f.coerceAtMost(mainLens.maxZoom)))
     }
     teleLenses.forEach { tele ->
+        val useLogical = mainLens.isLogicalMultiCam && tele.opticalMult <= mainLens.maxZoom
         stops.add(
             ZoomStop(
                 label = formatStopLabel(tele.opticalMult),
                 effectiveZoom = tele.opticalMult,
-                targetLens = tele,
-                localZoomRatio = 1f
+                targetLens = if (useLogical) mainLens else tele,
+                localZoomRatio = if (useLogical) tele.opticalMult else 1f
             )
         )
     }
     if (teleLenses.none { abs(it.opticalMult - 5f) < 0.6f } && maxEffective >= 5f) {
-        val host = teleLenses.lastOrNull() ?: mainLens
+        val host = if (mainLens.isLogicalMultiCam && mainLens.maxZoom >= 5f) mainLens else (teleLenses.lastOrNull() ?: mainLens)
         val local = (5f / host.opticalMult).coerceIn(host.minZoom, host.maxZoom)
         stops.add(ZoomStop("5", 5f, host, local))
     }
@@ -143,9 +176,11 @@ fun formatZoomReadout(z: Float): String {
 @Composable
 fun ZoomControlDeck(
     backLenses: List<DetectedLens>,
+    frontLenses: List<DetectedLens>,
     activeLens: DetectedLens,
     localZoomRatio: Float,
     showArc: Boolean,
+    accent: ReframeAccent,
     animationsEnabled: Boolean,
     iconRotationDeg: Float,
     onSelectStop: (ZoomStop) -> Unit,
@@ -154,7 +189,9 @@ fun ZoomControlDeck(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val stops = remember(backLenses, activeLens.key) { buildZoomStops(backLenses, activeLens) }
+    val stops = remember(backLenses, frontLenses, activeLens.key) {
+        buildZoomStops(backLenses, frontLenses, activeLens)
+    }
     val minEff = (stops.firstOrNull()?.effectiveZoom ?: activeLens.minZoom).coerceIn(0.45f, 9.5f)
     val rawMax = maxOf(
         stops.lastOrNull()?.effectiveZoom ?: 1f,
@@ -166,21 +203,21 @@ fun ZoomControlDeck(
 
     val latestEff by rememberUpdatedState(effectiveZoom)
     val latestOnScrub by rememberUpdatedState(onScrubEffectiveZoom)
-    val latestStops by rememberUpdatedState(stops)
     val latestBack by rememberUpdatedState(backLenses)
 
     val dispatchEffective: (Float) -> Unit = { desiredEff ->
         val clamped = desiredEff.coerceIn(minEff, maxEff)
         val back = latestBack
-        val uw = back.firstOrNull { it.opticalMult < 0.78f }
         val main = back.firstOrNull { it.opticalMult in 0.88f..1.16f } ?: activeLens
+        val uw = back.firstOrNull { it.opticalMult < 0.78f }
         val tele = back.filter { it.opticalMult >= 1.7f }.maxByOrNull {
             if (clamped >= it.opticalMult * 0.98f) it.opticalMult else 0f
         }?.takeIf { clamped >= it.opticalMult * 0.98f }
 
         val chosenLens = when {
+            main.minZoom < 0.85f && clamped < 0.92f -> main
             uw != null && clamped < 0.92f -> uw
-            tele != null -> tele
+            tele != null && !(main.isLogicalMultiCam && tele.opticalMult <= main.maxZoom) -> tele
             else -> main
         }
         val local = (clamped / chosenLens.opticalMult).coerceIn(chosenLens.minZoom, chosenLens.maxZoom)
@@ -191,7 +228,7 @@ fun ZoomControlDeck(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.BottomCenter
     ) {
-        // Half-circle translucent rotary arc zoom dial (inspired by native pro cameras)
+        // Half-circle translucent rotary arc zoom dial (inspired by HyperOS/iOS pro cameras)
         AnimatedVisibility(
             visible = showArc && activeLens.facing == CameraCharacteristics.LENS_FACING_BACK,
             enter = fadeIn(tween(if (animationsEnabled) 150 else 0)),
@@ -204,6 +241,7 @@ fun ZoomControlDeck(
                 minZoom = minEff,
                 maxZoom = maxEff,
                 stops = stops,
+                accent = accent,
                 iconRotationDeg = iconRotationDeg,
                 onScrubZoom = dispatchEffective,
                 onClose = { onToggleArc(false) }
@@ -269,7 +307,7 @@ fun ZoomControlDeck(
                         text = if (active) formatZoomReadout(effectiveZoom) else stop.label,
                         modifier = Modifier.graphicsLayer { rotationZ = iconRotationDeg },
                         style = TextStyle(
-                            color = if (active) Color(0xFFFFD60A) else Color.White,
+                            color = if (active) accent.primary else Color.White,
                             fontSize = 10.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                         )
@@ -288,6 +326,7 @@ private fun RotaryArcDial(
     minZoom: Float,
     maxZoom: Float,
     stops: List<ZoomStop>,
+    accent: ReframeAccent,
     iconRotationDeg: Float,
     onScrubZoom: (Float) -> Unit,
     onClose: () -> Unit
@@ -379,7 +418,7 @@ private fun RotaryArcDial(
 
             // Fixed center top indicator needle
             drawLine(
-                color = Color(0xFFFFD60A),
+                color = accent.primary,
                 start = Offset(cx, cy - radius - 2f),
                 end = Offset(cx, cy - radius + 30f),
                 strokeWidth = 3.2f,
