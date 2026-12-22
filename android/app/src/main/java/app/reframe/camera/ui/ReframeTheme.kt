@@ -12,6 +12,12 @@ enum class ReframeAccent(
     val onPrimary: Color,
     val container: Color
 ) {
+    SNOW(
+        label = "Mono",
+        primary = Color(0xFFF5F5F7),
+        onPrimary = Color(0xFF111114),
+        container = Color(0x2CF5F5F7)
+    ),
     AMBER(
         label = "Amber",
         primary = Color(0xFFFFD60A),
@@ -41,11 +47,5 @@ enum class ReframeAccent(
         primary = Color(0xFFB49AFF),
         onPrimary = Color(0xFF1A093A),
         container = Color(0x2CB49AFF)
-    ),
-    SNOW(
-        label = "Mono",
-        primary = Color(0xFFF5F5F7),
-        onPrimary = Color(0xFF111114),
-        container = Color(0x2CF5F5F7)
     )
 }

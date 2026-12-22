@@ -6,19 +6,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -44,9 +41,16 @@ import kotlin.math.roundToInt
 
 enum class ProParameter { EV, S, ISO, WB, MF }
 
+private data class RulerOption(
+    val label: String,
+    val majorLabel: String? = null
+)
+
 /**
- * Clean 5-column Pro camera parameter bar inspired by hardware cameras & native Pro mode.
- * Sits cleanly right between the viewfinder and mode strip, with its tick-ruler opening above it.
+ * HyperOS-inspired Pro manual controls:
+ * - Floating value readout + left circular "A" (Auto) toggle + smooth scrolling vertical tick ruler
+ *   with fixed center accent needle and crisp haptic feedback on every stop.
+ * - Single-row bottom strip with left Reset icon + stacked VALUE/LABEL slots (EV, S/ANG, ISO, WB, AF/MF or FF).
  */
 @Composable
 fun ProControlsBar(
@@ -68,43 +72,86 @@ fun ProControlsBar(
     val wbSupported = activeLens?.supportsManualWhiteBalance == true
     val mfSupported = activeLens?.supportsManualFocus == true
 
+    val hasAnyManualOverride = exposure.evStepIndex != 0 ||
+        !exposure.shutterAuto ||
+        !exposure.isoAuto ||
+        !exposure.wbAuto ||
+        exposure.manualFocus
+
     val shutterLabel = when {
         exposure.shutterAuto -> "AUTO"
         mode == ReframeMode.VIDEO -> "${exposure.shutterAngleDeg.roundToInt()}°"
+        exposure.shutterSpeedDenom == 1 -> "1s"
         else -> "1/${exposure.shutterSpeedDenom}"
     }
 
+    val evValueLabel = if (exposure.evStepIndex == 0) {
+        "0"
+    } else {
+        String.format("%+.1f", exposure.evStepIndex * engine.evStep)
+    }
+
     Column(modifier = modifier.fillMaxWidth().background(Color.Black)) {
-        // Active parameter adjustment ruler directly above the 5-item bar
+        // HyperOS-style centered scrolling tick ruler above the parameter strip
         AnimatedVisibility(
             visible = selectedParam != null,
             enter = fadeIn(tween(if (animationsEnabled) 130 else 0)),
             exit = fadeOut(tween(if (animationsEnabled) 90 else 0))
         ) {
             selectedParam?.let { param ->
-                ParameterAdjustmentRuler(
+                HyperOsScrollingRuler(
                     param = param,
                     mode = mode,
                     exposure = exposure,
                     engine = engine,
                     accent = accent,
-                    onChange = onChangeExposure,
-                    onClose = { onSelectParam(null) }
+                    iconRotationDeg = iconRotationDeg,
+                    onChange = onChangeExposure
                 )
             }
         }
 
-        // Balanced 5-column stacked readout bar (Mereframe single-dial priority feel: Auto until tapped)
+        // Single-row HyperOS Pro readout strip: Reset | EV | S | ISO | WB | AF/MF (or FF)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0A0A0C))
-                .padding(horizontal = 8.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .background(Color(0xFF070709))
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Reset all manual parameters back to Auto
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .alpha(if (hasAnyManualOverride) 1f else 0.35f)
+                    .clickable(enabled = hasAnyManualOverride) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectParam(null)
+                        onChangeExposure(
+                            exposure.copy(
+                                evStepIndex = 0,
+                                isoAuto = true,
+                                shutterAuto = true,
+                                wbAuto = true,
+                                manualFocus = false,
+                                aeLocked = false,
+                                afLocked = false
+                            )
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                ResetIcon(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = iconRotationDeg },
+                    color = if (hasAnyManualOverride) accent.primary else Color.White
+                )
+            }
+
             ParamSlot(
-                value = String.format("%+.1f", exposure.evStepIndex * engine.evStep),
+                value = evValueLabel,
                 label = "EV",
                 supported = evSupported,
                 active = selectedParam == ProParameter.EV || exposure.evStepIndex != 0,
@@ -118,7 +165,7 @@ fun ProControlsBar(
             }
 
             ParamSlot(
-                value = shutterLabel,
+                value = if (exposure.shutterAuto) "AUTO" else shutterLabel,
                 label = if (mode == ReframeMode.VIDEO) "ANG" else "S",
                 supported = manualSensor,
                 active = selectedParam == ProParameter.S || !exposure.shutterAuto,
@@ -160,11 +207,16 @@ fun ProControlsBar(
             }
 
             ParamSlot(
-                value = if (exposure.manualFocus) {
-                    if (exposure.focusDistanceNormalized >= 0.96f) "∞"
-                    else "${(exposure.focusDistanceNormalized * 100).roundToInt()}%"
-                } else "AF",
-                label = if (exposure.manualFocus) "MF" else "AF",
+                value = when {
+                    !mfSupported -> "FF"
+                    exposure.manualFocus -> if (exposure.focusDistanceNormalized >= 0.96f) "∞" else "${(exposure.focusDistanceNormalized * 100).roundToInt()}"
+                    else -> "AF"
+                },
+                label = when {
+                    !mfSupported -> "F"
+                    exposure.manualFocus -> "MF"
+                    else -> "AF"
+                },
                 supported = mfSupported,
                 active = selectedParam == ProParameter.MF || exposure.manualFocus,
                 selected = selectedParam == ProParameter.MF,
@@ -193,25 +245,28 @@ private fun ParamSlot(
 ) {
     Column(
         modifier = modifier
-            .alpha(if (supported) 1f else 0.28f)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected && supported) accent.container else Color.Transparent)
+            .alpha(if (supported) 1f else 0.40f)
+            .clip(RoundedCornerShape(8.dp))
             .clickable(
                 enabled = supported,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick
             )
-            .padding(vertical = 5.dp)
+            .padding(vertical = 4.dp)
             .graphicsLayer { rotationZ = iconRotationDeg },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         BasicText(
-            text = if (supported) value else "—",
+            text = value,
             style = TextStyle(
-                color = if (active && supported) accent.primary else Color.White,
+                color = when {
+                    selected && supported -> accent.primary
+                    active && supported -> accent.primary.copy(alpha = 0.92f)
+                    else -> Color.White
+                },
                 fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 fontWeight = if (active && supported) FontWeight.SemiBold else FontWeight.Medium
             )
         )
@@ -219,69 +274,207 @@ private fun ParamSlot(
         BasicText(
             text = label,
             style = TextStyle(
-                color = if (selected && supported) accent.primary else Color(0x88FFFFFF),
-                fontSize = 9.sp,
+                color = if (selected && supported) accent.primary else Color(0x8AFFFFFF),
+                fontSize = 9.5.sp,
                 fontWeight = FontWeight.Medium,
-                letterSpacing = 0.5.sp
+                letterSpacing = 0.4.sp
             )
         )
     }
 }
 
 @Composable
-private fun ParameterAdjustmentRuler(
+private fun HyperOsScrollingRuler(
     param: ProParameter,
     mode: ReframeMode,
     exposure: ManualExposureState,
     engine: Camera2Engine,
     accent: ReframeAccent,
-    onChange: (ManualExposureState) -> Unit,
-    onClose: () -> Unit
+    iconRotationDeg: Float,
+    onChange: (ManualExposureState) -> Unit
 ) {
-    val isoStops = listOf(50, 64, 100, 160, 200, 320, 400, 640, 800, 1250, 1600, 3200, 6400)
-    val shutterStops = listOf(24, 30, 48, 50, 60, 100, 125, 250, 500, 1000, 2000, 4000)
-    val angleStops = listOf(45f, 90f, 120f, 144f, 172.8f, 180f, 216f, 270f, 360f)
+    val haptic = LocalHapticFeedback.current
 
-    val title = when (param) {
-        ProParameter.EV -> "EXPOSURE  ${String.format("%+.1f EV", exposure.evStepIndex * engine.evStep)}"
-        ProParameter.S -> when {
-            exposure.shutterAuto -> "SHUTTER  AUTO"
-            mode == ReframeMode.VIDEO -> "SHUTTER ANGLE  ${exposure.shutterAngleDeg.roundToInt()}°"
-            else -> "SHUTTER  1/${exposure.shutterSpeedDenom}"
-        }
-        ProParameter.ISO -> if (exposure.isoAuto) "ISO  AUTO" else "ISO  ${exposure.iso}"
-        ProParameter.WB -> if (exposure.wbAuto) "WHITE BALANCE  AWB" else "WHITE BALANCE  ${exposure.kelvin}K"
-        ProParameter.MF -> if (exposure.manualFocus) "MANUAL FOCUS  ${(exposure.focusDistanceNormalized * 100).roundToInt()}%" else "FOCUS  AF"
+    val evMin = engine.evRange.lower
+    val evMax = engine.evRange.upper.coerceAtLeast(evMin)
+    val evSteps = remember(evMin, evMax) { (evMin..evMax).toList() }
+
+    val isoStops = remember(engine.isoRange.lower, engine.isoRange.upper) {
+        val base = listOf(50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 6400)
+        base.filter { it in engine.isoRange.lower..engine.isoRange.upper }.ifEmpty { listOf(100, 200, 400, 800, 1600) }
     }
+    val shutterStops = remember {
+        listOf(4000, 2000, 1000, 500, 250, 200, 125, 100, 60, 50, 48, 30, 24, 15, 8, 4, 2, 1)
+    }
+    val angleStops = remember {
+        listOf(45f, 60f, 90f, 120f, 144f, 172.8f, 180f, 216f, 270f, 360f)
+    }
+    val wbStops = remember {
+        (2400..8400 step 200).toList()
+    }
+    val focusStops = remember {
+        (0..20).map { it / 20f }
+    }
+
+    val options = remember(param, mode, evSteps, isoStops) {
+        when (param) {
+            ProParameter.EV -> evSteps.map { step ->
+                val v = step * engine.evStep
+                val lbl = if (step == 0) "0" else String.format("%+.1f", v)
+                val major = if (abs(v - v.roundToInt()) < 0.08f && v.roundToInt() % 2 == 0) {
+                    if (v.roundToInt() == 0) "0" else String.format("%+.0f", v)
+                } else null
+                RulerOption(lbl, major)
+            }
+            ProParameter.S -> if (mode == ReframeMode.VIDEO) {
+                angleStops.map { deg ->
+                    val lbl = if (deg % 1f == 0f) "${deg.roundToInt()}°" else "${deg}°"
+                    val major = if (deg == 90f || deg == 180f || deg == 270f || deg == 360f) lbl else null
+                    RulerOption(lbl, major)
+                }
+            } else {
+                shutterStops.mapIndexed { i, d ->
+                    val lbl = if (d == 1) "1s" else "1/$d"
+                    val major = if (d in listOf(4000, 500, 125, 30, 4, 1)) lbl else null
+                    RulerOption(lbl, major)
+                }
+            }
+            ProParameter.ISO -> isoStops.mapIndexed { i, iso ->
+                val major = if (iso in listOf(50, 100, 400, 800, 1600, 3200, 6400) || i == 0 || i == isoStops.lastIndex) "$iso" else null
+                RulerOption("$iso", major)
+            }
+            ProParameter.WB -> wbStops.map { k ->
+                val major = if (k % 1200 == 0 || k == 2400 || k == 8400) "${k}K" else null
+                RulerOption("${k}K", major)
+            }
+            ProParameter.MF -> focusStops.mapIndexed { i, d ->
+                val lbl = when {
+                    d <= 0.02f -> "Macro"
+                    d >= 0.96f -> "∞"
+                    else -> "${(d * 100).roundToInt()}%"
+                }
+                val major = if (i == 0 || i == 10 || i == focusStops.lastIndex) {
+                    when (i) {
+                        0 -> "0"
+                        10 -> "50"
+                        else -> "∞"
+                    }
+                } else null
+                RulerOption(lbl, major)
+            }
+        }
+    }
+
+    val currentIndex = when (param) {
+        ProParameter.EV -> evSteps.indexOf(exposure.evStepIndex).coerceAtLeast(0)
+        ProParameter.S -> if (mode == ReframeMode.VIDEO) {
+            angleStops.indexOfFirst { abs(it - exposure.shutterAngleDeg) < 1f }.let { if (it >= 0) it else 6 }
+        } else {
+            shutterStops.indices.minByOrNull { abs(shutterStops[it] - exposure.shutterSpeedDenom) } ?: 7
+        }
+        ProParameter.ISO -> isoStops.indices.minByOrNull { abs(isoStops[it] - exposure.iso) } ?: 0
+        ProParameter.WB -> wbStops.indices.minByOrNull { abs(wbStops[it] - exposure.kelvin) } ?: 14
+        ProParameter.MF -> focusStops.indices.minByOrNull { abs(focusStops[it] - exposure.focusDistanceNormalized) } ?: 12
+    }.coerceIn(0, (options.size - 1).coerceAtLeast(0))
+
+    val isAuto = when (param) {
+        ProParameter.EV -> exposure.evStepIndex == 0
+        ProParameter.S -> exposure.shutterAuto
+        ProParameter.ISO -> exposure.isoAuto
+        ProParameter.WB -> exposure.wbAuto
+        ProParameter.MF -> !exposure.manualFocus
+    }
+
+    val readoutText = when (param) {
+        ProParameter.EV -> if (exposure.evStepIndex == 0) "0.0" else String.format("%+.1f", exposure.evStepIndex * engine.evStep)
+        ProParameter.S -> if (exposure.shutterAuto) "AUTO" else options.getOrNull(currentIndex)?.label ?: "1/60"
+        ProParameter.ISO -> if (exposure.isoAuto) "AUTO" else "${exposure.iso}"
+        ProParameter.WB -> if (exposure.wbAuto) "AWB" else "${exposure.kelvin}K"
+        ProParameter.MF -> if (!exposure.manualFocus) "AF" else options.getOrNull(currentIndex)?.label ?: "MF"
+    }
+
+    val maxIdx = (options.size - 1).coerceAtLeast(1)
+    var dragPos by remember(param, mode) { mutableFloatStateOf(currentIndex.toFloat()) }
+    var isDragging by remember(param, mode) { mutableStateOf(false) }
+
+    val latestExposure by rememberUpdatedState(exposure)
+    val latestOnChange by rememberUpdatedState(onChange)
+    val latestIndex by rememberUpdatedState(currentIndex)
+    val latestOptionsSize by rememberUpdatedState(options.size)
+
+    val applyIndex: (Int) -> Unit = { idx ->
+        val clamped = idx.coerceIn(0, (latestOptionsSize - 1).coerceAtLeast(0))
+        val ex = latestExposure
+        when (param) {
+            ProParameter.EV -> {
+                val step = evSteps.getOrNull(clamped) ?: 0
+                latestOnChange(ex.copy(evStepIndex = step, isoAuto = true, shutterAuto = true))
+            }
+            ProParameter.S -> if (mode == ReframeMode.VIDEO) {
+                val deg = angleStops.getOrNull(clamped) ?: 180f
+                latestOnChange(ex.copy(shutterAngleDeg = deg, shutterAuto = false, isoAuto = false))
+            } else {
+                val denom = shutterStops.getOrNull(clamped) ?: 60
+                latestOnChange(ex.copy(shutterSpeedDenom = denom, shutterAuto = false, isoAuto = false))
+            }
+            ProParameter.ISO -> {
+                val iso = isoStops.getOrNull(clamped) ?: 400
+                latestOnChange(ex.copy(iso = iso, isoAuto = false, shutterAuto = false))
+            }
+            ProParameter.WB -> {
+                val k = wbStops.getOrNull(clamped) ?: 5200
+                latestOnChange(ex.copy(kelvin = k, wbAuto = false))
+            }
+            ProParameter.MF -> {
+                val d = focusStops.getOrNull(clamped) ?: 0.6f
+                latestOnChange(ex.copy(focusDistanceNormalized = d, manualFocus = true))
+            }
+        }
+    }
+
+    val displayPos = if (isDragging) dragPos else currentIndex.toFloat()
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xE60D0D10))
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .background(Color(0xD8060608))
+            .padding(top = 6.dp, bottom = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // Large centered HyperOS value readout floating above the needle
+        BasicText(
+            text = readoutText,
+            modifier = Modifier.graphicsLayer { rotationZ = iconRotationDeg },
+            style = TextStyle(
+                color = if (isAuto && param != ProParameter.EV) Color(0xCCFFFFFF) else accent.primary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.4.sp
+            )
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            BasicText(
-                text = title,
-                style = TextStyle(
-                    color = accent.primary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.6.sp
-                )
-            )
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BasicText(
-                    text = "AUTO",
-                    modifier = Modifier.clickable {
+            // Left circular "A" (Auto) toggle button (exact HyperOS feel)
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (isAuto) Color(0x36FFFFFF) else Color(0x16FFFFFF))
+                    .border(
+                        width = if (isAuto) 1.dp else 0.75.dp,
+                        color = if (isAuto) accent.primary else Color(0x38FFFFFF),
+                        shape = CircleShape
+                    )
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         when (param) {
                             ProParameter.EV -> onChange(exposure.copy(evStepIndex = 0))
                             ProParameter.S -> onChange(exposure.copy(shutterAuto = true))
@@ -290,151 +483,118 @@ private fun ParameterAdjustmentRuler(
                             ProParameter.MF -> onChange(exposure.copy(manualFocus = false))
                         }
                     },
-                    style = TextStyle(color = Color(0xCCFFFFFF), fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = if (param == ProParameter.EV) "0" else "A",
+                    style = TextStyle(
+                        color = if (isAuto) accent.primary else Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 )
-                CloseIcon(modifier = Modifier.size(15.dp).clickable(onClick = onClose), color = Color.White)
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-
-        if (param == ProParameter.EV) {
-            val evMin = engine.evRange.lower
-            val evMax = engine.evRange.upper.coerceAtLeast(evMin)
-            val latestExposure by rememberUpdatedState(exposure)
-            val latestOnChange by rememberUpdatedState(onChange)
-            val hapticEv = LocalHapticFeedback.current
-            val span = (evMax - evMin).coerceAtLeast(1)
-
-            val mapXToStep: (Float, Float) -> Int = { xPx, widthPx ->
-                val pad = 12f
-                val usable = (widthPx - pad * 2f).coerceAtLeast(1f)
-                val norm = ((xPx - pad) / usable).coerceIn(0f, 1f)
-                (evMin + (norm * span).roundToInt()).coerceIn(evMin, evMax)
             }
 
+            Spacer(modifier = Modifier.width(8.dp))
+
+            // Smooth centered scrolling tick ruler with fixed center needle
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
-                    .pointerInput(evMin, evMax) {
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .pointerInput(param, mode, maxIdx) {
                         detectTapGestures { offset ->
-                            val next = mapXToStep(offset.x, size.width.toFloat())
-                            if (next != latestExposure.evStepIndex) {
-                                hapticEv.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                latestOnChange(latestExposure.copy(evStepIndex = next, isoAuto = true, shutterAuto = true))
+                            val spacingPx = 24f
+                            val cx = size.width / 2f
+                            val deltaSteps = ((offset.x - cx) / spacingPx).roundToInt()
+                            val next = (latestIndex + deltaSteps).coerceIn(0, maxIdx)
+                            if (next != latestIndex) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                applyIndex(next)
                             }
                         }
                     }
-                    .pointerInput(evMin, evMax) {
-                        detectHorizontalDragGestures { change, _ ->
-                            change.consume()
-                            val next = mapXToStep(change.position.x, size.width.toFloat())
-                            if (next != latestExposure.evStepIndex) {
-                                hapticEv.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                latestOnChange(latestExposure.copy(evStepIndex = next, isoAuto = true, shutterAuto = true))
+                    .pointerInput(param, mode, maxIdx) {
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                                dragPos = latestIndex.toFloat()
+                            },
+                            onDragEnd = { isDragging = false },
+                            onDragCancel = { isDragging = false },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                // Scrolling ticks left raises value; smooth & tuned for one-thumb reach
+                                val spacingPx = 24f
+                                dragPos = (dragPos - dragAmount / spacingPx).coerceIn(0f, maxIdx.toFloat())
+                                val next = dragPos.roundToInt().coerceIn(0, maxIdx)
+                                if (next != latestIndex) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    applyIndex(next)
+                                }
                             }
-                        }
-                    },
-                contentAlignment = Alignment.Center
+                        )
+                    }
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val norm = (exposure.evStepIndex - evMin).toFloat() / span.toFloat()
-                    val ticks = span.coerceAtLeast(8)
-                    for (i in 0..ticks) {
-                        val x = (i.toFloat() / ticks.toFloat()) * size.width
-                        val centerTick = i == ticks / 2
+                    val w = size.width
+                    val h = size.height
+                    val cx = w / 2f
+                    val spacingPx = 24f
+                    val tickBottom = h - 4f
+
+                    for (i in options.indices) {
+                        val dx = (i - displayPos) * spacingPx
+                        val x = cx + dx
+                        if (x < -16f || x > w + 16f) continue
+                        val edgeFade = (1f - abs(dx) / (cx.coerceAtLeast(1f))).coerceIn(0f, 1f)
+                        val isMajor = options[i].majorLabel != null
+                        val tickH = if (isMajor) 24f else 14f
                         drawLine(
-                            color = if (centerTick) Color.White else Color(0x55FFFFFF),
-                            start = Offset(x, if (centerTick) 4f else 10f),
-                            end = Offset(x, size.height - 4f),
-                            strokeWidth = if (centerTick) 2.2f else 1.2f,
+                            color = if (isMajor) {
+                                Color.White.copy(alpha = 0.85f * edgeFade)
+                            } else {
+                                Color.White.copy(alpha = 0.38f * edgeFade)
+                            },
+                            start = Offset(x, tickBottom - tickH),
+                            end = Offset(x, tickBottom),
+                            strokeWidth = if (isMajor) 2.2f else 1.4f,
                             cap = StrokeCap.Round
                         )
                     }
-                    val markerX = norm * size.width
+
+                    // Fixed tall center indicator needle in active accent theme
                     drawLine(
                         color = accent.primary,
-                        start = Offset(markerX, 0f),
-                        end = Offset(markerX, size.height),
+                        start = Offset(cx, h - 32f),
+                        end = Offset(cx, h - 1f),
                         strokeWidth = 3.2f,
                         cap = StrokeCap.Round
                     )
                 }
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                when (param) {
-                    ProParameter.S -> {
-                        if (mode == ReframeMode.VIDEO) {
-                            angleStops.forEach { deg ->
-                                val active = !exposure.shutterAuto && abs(exposure.shutterAngleDeg - deg) < 0.5f
-                                val lbl = if (deg % 1f == 0f) "${deg.roundToInt()}°" else "${deg}°"
-                                StopPill(lbl, active, accent) {
-                                    onChange(exposure.copy(shutterAngleDeg = deg, shutterAuto = false, isoAuto = false))
-                                }
-                            }
-                        } else {
-                            shutterStops.forEach { s ->
-                                val active = !exposure.shutterAuto && exposure.shutterSpeedDenom == s
-                                StopPill("1/$s", active, accent) {
-                                    onChange(exposure.copy(shutterSpeedDenom = s, shutterAuto = false, isoAuto = false))
-                                }
-                            }
-                        }
+
+                // Flanking major stop labels anchored smoothly along top of ticks
+                options.forEachIndexed { idx, opt ->
+                    val label = opt.majorLabel ?: return@forEachIndexed
+                    val dxDp = ((idx - displayPos) * 9.6f)
+                    if (abs(dxDp) <= 132f) {
+                        val alpha = (1f - abs(dxDp) / 138f).coerceIn(0f, 1f) * 0.72f
+                        BasicText(
+                            text = label,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .offset(x = dxDp.dp, y = 0.dp)
+                                .alpha(alpha),
+                            style = TextStyle(
+                                color = Color.White,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        )
                     }
-                    ProParameter.ISO -> {
-                        isoStops.filter { it in engine.isoRange.lower..engine.isoRange.upper }.forEach { iso ->
-                            StopPill("$iso", !exposure.isoAuto && exposure.iso == iso, accent) {
-                                onChange(exposure.copy(iso = iso, isoAuto = false, shutterAuto = false))
-                            }
-                        }
-                    }
-                    ProParameter.WB -> {
-                        listOf(2800, 3200, 4000, 4600, 5200, 5600, 6200, 7000, 8000).forEach { k ->
-                            StopPill("${k}K", !exposure.wbAuto && exposure.kelvin == k, accent) {
-                                onChange(exposure.copy(kelvin = k, wbAuto = false))
-                            }
-                        }
-                    }
-                    ProParameter.MF -> {
-                        listOf(0f, 0.15f, 0.3f, 0.45f, 0.6f, 0.75f, 0.9f, 1f).forEach { d ->
-                            val lbl = if (d >= 0.96f) "∞" else "${(d * 100).roundToInt()}%"
-                            StopPill(lbl, exposure.manualFocus && abs(exposure.focusDistanceNormalized - d) < 0.05f, accent) {
-                                onChange(exposure.copy(focusDistanceNormalized = d, manualFocus = true))
-                            }
-                        }
-                    }
-                    ProParameter.EV -> Unit
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun StopPill(text: String, active: Boolean, accent: ReframeAccent, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (active) accent.primary else Color(0x1CFFFFFF))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        BasicText(
-            text = text,
-            style = TextStyle(
-                color = if (active) accent.onPrimary else Color.White,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
-            )
-        )
     }
 }

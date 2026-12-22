@@ -42,8 +42,10 @@ import app.reframe.camera.engine.IspLevel
 import app.reframe.camera.engine.ManualExposureState
 import app.reframe.camera.engine.OpenGatePreset
 import app.reframe.camera.engine.PhotoAspect
+import app.reframe.camera.engine.PhotoFormat
 import app.reframe.camera.engine.ProcessingPreset
 import app.reframe.camera.engine.VideoProfile
+import app.reframe.camera.storage.MediaStorage
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -71,7 +73,7 @@ private enum class SettingsTab(val label: String) {
 }
 
 private enum class BadgeKind {
-    CAMERA, SLIDERS, FRAME, FILM, SPEED, RATIO, SOUND, GRID, MOTION, PALETTE, FACES, GALLERY, INFO, SPARK, HEART
+    CAMERA, SLIDERS, FRAME, FILM, SPEED, RATIO, SOUND, GRID, MOTION, PALETTE, FACES, GALLERY, SAVE, INFO, SPARK, HEART
 }
 
 data class GalleryAppOption(
@@ -141,6 +143,9 @@ fun SettingsSheet(
     onToggleOis: () -> Unit,
     onToggleAudio: () -> Unit,
     onForceSelectLens: (DetectedLens) -> Unit,
+    onExportPreset: () -> Unit,
+    onImportPreset: () -> Unit,
+    onResetDefaults: () -> Unit,
     onClose: () -> Unit
 ) {
     var activeTab by remember(initialVideoTab) {
@@ -194,7 +199,7 @@ fun SettingsSheet(
                     )
                 )
                 BasicText(
-                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.1",
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.3",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
                         fontFamily = FontFamily.Monospace,
@@ -227,9 +232,9 @@ fun SettingsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(SettingsColors.TabTrack)
-                .border(0.75.dp, SettingsColors.Border, RoundedCornerShape(22.dp))
+                .border(0.75.dp, SettingsColors.Border, RoundedCornerShape(12.dp))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -249,7 +254,7 @@ fun SettingsSheet(
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(9.dp))
                         .background(bg)
                         .clickable {
                             showLensInfo = false
@@ -296,12 +301,18 @@ fun SettingsSheet(
                         // Photo Aspect Ratio & Resolution
                         TonalSettingsCard {
                             val activeAspect = exposure.photoAspect
-                            val aspectSizes = remember(activeLens?.key, activeAspect) {
-                                activeLens?.let { Camera2Engine.companionPhotoSizesForAspect(it, activeAspect) }
-                                    ?.take(8)
-                                    ?: emptyList()
+                            val useHeicSizes = exposure.photoFormat == PhotoFormat.HEIC &&
+                                activeLens?.availableHeicSizes?.isNotEmpty() == true
+                            val aspectSizes = remember(activeLens?.key, activeAspect, useHeicSizes) {
+                                activeLens?.let {
+                                    if (useHeicSizes) {
+                                        Camera2Engine.filterSizesForAspect(it.availableHeicSizes, activeAspect)
+                                    } else {
+                                        Camera2Engine.companionPhotoSizesForAspect(it, activeAspect)
+                                    }
+                                }?.take(8) ?: emptyList()
                             }
-                            val currentSizeLabel = remember(activeLens?.key, activeAspect, exposure.selectedPhotoSizeKey) {
+                            val currentSizeLabel = remember(activeLens?.key, activeAspect, exposure.selectedPhotoSizeKey, useHeicSizes) {
                                 val chosen = exposure.selectedPhotoSizeKey?.let { key ->
                                     aspectSizes.firstOrNull { "${it.width}x${it.height}" == key }
                                 } ?: aspectSizes.firstOrNull()
@@ -370,6 +381,105 @@ fun SettingsSheet(
                                         onUpdateExposure(exposure.copy(selectedPhotoSizeKey = key))
                                     }
                                 }
+                            }
+                        }
+
+                        // File Format & Naming Card (JPG, HEIC, PNG, DNG + prefix)
+                        TonalSettingsCard {
+                            val activeFormat = exposure.photoFormat
+                            val heicSupported = activeLens?.supportsHeic == true
+                            val dngSupported = activeLens?.supportsRaw == true
+                            val sampleName = remember(exposure.filePrefix, activeLens?.zoomLabel, activeFormat) {
+                                MediaStorage.photoFileName(
+                                    prefix = exposure.filePrefix,
+                                    lensLabel = activeLens?.zoomLabel ?: "1×",
+                                    ext = activeFormat.ext
+                                )
+                            }
+
+                            CardTitleHeader(
+                                kind = BadgeKind.SAVE,
+                                title = "File format & naming",
+                                subtitle = "Pick output encoding and sortable filename prefix",
+                                value = activeFormat.shortLabel,
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PhotoFormat.entries.forEach { fmt ->
+                                    val supported = when (fmt) {
+                                        PhotoFormat.HEIC -> heicSupported
+                                        PhotoFormat.DNG -> dngSupported
+                                        else -> true
+                                    }
+                                    TonalChip(
+                                        label = fmt.shortLabel,
+                                        active = activeFormat == fmt && supported,
+                                        accent = accent,
+                                        modifier = Modifier.weight(1f),
+                                        enabled = supported
+                                    ) {
+                                        onUpdateExposure(
+                                            exposure.copy(
+                                                photoFormat = fmt,
+                                                selectedPhotoSizeKey = null
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            BasicText(
+                                text = when (activeFormat) {
+                                    PhotoFormat.JPEG -> "Native Camera2 JPEG with Open Camera–style natural ISP tone."
+                                    PhotoFormat.HEIC -> if (heicSupported) "Hardware HEIC encoding for smaller files with higher bit depth." else "HEIC not exposed by this lens HAL."
+                                    PhotoFormat.PNG -> "Lossless upright PNG transcoded from native sensor JPEG."
+                                    PhotoFormat.DNG -> if (dngSupported) "Unprocessed 12/14-bit sensor RAW DNG for external grading." else "RAW DNG not supported on this lens."
+                                },
+                                style = TextStyle(color = SettingsColors.Subtle, fontSize = 11.sp)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            CardDivider()
+                            Spacer(modifier = Modifier.height(8.dp))
+                            BasicText(
+                                text = "Filename prefix",
+                                style = TextStyle(color = SettingsColors.Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("RF", "REFRAME", "IMG", "CAM").forEach { pfx ->
+                                    TonalChip(
+                                        label = pfx,
+                                        active = exposure.filePrefix.equals(pfx, ignoreCase = true),
+                                        accent = accent,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        onUpdateExposure(exposure.copy(filePrefix = pfx))
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(SettingsColors.SurfaceElevated)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                BasicText(
+                                    text = "Preview: $sampleName",
+                                    style = TextStyle(
+                                        color = accent.primary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp
+                                    )
+                                )
                             }
                         }
 
@@ -570,7 +680,7 @@ fun SettingsSheet(
                             CardTitleHeader(
                                 kind = BadgeKind.FILM,
                                 title = "Log & color profiles",
-                                subtitle = "ARRI LogC3, Sony S-Log3 & Rec.2100 HLG curves stay unlocked",
+                                subtitle = "Lifted Flat, Log, Cinema Log & HLG10 curves stay unlocked",
                                 value = exposure.videoProfile.shortLabel,
                                 accent = accent
                             )
@@ -580,21 +690,21 @@ fun SettingsSheet(
                                 val isBest = profile == rec
                                 val supportNote = when (profile) {
                                     VideoProfile.HLG10 -> if (activeLens?.supportsHlg10 == true) "Native 10-bit HLG" else "Rec.2100 HLG curve"
-                                    VideoProfile.STANDARD -> "Rec.709 output"
-                                    VideoProfile.DIRECT_LOG -> if (activeLens?.supportsToneMapCurve == true) "ARRI LogC3 EI 800 curve" else "Best-effort curve"
-                                    VideoProfile.S_LOG_STYLE -> if (activeLens?.supportsToneMapCurve == true) "Sony S-Log3 curve" else "Best-effort curve"
-                                    VideoProfile.FLAT -> if (activeLens?.supportsToneMapCurve == true) "Soft filmic toe" else "Best-effort curve"
+                                    VideoProfile.STANDARD -> "Native ISP Rec.709"
+                                    VideoProfile.DIRECT_LOG -> if (activeLens?.supportsToneMapCurve == true) "Wide-latitude log" else "Best-effort curve"
+                                    VideoProfile.S_LOG_STYLE -> if (activeLens?.supportsToneMapCurve == true) "Flat cinema log" else "Best-effort curve"
+                                    VideoProfile.FLAT -> if (activeLens?.supportsToneMapCurve == true) "Lifted above sRGB" else "Best-effort curve"
                                 }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 3.dp)
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(if (selected) accent.container else SettingsColors.SurfaceElevated)
                                         .border(
                                             width = if (selected) 1.dp else 0.dp,
                                             color = if (selected) accent.primary else Color.Transparent,
-                                            shape = RoundedCornerShape(16.dp)
+                                            shape = RoundedCornerShape(10.dp)
                                         )
                                         .clickable { onSelectVideoProfile(profile) }
                                         .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -641,7 +751,7 @@ fun SettingsSheet(
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(6.dp))
                                             .background(if (selected) accent.primary else Color(0x14FFFFFF))
                                             .padding(horizontal = 8.dp, vertical = 4.dp)
                                     ) {
@@ -826,12 +936,12 @@ fun SettingsSheet(
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(if (selected) option.container else SettingsColors.SurfaceElevated)
                                             .border(
                                                 width = if (selected) 1.5.dp else 0.75.dp,
                                                 color = if (selected) option.primary else Color.Transparent,
-                                                shape = RoundedCornerShape(14.dp)
+                                                shape = RoundedCornerShape(10.dp)
                                             )
                                             .clickable { onSelectAccent(option) }
                                             .padding(vertical = 10.dp),
@@ -1024,24 +1134,98 @@ fun SettingsSheet(
                             }
                         }
 
+                        // Presets & JSON Backup (Export / Import / Reset)
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.SAVE,
+                                title = "Presets & backup",
+                                subtitle = "Export or restore all camera settings as a JSON file",
+                                value = "JSON",
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(accent.primary)
+                                        .clickable(onClick = onExportPreset),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText(
+                                        text = "Export JSON",
+                                        style = TextStyle(
+                                            color = accent.onPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(SettingsColors.SurfaceElevated)
+                                        .border(0.75.dp, SettingsColors.Border, RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onImportPreset),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText(
+                                        text = "Import JSON",
+                                        style = TextStyle(
+                                            color = SettingsColors.Ink,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0x14FF453A))
+                                    .clickable(onClick = onResetDefaults),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(
+                                    text = "Reset defaults",
+                                    style = TextStyle(
+                                        color = Color(0xFFFF6961),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                )
+                            }
+                        }
+
                         // What's New Changelog
                         TonalSettingsCard {
                             CardTitleHeader(
                                 kind = BadgeKind.SPARK,
                                 title = "What's new",
                                 subtitle = "Highlights in this release",
-                                value = "v0.4.1",
+                                value = "v0.4.3",
                                 accent = accent
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             listOf(
-                                "Fixed GitHub Actions build error inside viewfinder overlay",
-                                "Faster, smoother crossfade & scale lens transitions (back & front)",
-                                "Fixed stiff/stuck EV ruler, focus EV drag, and zoom arc scrubbing",
-                                "Fixed 2× zoom monochrome preview bug & filtered mono aux sensors",
-                                "Cleaner Open Camera–style low-light still processing in Natural mode",
-                                "Added external gallery app picker in General (Google Photos, etc.)",
-                                "Same APK signing key as v0.4.0 for smooth in-place updates"
+                                "HyperOS-style scrolling Pro tick ruler with center needle, Reset & FF",
+                                "Working 4-state flash bar (OFF / AUTO / ON / TORCH) with AE precapture",
+                                "Front camera screen fill light for low-light selfies",
+                                "Photo formats expanded to JPG, HEIC, PNG, and RAW DNG",
+                                "Sortable file naming with custom prefix (RF / REFRAME / IMG / CAM)",
+                                "Save presets: Export & Import all settings via JSON backup",
+                                "Expanded front 0.8× lens probing and stricter auto-wide capability check",
+                                "Explicit deterministic APK signing verification for clean updates"
                             ).forEach { note ->
                                 Row(
                                     modifier = Modifier.padding(vertical = 3.dp),
@@ -1080,7 +1264,7 @@ fun SettingsSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 3.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(SettingsColors.SurfaceElevated)
                                         .padding(horizontal = 13.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1149,6 +1333,7 @@ private fun LensHardwareCard(
                 if (lens.isLogicalMultiCam) add("MULTI(${lens.physicalIds.joinToString(",")})")
                 if (lens.supportsFaceDetect) add("FACE")
                 if (lens.supportsRaw) add("RAW")
+                if (lens.supportsHeic) add("HEIC")
                 if (lens.supportsHlg10) add("HLG10")
             }.joinToString(" · ")
 
@@ -1185,7 +1370,7 @@ private fun LensHardwareCard(
                 }
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(if (isActive) accent.primary else SettingsColors.SurfaceElevated)
                         .clickable { onForceSelectLens(lens) }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
@@ -1261,9 +1446,9 @@ private fun TonalSettingsCard(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(SettingsColors.Surface)
-            .border(0.75.dp, SettingsColors.Border, RoundedCornerShape(24.dp))
+            .border(0.75.dp, SettingsColors.Border, RoundedCornerShape(14.dp))
             .padding(horizontal = 16.dp, vertical = 16.dp),
         content = content
     )
@@ -1305,7 +1490,7 @@ private fun CardTitleHeader(
         }
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(6.dp))
                 .background(accent.container)
                 .padding(horizontal = 9.dp, vertical = 4.dp)
         ) {
@@ -1370,12 +1555,12 @@ private fun TonalSelectRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(if (selected) accent.container else SettingsColors.SurfaceElevated)
             .border(
                 width = if (selected) 1.dp else 0.dp,
                 color = if (selected) accent.primary else Color.Transparent,
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(10.dp)
             )
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 10.dp),
@@ -1428,7 +1613,7 @@ private fun TonalChip(
     Box(
         modifier = modifier
             .height(36.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(
                 when {
                     !enabled -> Color(0x0BFFFFFF)
@@ -1605,7 +1790,7 @@ private fun TonalIconBadge(kind: BadgeKind, accent: ReframeAccent) {
     Box(
         modifier = Modifier
             .size(36.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(accent.container),
         contentAlignment = Alignment.Center
     ) {
@@ -1683,6 +1868,12 @@ private fun TonalIconBadge(kind: BadgeKind, accent: ReframeAccent) {
                     drawLine(c, Offset(w * 0.22f, h * 0.72f), Offset(w * 0.44f, h * 0.50f), s, StrokeCap.Round)
                     drawLine(c, Offset(w * 0.44f, h * 0.50f), Offset(w * 0.60f, h * 0.64f), s, StrokeCap.Round)
                     drawLine(c, Offset(w * 0.60f, h * 0.64f), Offset(w * 0.76f, h * 0.48f), s, StrokeCap.Round)
+                }
+                BadgeKind.SAVE -> {
+                    drawRoundRect(c, Offset(w * 0.16f, h * 0.14f), Size(w * 0.68f, h * 0.72f), CornerRadius(w * 0.10f), Stroke(s))
+                    drawLine(c, Offset(w * 0.50f, h * 0.28f), Offset(w * 0.50f, h * 0.62f), s, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.36f, h * 0.50f), Offset(w * 0.50f, h * 0.64f), s, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.64f, h * 0.50f), Offset(w * 0.50f, h * 0.64f), s, StrokeCap.Round)
                 }
                 BadgeKind.INFO -> {
                     drawCircle(c, w * 0.38f, Offset(w * 0.50f, h * 0.50f), style = Stroke(s))

@@ -14,6 +14,7 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.camera2.params.TonemapCurve
+import android.media.ExifInterface
 import android.media.ImageReader
 import android.media.MediaRecorder
 import android.net.Uri
@@ -25,6 +26,7 @@ import android.util.Size
 import android.view.Surface
 import androidx.core.content.ContextCompat
 import app.reframe.camera.storage.MediaStorage
+import java.io.ByteArrayInputStream
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.ln
@@ -34,6 +36,18 @@ import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 enum class ReframeMode { PHOTO, RAW, VIDEO }
+
+enum class PhotoFormat(
+    val shortLabel: String,
+    val label: String,
+    val ext: String,
+    val mimeType: String
+) {
+    JPEG("JPG", "JPEG", "jpg", "image/jpeg"),
+    HEIC("HEIC", "HEIC (10-bit / Compact)", "heic", "image/heic"),
+    PNG("PNG", "PNG (Lossless)", "png", "image/png"),
+    DNG("DNG", "RAW (DNG)", "dng", "image/x-adobe-dng")
+}
 
 enum class PhotoAspect(val label: String, val landscapeRatio: Float?) {
     RATIO_4_3("4:3", 4f / 3f),
@@ -72,11 +86,11 @@ enum class VideoProfile(
     val shortLabel: String,
     val description: String
 ) {
-    STANDARD("standard", "Standard 709", "709", "Natural Rec.709 contrast ready to share straight away."),
-    FLAT("flat", "Flat Neutral", "FLAT", "Lifted shadows and softened contrast for light grading."),
-    DIRECT_LOG("direct_log", "DirectLog", "LOG", "Wide-latitude logarithmic curve built for color grading."),
-    S_LOG_STYLE("s_log", "Cinema Log", "C-LOG", "Deep toe with soft highlight rolloff for cinema LUTs."),
-    HLG10("hlg10", "HLG 10-bit", "HLG10", "Hardware 10-bit HDR curve on Android 13+ supported lenses.")
+    STANDARD("standard", "Standard 709", "709", "Native Rec.709 ISP curve ready to share straight away."),
+    FLAT("flat", "Flat Neutral", "FLAT", "Gently lifted shadows above sRGB for light grading."),
+    DIRECT_LOG("direct_log", "DirectLog", "LOG", "Wide-latitude Open Camera–style log curve for grading."),
+    S_LOG_STYLE("s_log", "Cinema Log", "C-LOG", "High-latitude flat log curve with soft highlight rolloff."),
+    HLG10("hlg10", "HLG 10-bit", "HLG10", "Native 10-bit HLG HDR on Android 13+ supported lenses.")
 }
 
 enum class IspLevel(val shortLabel: String) {
@@ -163,6 +177,7 @@ data class DetectedLens(
     val maxZoom: Float,
     val supportedFps: List<Int>,
     val supportsRaw: Boolean,
+    val supportsHeic: Boolean,
     val supportsManualSensor: Boolean,
     val supportsManualFocus: Boolean,
     val supportsManualWhiteBalance: Boolean,
@@ -180,6 +195,7 @@ data class DetectedLens(
     val supportedHotPixelModes: IntArray,
     val supportedAberrationModes: IntArray,
     val supportedColorModes: IntArray,
+    val supportedTonemapModes: IntArray,
     val supportedEffectModes: IntArray,
     val supportedSceneModes: IntArray,
     val supportedAntibandingModes: IntArray,
@@ -187,6 +203,7 @@ data class DetectedLens(
     val maxOpenGateSize: Size,
     val maxStillSize: Size,
     val availablePhotoSizes: List<Size>,
+    val availableHeicSizes: List<Size>,
     val availableVideoSizes: List<Size>,
     val activeArraySize: Size,
     val hardwareLevelLabel: String,
@@ -213,13 +230,15 @@ data class ManualExposureState(
     val manualFocus: Boolean = false,
     val aeLocked: Boolean = false,
     val afLocked: Boolean = false,
-    val flashMode: Int = 0, // 0=Off, 1=Auto, 2=On/Torch
+    val flashMode: Int = 0, // 0=Off, 1=Auto, 2=On, 3=Torch
     val zoomRatio: Float = 1f,
     val oisEnabled: Boolean = true,
     val audioEnabled: Boolean = true,
     val videoProfile: VideoProfile = VideoProfile.STANDARD,
     val videoBitrateMbps: Int = 30,
-    // Photo aspect ratio & chosen resolution ("WxH", null = largest supported for aspect)
+    // Photo format, filename prefix, aspect ratio & chosen resolution ("WxH", null = largest supported for aspect)
+    val photoFormat: PhotoFormat = PhotoFormat.JPEG,
+    val filePrefix: String = "RF",
     val photoAspect: PhotoAspect = PhotoAspect.RATIO_4_3,
     val selectedPhotoSizeKey: String? = null,
     // Natural Open Camera–style Camera2 ISP processing (strictly capability-gated)
@@ -251,6 +270,7 @@ class Camera2Engine(private val context: Context) {
     private var characteristics: CameraCharacteristics? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
     private var jpegReader: ImageReader? = null
+    private var heicReader: ImageReader? = null
     private var rawReader: ImageReader? = null
     private var mediaRecorder: MediaRecorder? = null
     private var tempVideoFile: File? = null
@@ -275,6 +295,16 @@ class Camera2Engine(private val context: Context) {
     private var pendingRawCaptureResult: TotalCaptureResult? = null
     @Volatile
     private var pendingRawImage: android.media.Image? = null
+    @Volatile
+    private var pendingPhotoFormat: PhotoFormat = PhotoFormat.JPEG
+    @Volatile
+    private var pendingFilePrefix: String = "RF"
+    @Volatile
+    private var pendingLensLabel: String = "1x"
+    @Volatile
+    private var awaitingPrecapture: Boolean = false
+    @Volatile
+    private var precaptureTimeoutRunnable: Runnable? = null
 
     var activeArraySize: Size = Size(4000, 3000)
         private set
@@ -338,8 +368,13 @@ class Camera2Engine(private val context: Context) {
         captureSession = null
         cameraDevice?.close()
         cameraDevice = null
+        precaptureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
+        precaptureTimeoutRunnable = null
+        awaitingPrecapture = false
         jpegReader?.close()
         jpegReader = null
+        heicReader?.close()
+        heicReader = null
         rawReader?.close()
         rawReader = null
         pendingRawImage?.close()
@@ -365,7 +400,11 @@ class Camera2Engine(private val context: Context) {
         }
         reportedCameraIds = officialIds
 
-        val probeCandidates = listOf("0", "1", "2", "3", "4", "5", "6", "20", "21", "22", "23", "24", "25")
+        val probeCandidates = listOf(
+            "0", "1", "2", "3", "4", "5", "6", "7", "8",
+            "20", "21", "22", "23", "24", "25", "26",
+            "100", "101", "102", "103", "104"
+        )
         val allIds = (officialIds + probeCandidates).distinct()
 
         val standaloneList = mutableListOf<DetectedLens>()
@@ -669,6 +708,21 @@ class Camera2Engine(private val context: Context) {
         } catch (_: Throwable) {
             emptyArray()
         }
+        val heicSizes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                map?.getOutputSizes(ImageFormat.HEIC)
+                    ?.filter { it.width >= 640 && it.height >= 480 }
+                    ?.distinctBy { "${it.width}x${it.height}" }
+                    ?.sortedByDescending { it.width.toLong() * it.height.toLong() }
+                    ?.toList()
+                    ?: emptyList()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        val supportsHeic = heicSizes.isNotEmpty()
         val videoSizes = try {
             map?.getOutputSizes(MediaRecorder::class.java)
                 ?.filter { it.width >= 640 && it.height >= 480 }
@@ -711,6 +765,7 @@ class Camera2Engine(private val context: Context) {
             maxZoom = safeMaxZoom,
             supportedFps = fpsList,
             supportsRaw = supportsRaw,
+            supportsHeic = supportsHeic,
             supportsManualSensor = supportsManual,
             supportsManualFocus = supportsManualFocus,
             supportsManualWhiteBalance = supportsManualWb,
@@ -728,6 +783,7 @@ class Camera2Engine(private val context: Context) {
             supportedHotPixelModes = hotPixelModes,
             supportedAberrationModes = aberrationModes,
             supportedColorModes = colorModes,
+            supportedTonemapModes = toneMapModes,
             supportedEffectModes = effectModes,
             supportedSceneModes = sceneModes,
             supportedAntibandingModes = antibandingModes,
@@ -735,6 +791,7 @@ class Camera2Engine(private val context: Context) {
             maxOpenGateSize = maxOg,
             maxStillSize = maxStill,
             availablePhotoSizes = jpegSizes.toList(),
+            availableHeicSizes = heicSizes,
             availableVideoSizes = videoSizes,
             activeArraySize = activeSize,
             hardwareLevelLabel = hwLevel,
@@ -773,9 +830,18 @@ class Camera2Engine(private val context: Context) {
     fun photoSizesForAspect(lens: DetectedLens, aspect: PhotoAspect): List<Size> =
         companionPhotoSizesForAspect(lens, aspect)
 
-    /** Picks the active JPEG capture size from user preference or highest supported size for aspect. */
-    fun pickPhotoCaptureSize(lens: DetectedLens, aspect: PhotoAspect, preferredKey: String?): Size {
-        val pool = companionPhotoSizesForAspect(lens, aspect)
+    /** Picks the active JPEG/HEIC capture size from user preference or highest supported size for aspect. */
+    fun pickPhotoCaptureSize(
+        lens: DetectedLens,
+        aspect: PhotoAspect,
+        preferredKey: String?,
+        forHeic: Boolean = false
+    ): Size {
+        val pool = if (forHeic && lens.availableHeicSizes.isNotEmpty()) {
+            filterSizesForAspect(lens.availableHeicSizes, aspect)
+        } else {
+            companionPhotoSizesForAspect(lens, aspect)
+        }
         if (preferredKey != null) {
             pool.firstOrNull { "${it.width}x${it.height}" == preferredKey }?.let { return it }
         }
@@ -931,42 +997,124 @@ class Camera2Engine(private val context: Context) {
             }
             outputs.add(previewOut)
 
+            val wantRawOutput = recorderSurface == null && lens.supportsRaw &&
+                (mode == ReframeMode.RAW || exposure.photoFormat == PhotoFormat.DNG)
+            val wantHeicOutput = recorderSurface == null && !wantRawOutput &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                exposure.photoFormat == PhotoFormat.HEIC &&
+                lens.supportsHeic
+
+            pendingPhotoFormat = exposure.photoFormat
+            pendingFilePrefix = exposure.filePrefix
+            pendingLensLabel = lens.zoomLabel
+
             if (recorderSurface == null) {
                 jpegReader?.close()
-                val captureSize = pickPhotoCaptureSize(lens, exposure.photoAspect, exposure.selectedPhotoSizeKey)
-                jpegReader = ImageReader.newInstance(
-                    captureSize.width.coerceAtLeast(640),
-                    captureSize.height.coerceAtLeast(480),
-                    ImageFormat.JPEG,
-                    2
-                ).apply {
-                    setOnImageAvailableListener({ reader ->
-                        val image = try { reader.acquireLatestImage() } catch (_: Throwable) { null }
-                            ?: return@setOnImageAvailableListener
-                        try {
-                            val buffer = image.planes[0].buffer
-                            val bytes = ByteArray(buffer.remaining())
-                            buffer.get(bytes)
-                            val name = MediaStorage.timestampName("REFRAME", "jpg")
-                            val uri = MediaStorage.saveBytes(context, bytes, name, "image/jpeg")
-                            if (uri != null) {
-                                onCaptureSavedCallback?.invoke(uri, false, "Saved $name")
+                jpegReader = null
+                heicReader?.close()
+                heicReader = null
+
+                if (wantHeicOutput && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val heicSize = pickPhotoCaptureSize(
+                        lens = lens,
+                        aspect = exposure.photoAspect,
+                        preferredKey = exposure.selectedPhotoSizeKey,
+                        forHeic = true
+                    )
+                    heicReader = ImageReader.newInstance(
+                        heicSize.width.coerceAtLeast(640),
+                        heicSize.height.coerceAtLeast(480),
+                        ImageFormat.HEIC,
+                        2
+                    ).apply {
+                        setOnImageAvailableListener({ reader ->
+                            val image = try { reader.acquireLatestImage() } catch (_: Throwable) { null }
+                                ?: return@setOnImageAvailableListener
+                            try {
+                                val buffer = image.planes[0].buffer
+                                val bytes = ByteArray(buffer.remaining())
+                                buffer.get(bytes)
+                                val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "heic")
+                                val uri = MediaStorage.saveBytes(context, bytes, name, "image/heic")
+                                if (uri != null) {
+                                    onCaptureSavedCallback?.invoke(uri, false, "Saved $name")
+                                }
+                            } catch (_: Throwable) {
+                                // ignore save error
+                            } finally {
+                                image.close()
                             }
-                        } catch (_: Throwable) {
-                            // ignore save error
-                        } finally {
-                            image.close()
-                        }
-                    }, backgroundHandler)
-                }
-                outputs.add(OutputConfiguration(jpegReader!!.surface).apply {
-                    if (lens.physicalCameraId != null) {
-                        try { setPhysicalCameraId(lens.physicalCameraId) } catch (_: Throwable) {}
+                        }, backgroundHandler)
                     }
-                })
+                    outputs.add(OutputConfiguration(heicReader!!.surface).apply {
+                        if (lens.physicalCameraId != null) {
+                            try { setPhysicalCameraId(lens.physicalCameraId) } catch (_: Throwable) {}
+                        }
+                    })
+                } else {
+                    val captureSize = pickPhotoCaptureSize(lens, exposure.photoAspect, exposure.selectedPhotoSizeKey)
+                    jpegReader = ImageReader.newInstance(
+                        captureSize.width.coerceAtLeast(640),
+                        captureSize.height.coerceAtLeast(480),
+                        ImageFormat.JPEG,
+                        2
+                    ).apply {
+                        setOnImageAvailableListener({ reader ->
+                            val image = try { reader.acquireLatestImage() } catch (_: Throwable) { null }
+                                ?: return@setOnImageAvailableListener
+                            try {
+                                val buffer = image.planes[0].buffer
+                                val bytes = ByteArray(buffer.remaining())
+                                buffer.get(bytes)
+                                if (pendingPhotoFormat == PhotoFormat.PNG) {
+                                    val exifRot = try {
+                                        val exif = ExifInterface(ByteArrayInputStream(bytes))
+                                        when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                                            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                                            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                                            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                                            else -> 0
+                                        }
+                                    } catch (_: Throwable) {
+                                        0
+                                    }
+                                    val pngBytes = MediaStorage.transcodeJpegToPng(bytes, exifRot)
+                                    if (pngBytes != null) {
+                                        val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "png")
+                                        val uri = MediaStorage.saveBytes(context, pngBytes, name, "image/png")
+                                        if (uri != null) {
+                                            onCaptureSavedCallback?.invoke(uri, false, "Saved $name")
+                                        }
+                                    } else {
+                                        val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "jpg")
+                                        val uri = MediaStorage.saveBytes(context, bytes, name, "image/jpeg")
+                                        if (uri != null) {
+                                            onCaptureSavedCallback?.invoke(uri, false, "PNG fallback · $name")
+                                        }
+                                    }
+                                } else {
+                                    val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "jpg")
+                                    val uri = MediaStorage.saveBytes(context, bytes, name, "image/jpeg")
+                                    if (uri != null) {
+                                        onCaptureSavedCallback?.invoke(uri, false, "Saved $name")
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                                // ignore save error
+                            } finally {
+                                image.close()
+                            }
+                        }, backgroundHandler)
+                    }
+                    outputs.add(OutputConfiguration(jpegReader!!.surface).apply {
+                        if (lens.physicalCameraId != null) {
+                            try { setPhysicalCameraId(lens.physicalCameraId) } catch (_: Throwable) {}
+                        }
+                    })
+                }
             }
 
-            if (recorderSurface == null && mode == ReframeMode.RAW && lens.supportsRaw) {
+            if (wantRawOutput) {
                 val map = characteristics?.let { safeCharGet(it, CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) }
                 val rawSize = try {
                     map?.getOutputSizes(ImageFormat.RAW_SENSOR)
@@ -1062,7 +1210,7 @@ class Camera2Engine(private val context: Context) {
         pendingRawImage = null
         pendingRawCaptureResult = null
         try {
-            val name = MediaStorage.timestampName("REFRAME_RAW", "dng")
+            val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "dng")
             val uri = MediaStorage.createOutputStreamUri(context, name, "image/x-adobe-dng", isVideo = false)
             if (uri != null) {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
@@ -1071,7 +1219,7 @@ class Camera2Engine(private val context: Context) {
                     }
                 }
                 MediaStorage.finalizePendingUri(context, uri)
-                onCaptureSavedCallback?.invoke(uri, false, "Saved DNG")
+                onCaptureSavedCallback?.invoke(uri, false, "Saved $name")
             }
         } catch (_: Exception) {
             // ignore
@@ -1090,48 +1238,195 @@ class Camera2Engine(private val context: Context) {
         val camera = cameraDevice ?: return onError("Camera not ready")
         val session = captureSession ?: return onError("Session not ready")
         val lens = currentLens ?: return onError("Lens not ready")
-        val wantRaw = mode == ReframeMode.RAW && lens.supportsRaw && rawReader != null
-        val targetSurface = (if (wantRaw) rawReader?.surface else jpegReader?.surface)
-            ?: return onError("Capture output unavailable")
 
+        val wantRaw = (mode == ReframeMode.RAW || exposure.photoFormat == PhotoFormat.DNG) &&
+            lens.supportsRaw && rawReader != null
+        val wantHeic = !wantRaw && exposure.photoFormat == PhotoFormat.HEIC &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            lens.supportsHeic && heicReader != null
+        val targetSurface = when {
+            wantRaw -> rawReader?.surface
+            wantHeic -> heicReader?.surface
+            else -> jpegReader?.surface
+        } ?: return onError("Capture output unavailable")
+
+        pendingPhotoFormat = exposure.photoFormat
+        pendingFilePrefix = exposure.filePrefix
+        pendingLensLabel = lens.zoomLabel
         onCaptureSavedCallback = onSaved
 
-        try {
-            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                addTarget(targetSurface)
-                safeSet(this, CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens, physicalOrientationDeg))
-                safeSet(this, CaptureRequest.JPEG_QUALITY, exposure.jpegQuality.coerceIn(85, 100).toByte())
+        val executeStillCapture: () -> Unit = {
+            try {
+                val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                    addTarget(targetSurface)
+                    safeSet(this, CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens, physicalOrientationDeg))
+                    safeSet(this, CaptureRequest.JPEG_QUALITY, exposure.jpegQuality.coerceIn(85, 100).toByte())
+                }
+                // Apply exact same ISP, tone curve, WB, zoom, NR, edge, shading, distortion -> TRUE WYSIWYG!
+                applyManualControls(builder, exposure, mode, lens, isStillCapture = true)
+
+                session.capture(
+                    builder.build(),
+                    object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            result: TotalCaptureResult
+                        ) {
+                            if (wantRaw) {
+                                pendingRawCaptureResult = result
+                                tryFlushRawDng()
+                            }
+                            if (lens.facing == CameraCharacteristics.LENS_FACING_BACK &&
+                                lens.supportsFlash &&
+                                (exposure.flashMode == 1 || exposure.flashMode == 2)
+                            ) {
+                                resetPrecaptureAndResumePreview(exposure, mode, lens)
+                            }
+                        }
+
+                        override fun onCaptureFailed(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            failure: CaptureFailure
+                        ) {
+                            if (lens.facing == CameraCharacteristics.LENS_FACING_BACK &&
+                                lens.supportsFlash &&
+                                (exposure.flashMode == 1 || exposure.flashMode == 2)
+                            ) {
+                                resetPrecaptureAndResumePreview(exposure, mode, lens)
+                            }
+                            onError("Capture failed (${failure.reason})")
+                        }
+                    },
+                    backgroundHandler
+                )
+            } catch (e: Throwable) {
+                onError("Capture error: ${e.message}")
             }
-            // Apply exact same ISP, tone curve, WB, zoom, NR, edge, shading, distortion -> TRUE WYSIWYG!
-            // In NATURAL mode, still captures get HQ noise reduction (Open Camera–style clean low-light) when supported.
-            applyManualControls(builder, exposure, mode, lens, isStillCapture = true)
+        }
+
+        // Real Camera2 AE precapture flash metering sequence for back camera AUTO (1) and ON (2)
+        val needsPrecaptureFlash = !wantRaw &&
+            lens.facing == CameraCharacteristics.LENS_FACING_BACK &&
+            lens.supportsFlash &&
+            (exposure.flashMode == 1 || exposure.flashMode == 2) &&
+            (exposure.isoAuto && exposure.shutterAuto)
+
+        if (!needsPrecaptureFlash) {
+            executeStillCapture()
+            return
+        }
+
+        val pBuilder = previewRequestBuilder
+        if (pBuilder == null) {
+            executeStillCapture()
+            return
+        }
+
+        try {
+            awaitingPrecapture = true
+            val genAtStart = sessionGeneration
+            var sawPrecaptureState = false
+
+            val timeoutRun = Runnable {
+                if (awaitingPrecapture && genAtStart == sessionGeneration) {
+                    awaitingPrecapture = false
+                    precaptureTimeoutRunnable = null
+                    executeStillCapture()
+                }
+            }
+            precaptureTimeoutRunnable = timeoutRun
+            backgroundHandler?.postDelayed(timeoutRun, 550L)
+
+            applyManualControls(pBuilder, exposure, mode, lens)
+            safeSet(pBuilder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START)
 
             session.capture(
-                builder.build(),
+                pBuilder.build(),
                 object : CameraCaptureSession.CaptureCallback() {
+                    private fun inspect(result: CaptureResult) {
+                        if (!awaitingPrecapture || genAtStart != sessionGeneration) return
+                        val aeState = try { result.get(CaptureResult.CONTROL_AE_STATE) } catch (_: Throwable) { null }
+                        when (aeState) {
+                            CaptureResult.CONTROL_AE_STATE_PRECAPTURE -> {
+                                sawPrecaptureState = true
+                            }
+                            CaptureResult.CONTROL_AE_STATE_CONVERGED,
+                            CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED,
+                            CaptureResult.CONTROL_AE_STATE_LOCKED -> {
+                                awaitingPrecapture = false
+                                precaptureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
+                                precaptureTimeoutRunnable = null
+                                executeStillCapture()
+                            }
+                            else -> {
+                                if (sawPrecaptureState && aeState != null && aeState != CaptureResult.CONTROL_AE_STATE_PRECAPTURE) {
+                                    awaitingPrecapture = false
+                                    precaptureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
+                                    precaptureTimeoutRunnable = null
+                                    executeStillCapture()
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onCaptureProgressed(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        partialResult: CaptureResult
+                    ) = inspect(partialResult)
+
                     override fun onCaptureCompleted(
                         session: CameraCaptureSession,
                         request: CaptureRequest,
                         result: TotalCaptureResult
-                    ) {
-                        if (wantRaw) {
-                            pendingRawCaptureResult = result
-                            tryFlushRawDng()
-                        }
-                    }
+                    ) = inspect(result)
 
                     override fun onCaptureFailed(
                         session: CameraCaptureSession,
                         request: CaptureRequest,
                         failure: CaptureFailure
                     ) {
-                        onError("Capture failed (${failure.reason})")
+                        if (awaitingPrecapture && genAtStart == sessionGeneration) {
+                            awaitingPrecapture = false
+                            precaptureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
+                            precaptureTimeoutRunnable = null
+                            executeStillCapture()
+                        }
                     }
                 },
                 backgroundHandler
             )
-        } catch (e: Throwable) {
-            onError("Capture error: ${e.message}")
+            safeSet(pBuilder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE)
+        } catch (_: Throwable) {
+            awaitingPrecapture = false
+            precaptureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
+            precaptureTimeoutRunnable = null
+            executeStillCapture()
+        }
+    }
+
+    private fun resetPrecaptureAndResumePreview(
+        exposure: ManualExposureState,
+        mode: ReframeMode,
+        lens: DetectedLens
+    ) {
+        val builder = previewRequestBuilder ?: return
+        val session = captureSession ?: return
+        try {
+            safeSet(builder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_CANCEL)
+            session.capture(builder.build(), null, backgroundHandler)
+            safeSet(builder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE)
+            applyManualControls(builder, exposure, mode, lens)
+            val repeatingCb = if (lens.supportsFaceDetect && lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                faceDetectCallback
+            } else {
+                null
+            }
+            session.setRepeatingRequest(builder.build(), repeatingCb, backgroundHandler)
+        } catch (_: Throwable) {
+            // ignore
         }
     }
 
@@ -1149,7 +1444,13 @@ class Camera2Engine(private val context: Context) {
         onCaptureSavedCallback = onSaved
 
         val videoSize = pickSupportedVideoSize(lens, preset)
-        val outFile = MediaStorage.createTempVideoFile(context)
+        val outFile = MediaStorage.createTempVideoFile(
+            context = context,
+            prefix = exposure.filePrefix,
+            presetLabel = preset.shortLabel,
+            fps = exposure.fps,
+            profileLabel = exposure.videoProfile.shortLabel
+        )
         tempVideoFile = outFile
 
         val recordAudio = exposure.audioEnabled && ContextCompat.checkSelfPermission(
@@ -1490,9 +1791,13 @@ class Camera2Engine(private val context: Context) {
 
         if (lens.supportsFlash) {
             when (state.flashMode) {
-                2 -> {
+                3 -> {
                     safeSet(builder, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                     safeSet(builder, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+                }
+                2 -> {
+                    safeSet(builder, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH)
+                    safeSet(builder, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
                 }
                 1 -> {
                     safeSet(builder, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH)
@@ -1519,7 +1824,7 @@ class Camera2Engine(private val context: Context) {
             }
             safeSet(builder, CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs.coerceAtLeast(100_000L))
         } else {
-            if (state.flashMode != 1) {
+            if (!lens.supportsFlash || (state.flashMode != 1 && state.flashMode != 2)) {
                 safeSet(builder, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             }
             safeSet(builder, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
@@ -1533,13 +1838,8 @@ class Camera2Engine(private val context: Context) {
             safeSet(builder, CaptureRequest.CONTROL_AE_LOCK, state.aeLocked)
         }
 
-        // Always pin color effect OFF and scene mode DISABLED so switching lenses or zooming to 2x
-        // can never inherit a stray monochrome/B&W vendor effect mode.
+        // Keep color effect pinned OFF so zooming to 2x on multi-cam HALs never inherits a stray B&W mode.
         applyIfSupported(builder, CaptureRequest.CONTROL_EFFECT_MODE, CameraMetadata.CONTROL_EFFECT_MODE_OFF, lens.supportedEffectModes)
-        if (state.isoAuto && state.shutterAuto) {
-            applyIfSupported(builder, CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED, lens.supportedSceneModes)
-        }
-        applyIfSupported(builder, CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO, lens.supportedAntibandingModes)
 
         if (lens.supportsManualWhiteBalance && !state.wbAuto) {
             safeSet(builder, CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
@@ -1555,9 +1855,7 @@ class Camera2Engine(private val context: Context) {
             )
         } else {
             safeSet(builder, CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
-            val ccMode = if (state.colorCorrectionMode == IspLevel.HIGH_QUALITY ||
-                (isStillCapture && state.processingPreset == ProcessingPreset.NATURAL)
-            ) {
+            val ccMode = if (state.colorCorrectionMode == IspLevel.HIGH_QUALITY) {
                 CaptureRequest.COLOR_CORRECTION_MODE_HIGH_QUALITY
             } else {
                 CaptureRequest.COLOR_CORRECTION_MODE_FAST
@@ -1594,9 +1892,9 @@ class Camera2Engine(private val context: Context) {
         }
 
         // Clean Open Camera–style tone handling:
-        // NEVER override the phone ISP's adaptive tone curve in Photo/RAW or Rec.709 Video.
-        // In Video mode, apply mathematically researched Log transfer curves (LogC3 / S-Log3 / HLG)
-        // anchored strictly from (0,0) to (1,1) with monotonic clamping to avoid HAL artifacts.
+        // NEVER override the phone ISP's adaptive tone curve in Photo/RAW, Rec.709 Video, or native HLG10.
+        // Explicitly reset TONEMAP_MODE in the else branch so switching back from FLAT/LOG/C-LOG
+        // immediately clears any stale TONEMAP_MODE_CONTRAST_CURVE on previewRequestBuilder.
         val useVideoLogCurve = mode == ReframeMode.VIDEO &&
             lens.supportsToneMapCurve &&
             (state.videoProfile == VideoProfile.FLAT ||
@@ -1614,20 +1912,25 @@ class Camera2Engine(private val context: Context) {
                     // Fall back silently to native ISP tone mapping
                 }
             }
+        } else {
+            val targetToneMap = if (isStillCapture) {
+                CameraMetadata.TONEMAP_MODE_HIGH_QUALITY
+            } else {
+                CameraMetadata.TONEMAP_MODE_FAST
+            }
+            val resetMode = when {
+                targetToneMap in lens.supportedTonemapModes -> targetToneMap
+                CameraMetadata.TONEMAP_MODE_FAST in lens.supportedTonemapModes -> CameraMetadata.TONEMAP_MODE_FAST
+                CameraMetadata.TONEMAP_MODE_HIGH_QUALITY in lens.supportedTonemapModes -> CameraMetadata.TONEMAP_MODE_HIGH_QUALITY
+                else -> null
+            }
+            if (resetMode != null) {
+                applyIfSupported(builder, CaptureRequest.TONEMAP_MODE, resetMode, lens.supportedTonemapModes)
+            }
         }
 
-        // Strict hardware-gated Camera2 ISP pipeline controls (resolve against supported modes)
-        // Open Camera–style clean low-light still processing: upgrade FAST NR to HQ on still capture in NATURAL mode
-        val desiredNr = if (isStillCapture &&
-            state.processingPreset == ProcessingPreset.NATURAL &&
-            state.noiseReductionMode == IspLevel.FAST &&
-            CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY in lens.supportedNrModes
-        ) {
-            IspLevel.HIGH_QUALITY
-        } else {
-            state.noiseReductionMode
-        }
-        val nrInt = mapNrMode(resolveSupportedIspLevel(desiredNr, lens.supportedNrModes, ::mapNrMode))
+        // Strict hardware-gated Camera2 ISP pipeline controls (resolve against supported modes, true WYSIWYG)
+        val nrInt = mapNrMode(resolveSupportedIspLevel(state.noiseReductionMode, lens.supportedNrModes, ::mapNrMode))
         // Keep edge sharpening OFF during Log video recording to prevent halo ringing in grading
         val desiredEdge = if (useVideoLogCurve) IspLevel.OFF else state.edgeMode
         val edgeInt = mapEdgeMode(resolveSupportedIspLevel(desiredEdge, lens.supportedEdgeModes, ::mapEdgeMode))
@@ -1657,37 +1960,36 @@ class Camera2Engine(private val context: Context) {
 
     /**
      * Generates hardware-safe, strictly monotonic cinema transfer curves anchored at (0,0)->(1,1).
-     * Samples are denser in the shadows (t^1.65) to prevent banding in the toe region.
+     * Every profile sits strictly at or above linear->sRGB across shadows/midtones so FLAT and LOG
+     * NEVER crush or darken the image relative to Standard 709.
+     * Samples are denser in the shadows (t^1.85) to prevent banding in the toe region.
      */
     private fun buildToneMapCurve(profile: VideoProfile, maxPoints: Int): TonemapCurve? {
         val count = maxPoints.coerceIn(16, 48)
         val points = FloatArray(count * 2)
         var prevY = 0f
 
-        // Precompute normalization endpoints so every curve cleanly spans [0.0, 1.0]
+        val srgb: (Float) -> Float = { x ->
+            if (x <= 0.0031308f) 12.92f * x
+            else (1.055f * x.pow(1f / 2.4f) - 0.055f).coerceIn(0f, 1f)
+        }
+        val ocLog: (Float, Float) -> Float = { a, x ->
+            (ln(1f + a * x) / ln(1f + a)).coerceIn(0f, 1f)
+        }
+
         val rawEval: (Float) -> Float = { x ->
             when (profile) {
                 VideoProfile.FLAT -> {
-                    // Gentle filmic power curve with soft linear shadow toe (avoids milky gray blacks)
-                    if (x < 0.025f) x * 2.1f else (0.0525f + 0.9475f * ((x - 0.025f) / 0.975f).pow(0.76f))
+                    // Gently lifted neutral curve strictly >= sRGB everywhere (no shadow crushing)
+                    0.65f * srgb(x) + 0.35f * x.pow(1f / 2.8f)
                 }
                 VideoProfile.DIRECT_LOG -> {
-                    // Exact ARRI LogC3 (EI 800) C0-continuous linear toe + base-10 log segment
-                    val cut = 0.010591f
-                    if (x <= cut) {
-                        5.367655f * x + 0.092809f
-                    } else {
-                        0.247190f * kotlin.math.log10(5.555556f * x + 0.052272f) + 0.385537f
-                    }
+                    // Open Camera–style wide-latitude log curve clearly flatter than FLAT
+                    0.40f * x.pow(1f / 3.1f) + 0.60f * ocLog(55f, x)
                 }
                 VideoProfile.S_LOG_STYLE -> {
-                    // Exact Sony S-Log3 C0-continuous linear toe + wide-latitude log segment
-                    val cut = 0.01125f
-                    if (x < cut) {
-                        (x * (171.210295f - 95f) / 0.01125f + 95f) / 1023f
-                    } else {
-                        (420f + kotlin.math.log10((x + 0.01f) / 0.19f) * 261.5f) / 1023f
-                    }
+                    // Deep flat cinema log curve with elevated shadow toe & soft highlight rolloff
+                    0.32f * x.pow(1f / 4.2f) + 0.68f * ocLog(220f, x)
                 }
                 VideoProfile.HLG10 -> {
                     // Rec.2100 HLG OETF fallback for devices without native 10-bit HLG stream
@@ -1696,7 +1998,7 @@ class Camera2Engine(private val context: Context) {
                     val c = 0.55991073f
                     if (x <= 1f / 12f) sqrt(3f * x) else (a * ln((12f * x - b).coerceAtLeast(1e-4f)) + c)
                 }
-                else -> x
+                else -> srgb(x)
             }
         }
 
@@ -1709,7 +2011,7 @@ class Camera2Engine(private val context: Context) {
             val x = when (i) {
                 0 -> 0f
                 count - 1 -> 1f
-                else -> t.pow(1.65f)
+                else -> t.pow(1.85f)
             }
             val normY = ((rawEval(x) - y0) / denom).coerceIn(0f, 1f)
             val y = when (i) {
@@ -1737,8 +2039,7 @@ class Camera2Engine(private val context: Context) {
     }
 
     companion object {
-        fun companionPhotoSizesForAspect(lens: DetectedLens, aspect: PhotoAspect): List<Size> {
-            val all = lens.availablePhotoSizes.ifEmpty { listOf(lens.maxStillSize) }
+        fun filterSizesForAspect(all: List<Size>, aspect: PhotoAspect): List<Size> {
             val filtered = when (aspect) {
                 PhotoAspect.RATIO_FULL -> all
                 PhotoAspect.RATIO_4_3 -> all.filter { abs((it.width.toDouble() / it.height.toDouble()) - (4.0 / 3.0)) < 0.06 }
@@ -1746,6 +2047,11 @@ class Camera2Engine(private val context: Context) {
                 PhotoAspect.RATIO_1_1 -> all.filter { abs((it.width.toDouble() / it.height.toDouble()) - 1.0) < 0.06 }
             }
             return filtered.ifEmpty { all }
+        }
+
+        fun companionPhotoSizesForAspect(lens: DetectedLens, aspect: PhotoAspect): List<Size> {
+            val all = lens.availablePhotoSizes.ifEmpty { listOf(lens.maxStillSize) }
+            return filterSizesForAspect(all, aspect)
         }
 
         fun resolveSupportedIspLevel(

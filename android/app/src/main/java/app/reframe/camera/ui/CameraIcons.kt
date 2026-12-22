@@ -250,3 +250,79 @@ fun SlidersIcon(modifier: Modifier, color: Color) {
     }
 }
 
+@Composable
+fun ResetIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.085f
+        drawArc(
+            color = color,
+            startAngle = -55f,
+            sweepAngle = 285f,
+            useCenter = false,
+            topLeft = Offset(w * 0.20f, h * 0.20f),
+            size = Size(w * 0.60f, h * 0.60f),
+            style = Stroke(width = s, cap = StrokeCap.Round)
+        )
+        val arrow = Path().apply {
+            moveTo(w * 0.56f, h * 0.11f)
+            lineTo(w * 0.68f, h * 0.23f)
+            lineTo(w * 0.52f, h * 0.30f)
+        }
+        drawPath(arrow, color, style = Stroke(width = s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun FlashAutoIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.075f
+        val path = Path().apply {
+            moveTo(w * 0.44f, h * 0.12f)
+            lineTo(w * 0.18f, h * 0.54f)
+            lineTo(w * 0.40f, h * 0.54f)
+            lineTo(w * 0.34f, h * 0.86f)
+            lineTo(w * 0.60f, h * 0.46f)
+            lineTo(w * 0.38f, h * 0.46f)
+            close()
+        }
+        drawPath(path, color, style = Stroke(width = s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        // Crisp "A" badge on right side
+        val aPath = Path().apply {
+            moveTo(w * 0.62f, h * 0.84f)
+            lineTo(w * 0.75f, h * 0.52f)
+            lineTo(w * 0.88f, h * 0.84f)
+        }
+        drawPath(aPath, color, style = Stroke(width = s * 0.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawLine(color, Offset(w * 0.66f, h * 0.74f), Offset(w * 0.84f, h * 0.74f), s * 0.85f, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun TorchIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.075f
+        // Beams
+        drawLine(color, Offset(w * 0.50f, h * 0.10f), Offset(w * 0.50f, h * 0.22f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.28f, h * 0.18f), Offset(w * 0.36f, h * 0.26f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.72f, h * 0.18f), Offset(w * 0.64f, h * 0.26f), s, StrokeCap.Round)
+        // Head & handle
+        val body = Path().apply {
+            moveTo(w * 0.30f, h * 0.34f)
+            lineTo(w * 0.70f, h * 0.34f)
+            lineTo(w * 0.60f, h * 0.52f)
+            lineTo(w * 0.60f, h * 0.86f)
+            lineTo(w * 0.40f, h * 0.86f)
+            lineTo(w * 0.40f, h * 0.52f)
+            close()
+        }
+        drawPath(body, color, style = Stroke(width = s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+

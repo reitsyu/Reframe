@@ -36,7 +36,7 @@ export type CodecFormat =
   | 'H264_8_420'
   | 'PRORES_422_LT';
 
-export type PhotoFormat = 'DNG_12BIT' | 'HEIF_10BIT' | 'JPEG_SDR';
+export type PhotoFormat = 'JPEG_SDR' | 'HEIF_10BIT' | 'PNG_LOSSLESS' | 'DNG_12BIT';
 
 export type PhotoAspect = '4:3' | '16:9' | '1:1' | 'Full';
 

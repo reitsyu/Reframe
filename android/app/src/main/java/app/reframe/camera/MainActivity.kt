@@ -87,6 +87,7 @@ import app.reframe.camera.engine.DetectedLens
 import app.reframe.camera.engine.ManualExposureState
 import app.reframe.camera.engine.OpenGatePreset
 import app.reframe.camera.engine.PhotoAspect
+import app.reframe.camera.engine.PhotoFormat
 import app.reframe.camera.engine.ProcessingPreset
 import app.reframe.camera.engine.ReframeMode
 import app.reframe.camera.engine.VideoProfile
@@ -95,6 +96,7 @@ import app.reframe.camera.storage.PersistedAppState
 import app.reframe.camera.storage.PreferencesStore
 import app.reframe.camera.storage.SavedMediaItem
 import app.reframe.camera.ui.ChevronIcon
+import app.reframe.camera.ui.FlashAutoIcon
 import app.reframe.camera.ui.FlashIcon
 import app.reframe.camera.ui.FlipCameraIcon
 import app.reframe.camera.ui.FrameGuide
@@ -107,6 +109,7 @@ import app.reframe.camera.ui.ReframeAccent
 import app.reframe.camera.ui.SettingsGearIcon
 import app.reframe.camera.ui.SettingsSheet
 import app.reframe.camera.ui.SunIcon
+import app.reframe.camera.ui.TorchIcon
 import app.reframe.camera.ui.ZoomControlDeck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -480,6 +483,7 @@ private fun ReframeCameraApp(
     val lastEvAccumY = remember { mutableFloatStateOf(0f) }
 
     var drawerExpanded by remember { mutableStateOf(false) }
+    var showFlashBar by remember { mutableStateOf(false) }
     var selectedProParam by remember { mutableStateOf<ProParameter?>(null) }
     var showZoomArc by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -571,6 +575,92 @@ private fun ReframeCameraApp(
                 exposure = exposure
             )
         )
+    }
+
+    val currentPersistedState: () -> PersistedAppState = {
+        PersistedAppState(
+            mode = mode,
+            preset = preset,
+            frameGuide = frameGuide,
+            gridMode = gridMode,
+            showHistogram = showHistogram,
+            showLevel = showLevel,
+            animationsEnabled = animationsEnabled,
+            showProBarInPhoto = showProBarInPhoto,
+            volumeShutterEnabled = volumeShutterEnabled,
+            keepScreenOn = keepScreenOn,
+            autoWideSelfie = autoWideSelfie,
+            accentTheme = accentTheme,
+            userPickedProfile = userPickedProfile,
+            lastLensKey = selectedLens?.key,
+            preferredGalleryPackage = preferredGalleryPackage,
+            exposure = exposure
+        )
+    }
+
+    val applyPersistedState: (PersistedAppState) -> Unit = { loaded ->
+        mode = loaded.mode
+        preset = loaded.preset
+        frameGuide = loaded.frameGuide
+        gridMode = loaded.gridMode
+        showHistogram = loaded.showHistogram
+        showLevel = loaded.showLevel
+        animationsEnabled = loaded.animationsEnabled
+        showProBarInPhoto = loaded.showProBarInPhoto
+        volumeShutterEnabled = loaded.volumeShutterEnabled
+        keepScreenOn = loaded.keepScreenOn
+        autoWideSelfie = loaded.autoWideSelfie
+        accentTheme = loaded.accentTheme
+        userPickedProfile = loaded.userPickedProfile
+        preferredGalleryPackage = loaded.preferredGalleryPackage
+        val clamped = selectedLens?.let { Camera2Engine.clampExposureToLens(loaded.exposure, it) } ?: loaded.exposure
+        exposure = clamped
+        selectedLens?.let { engine.updateExposure(clamped, loaded.mode, it) }
+    }
+
+    val exportPresetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        val json = prefs.exportToJson(currentPersistedState())
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        }
+                        true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+                noticeText = if (ok) "Preset exported" else "Export failed"
+            }
+        }
+    }
+
+    val importPresetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val imported = withContext(Dispatchers.IO) {
+                    try {
+                        val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            ?: return@withContext null
+                        prefs.importFromJson(raw, currentPersistedState())
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                if (imported != null) {
+                    applyPersistedState(imported)
+                    noticeText = "Preset imported"
+                } else {
+                    errorText = "Invalid preset JSON"
+                }
+            }
+        }
     }
 
     // Keep screen awake toggle
@@ -861,8 +951,22 @@ private fun ReframeCameraApp(
         exposure.photoAspect
     }
 
-    // Reopen camera when lens, mode, surface, permission, photo aspect/size, or resumeTrigger changes
-    LaunchedEffect(hasPermissions, selectedLens?.key, mode, previewSurface, resumeTrigger, exposure.photoAspect, exposure.selectedPhotoSizeKey) {
+    val useNativeHlgSession = mode == ReframeMode.VIDEO &&
+        exposure.videoProfile == VideoProfile.HLG10 &&
+        selectedLens?.supportsHlg10 == true
+
+    // Reopen camera when lens, mode, surface, permission, photo format/aspect/size, native HLG10, or resumeTrigger changes
+    LaunchedEffect(
+        hasPermissions,
+        selectedLens?.key,
+        mode,
+        previewSurface,
+        resumeTrigger,
+        exposure.photoFormat,
+        exposure.photoAspect,
+        exposure.selectedPhotoSizeKey,
+        useNativeHlgSession
+    ) {
         val lens = selectedLens ?: return@LaunchedEffect
         val surface = previewSurface ?: return@LaunchedEffect
         if (!hasPermissions || !surface.isValid) return@LaunchedEffect
@@ -965,7 +1069,27 @@ private fun ReframeCameraApp(
     }
 
     val activeLens = selectedLens
+    val isFrontCamera = activeLens?.facing == CameraCharacteristics.LENS_FACING_FRONT
+    val frontFillLightActive = isFrontCamera &&
+        (exposure.flashMode == 3 || (shutterFlash && (exposure.flashMode == 1 || exposure.flashMode == 2)))
     val showProBar = activeLens != null && (mode == ReframeMode.RAW || mode == ReframeMode.VIDEO || showProBarInPhoto)
+
+    // Temporarily boost screen brightness when using front-camera screen fill light
+    DisposableEffect(frontFillLightActive) {
+        val lp = activity.window.attributes
+        val prevBrightness = lp.screenBrightness
+        if (frontFillLightActive) {
+            lp.screenBrightness = 1.0f
+            activity.window.attributes = lp
+        }
+        onDispose {
+            if (frontFillLightActive) {
+                val restoreLp = activity.window.attributes
+                restoreLp.screenBrightness = prevBrightness
+                activity.window.attributes = restoreLp
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(ReframeColors.Black)) {
         if (!hasPermissions) {
@@ -1000,30 +1124,48 @@ private fun ReframeCameraApp(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val flashSupported = activeLens?.supportsFlash == true
+                        val flashSupported = (activeLens?.supportsFlash == true) || isFrontCamera
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .background(if (exposure.flashMode > 0 && flashSupported) accentTheme.container else ReframeColors.Circle)
+                                .background(
+                                    when {
+                                        showFlashBar -> accentTheme.primary
+                                        exposure.flashMode > 0 && flashSupported -> accentTheme.container
+                                        else -> ReframeColors.Circle
+                                    }
+                                )
                                 .alpha(if (flashSupported) 1f else 0.30f)
                                 .clickable(enabled = flashSupported) {
-                                    applyExposure(exposure.copy(flashMode = (exposure.flashMode + 1) % 3))
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    drawerExpanded = false
+                                    showFlashBar = !showFlashBar
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            FlashIcon(
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .graphicsLayer { rotationZ = iconRotationDeg },
-                                color = when {
-                                    !flashSupported -> ReframeColors.InkMuted
-                                    exposure.flashMode == 2 -> accentTheme.primary
-                                    exposure.flashMode == 1 -> ReframeColors.Ink
-                                    else -> ReframeColors.InkMuted
-                                },
-                                slashed = exposure.flashMode == 0
-                            )
+                            val flashTint = when {
+                                showFlashBar -> accentTheme.onPrimary
+                                !flashSupported -> ReframeColors.InkMuted
+                                exposure.flashMode == 3 || exposure.flashMode == 2 -> accentTheme.primary
+                                exposure.flashMode == 1 -> ReframeColors.Ink
+                                else -> ReframeColors.InkMuted
+                            }
+                            when (exposure.flashMode) {
+                                1 -> FlashAutoIcon(
+                                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = iconRotationDeg },
+                                    color = flashTint
+                                )
+                                3 -> TorchIcon(
+                                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = iconRotationDeg },
+                                    color = flashTint
+                                )
+                                else -> FlashIcon(
+                                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = iconRotationDeg },
+                                    color = flashTint,
+                                    slashed = exposure.flashMode == 0
+                                )
+                            }
                         }
 
                         Box(
@@ -1032,6 +1174,7 @@ private fun ReframeCameraApp(
                                 .clip(CircleShape)
                                 .background(ReframeColors.Circle)
                                 .clickable {
+                                    showFlashBar = false
                                     settingsOpenVideoTab = (mode == ReframeMode.VIDEO)
                                     showSettings = true
                                 },
@@ -1054,6 +1197,7 @@ private fun ReframeCameraApp(
                             .background(if (drawerExpanded) Color(0x30FFFFFF) else ReframeColors.Circle)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showFlashBar = false
                                 drawerExpanded = !drawerExpanded
                             },
                         contentAlignment = Alignment.Center
@@ -1094,13 +1238,14 @@ private fun ReframeCameraApp(
                         val badgeLabel = if (mode == ReframeMode.VIDEO) {
                             "${preset.shortLabel.replace(" OG", "")}·${exposure.fps}·${exposure.videoProfile.shortLabel}"
                         } else {
-                            "${exposure.photoAspect.label}·${exposure.processingPreset.shortLabel}"
+                            "${exposure.photoAspect.label}·${exposure.photoFormat.shortLabel}"
                         }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(ReframeColors.Circle)
                                 .clickable {
+                                    showFlashBar = false
                                     settingsOpenVideoTab = (mode == ReframeMode.VIDEO)
                                     showSettings = true
                                 }
@@ -1115,6 +1260,74 @@ private fun ReframeCameraApp(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             )
+                        }
+                    }
+                }
+
+                // HyperOS-style Expandable Horizontal Flash Strip (OFF | AUTO | ON | TORCH)
+                AnimatedVisibility(
+                    visible = showFlashBar,
+                    modifier = Modifier.zIndex(3f).background(ReframeColors.Black),
+                    enter = fadeIn(tween(if (animationsEnabled) 120 else 0)),
+                    exit = fadeOut(tween(if (animationsEnabled) 90 else 0))
+                ) {
+                    val items = listOf(
+                        Triple(0, "OFF", "Off"),
+                        Triple(1, "AUTO", "Auto"),
+                        Triple(2, "ON", "On"),
+                        Triple(3, if (isFrontCamera) "FILL" else "TORCH", if (isFrontCamera) "Fill Light" else "Torch")
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ReframeColors.Black)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items.forEach { (flashId, label, toastLabel) ->
+                            val selected = exposure.flashMode == flashId
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) accentTheme.container else Color(0x1CFFFFFF))
+                                    .border(
+                                        width = if (selected) 1.dp else 0.dp,
+                                        color = if (selected) accentTheme.primary else Color.Transparent,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        applyExposure(exposure.copy(flashMode = flashId))
+                                        noticeText = "Flash: $toastLabel"
+                                        showFlashBar = false
+                                    },
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val iconColor = if (selected) accentTheme.primary else ReframeColors.InkMuted
+                                when (flashId) {
+                                    1 -> FlashAutoIcon(modifier = Modifier.size(14.dp), color = iconColor)
+                                    3 -> TorchIcon(modifier = Modifier.size(14.dp), color = iconColor)
+                                    else -> FlashIcon(
+                                        modifier = Modifier.size(14.dp),
+                                        color = iconColor,
+                                        slashed = flashId == 0
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(5.dp))
+                                BasicText(
+                                    text = label,
+                                    style = TextStyle(
+                                        color = iconColor,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -1233,7 +1446,7 @@ private fun ReframeCameraApp(
 
                     Box(
                         modifier = frameModifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(Color(0xFF0A0A0C))
                             .onSizeChanged { viewfinderSize = it }
                             .pointerInput(activeLens?.key, mode) {
@@ -1255,6 +1468,7 @@ private fun ReframeCameraApp(
                                 detectTapGestures(
                                     onTap = { offset ->
                                         showZoomArc = false
+                                        showFlashBar = false
                                         selectedProParam = null
                                         val lens = activeLens ?: return@detectTapGestures
                                         if (focusLocked) {
@@ -1493,7 +1707,16 @@ private fun ReframeCameraApp(
                             )
                         }
 
-                        if (shutterFlash) {
+                        if (frontFillLightActive) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .border(22.dp, Color(0xF5FFFDF7), RoundedCornerShape(6.dp))
+                                    .background(Color(0x28FFFDF7))
+                            )
+                        }
+
+                        if (shutterFlash && !frontFillLightActive) {
                             Box(modifier = Modifier.fillMaxSize().background(Color(0x99FFFFFF)))
                         }
 
@@ -1617,9 +1840,9 @@ private fun ReframeCameraApp(
                         Box(
                             modifier = Modifier
                                 .size(50.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xFF1C1C1E))
-                                .border(0.75.dp, Color(0x38FFFFFF), RoundedCornerShape(12.dp))
+                                .border(0.75.dp, Color(0x38FFFFFF), RoundedCornerShape(8.dp))
                                 .graphicsLayer { rotationZ = iconRotationDeg }
                                 .clickable {
                                     openSystemGallery(
@@ -1765,6 +1988,18 @@ private fun ReframeCameraApp(
                 onToggleOis = { applyExposure(exposure.copy(oisEnabled = !exposure.oisEnabled)) },
                 onToggleAudio = { applyExposure(exposure.copy(audioEnabled = !exposure.audioEnabled)) },
                 onForceSelectLens = { lens -> switchLensSafely(lens, 1f, false, true) },
+                onExportPreset = {
+                    val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                    exportPresetLauncher.launch("reframe_preset_$stamp.json")
+                },
+                onImportPreset = {
+                    importPresetLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
+                onResetDefaults = {
+                    val fresh = prefs.resetDefaults()
+                    applyPersistedState(fresh)
+                    noticeText = "Defaults restored"
+                },
                 onClose = { showSettings = false }
             )
         }
@@ -1793,14 +2028,14 @@ private fun PermissionGate(onGrant: () -> Unit) {
         Spacer(modifier = Modifier.height(22.dp))
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(ReframeColors.Yellow)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFFF5F5F7))
                 .clickable(onClick = onGrant)
                 .padding(horizontal = 24.dp, vertical = 12.dp)
         ) {
             BasicText(
                 text = "Allow access",
-                style = TextStyle(color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                style = TextStyle(color = Color(0xFF111114), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             )
         }
     }
@@ -1824,7 +2059,7 @@ private fun CrashReportScreen(
     ) {
         BasicText(
             text = "Previous session crashed",
-            style = TextStyle(color = ReframeColors.Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            style = TextStyle(color = Color(0xFFF5F5F7), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         )
         BasicText(
             text = "Copy this trace if you need to report a device-specific camera issue, then continue.",
@@ -1834,9 +2069,9 @@ private fun CrashReportScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(Color(0xFF141416))
-                .border(0.75.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp))
+                .border(0.75.dp, Color(0x33FFFFFF), RoundedCornerShape(8.dp))
                 .padding(12.dp)
                 .verticalScroll(rememberScrollState())
         ) {
@@ -1856,7 +2091,7 @@ private fun CrashReportScreen(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(Color(0x28FFFFFF))
                     .clickable {
                         onCopy()
@@ -1873,15 +2108,15 @@ private fun CrashReportScreen(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ReframeColors.Yellow)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFFF5F5F7))
                     .clickable(onClick = onContinue)
                     .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 BasicText(
                     text = "Continue",
-                    style = TextStyle(color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    style = TextStyle(color = Color(0xFF111114), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 )
             }
         }
@@ -1892,9 +2127,9 @@ private fun CrashReportScreen(
 private fun QuickChip(label: String, active: Boolean, accent: ReframeAccent, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(if (active) accent.container else Color(0x1CFFFFFF))
-            .border(0.75.dp, if (active) accent.primary else Color.Transparent, RoundedCornerShape(8.dp))
+            .border(0.75.dp, if (active) accent.primary else Color.Transparent, RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {

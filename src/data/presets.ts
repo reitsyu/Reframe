@@ -17,12 +17,12 @@ export const ACCENT_THEMES: Array<{
   primary: string;
   onPrimary: string;
 }> = [
+  { id: 'mono', label: 'Mono', primary: '#f5f5f7', onPrimary: '#111114' },
   { id: 'amber', label: 'Amber', primary: '#ffd60a', onPrimary: '#141100' },
   { id: 'glacier', label: 'Glacier', primary: '#5ca8ff', onPrimary: '#001a36' },
   { id: 'emerald', label: 'Emerald', primary: '#34d399', onPrimary: '#002114' },
   { id: 'coral', label: 'Coral', primary: '#ff6b57', onPrimary: '#280600' },
   { id: 'iris', label: 'Iris', primary: '#b49aff', onPrimary: '#1a093a' },
-  { id: 'mono', label: 'Mono', primary: '#f5f5f7', onPrimary: '#111114' },
 ];
 
 export const OPEN_GATE_PRESETS: OpenGatePreset[] = [
@@ -333,36 +333,36 @@ export const VIDEO_PROFILES: VideoProfileOption[] = [
     id: 'standard',
     label: 'Standard 709',
     shortLabel: '709',
-    description: 'Natural Rec.709 contrast ready to share straight away.',
+    description: 'Native Rec.709 ISP curve ready to share straight away.',
     cssFilter: '',
   },
   {
     id: 'flat',
     label: 'Flat Neutral',
     shortLabel: 'FLAT',
-    description: 'Lifted shadows and softened contrast for light grading.',
-    cssFilter: 'contrast(0.84) saturate(0.82) brightness(1.04)',
+    description: 'Gently lifted shadows above sRGB for light grading.',
+    cssFilter: 'contrast(0.84) saturate(0.84) brightness(1.04)',
   },
   {
     id: 'direct_log',
     label: 'DirectLog',
     shortLabel: 'LOG',
-    description: 'Wide-latitude logarithmic curve built for color grading.',
+    description: 'Wide-latitude Open Camera–style log curve for grading.',
     recommended: true,
-    cssFilter: 'contrast(0.74) saturate(0.66) brightness(1.08)',
+    cssFilter: 'contrast(0.74) saturate(0.68) brightness(1.08)',
   },
   {
     id: 's_log',
     label: 'Cinema Log',
     shortLabel: 'C-LOG',
-    description: 'Deep toe with soft highlight rolloff for cinema LUTs.',
-    cssFilter: 'contrast(0.70) saturate(0.60) brightness(1.10)',
+    description: 'High-latitude flat log curve with soft highlight rolloff.',
+    cssFilter: 'contrast(0.66) saturate(0.58) brightness(1.12)',
   },
   {
     id: 'hlg10',
     label: 'HLG 10-bit',
     shortLabel: 'HLG10',
-    description: 'Hardware 10-bit HDR curve on Android 13+ supported lenses.',
+    description: 'Native 10-bit HLG HDR on Android 13+ supported lenses.',
     cssFilter: 'contrast(0.92) saturate(1.04) brightness(1.03)',
   },
 ];
@@ -380,9 +380,10 @@ export const CODEC_META: Record<
 };
 
 export const PHOTO_FORMAT_META = {
-  DNG_12BIT: { label: '12-bit DNG + HEIF', short: 'DNG' },
-  HEIF_10BIT: { label: '10-bit HEIF', short: 'HEIF' },
   JPEG_SDR: { label: 'Natural JPEG', short: 'JPG' },
+  HEIF_10BIT: { label: '10-bit HEIF', short: 'HEIC' },
+  PNG_LOSSLESS: { label: 'Lossless PNG', short: 'PNG' },
+  DNG_12BIT: { label: '12-bit DNG RAW', short: 'DNG' },
 };
 
 export const PROCESSING_PRESETS: Array<{
@@ -489,7 +490,7 @@ export const DEFAULT_SETTINGS: CameraSettings = {
   aberrationMode: 'FAST',
   jpegQuality: 95,
   oisMode: 'OPTICAL',
-  accentTheme: 'amber',
+  accentTheme: 'mono',
   autoWideSelfie: true,
   animationsEnabled: true,
   useLiveCamera: false,

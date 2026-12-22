@@ -5,10 +5,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -25,9 +27,60 @@ data class SavedMediaItem(
 object MediaStorage {
     private const val RELATIVE_ALBUM = "DCIM/Reframe"
 
-    fun timestampName(prefix: String, ext: String): String {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        return "${prefix}_${stamp}.${ext}"
+    fun sanitizePrefix(raw: String): String {
+        val cleaned = raw.trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9_-]"), "")
+        return if (cleaned.isNotEmpty()) cleaned.take(12) else "RF"
+    }
+
+    /** Clean, sortable photo name e.g. RF_20261222_205254_1x.jpg */
+    fun photoFileName(prefix: String, lensLabel: String, ext: String): String {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val safeLens = lensLabel
+            .replace("×", "x")
+            .replace(" ", "")
+            .replace(Regex("[^a-zA-Z0-9.]"), "")
+            .ifBlank { "1x" }
+        val safePrefix = sanitizePrefix(prefix)
+        return "${safePrefix}_${stamp}_${safeLens}.${ext.lowercase(Locale.US)}"
+    }
+
+    /** Clean, sortable video name e.g. RF_20261222_205254_4K_30fps_LOG.mp4 */
+    fun videoFileName(prefix: String, presetLabel: String, fps: Int, profileLabel: String): String {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val safeRes = presetLabel
+            .replace(" OG", "OG")
+            .replace(" ", "")
+            .replace(":", "")
+            .replace(Regex("[^a-zA-Z0-9]"), "")
+            .ifBlank { "VIDEO" }
+        val safeProfile = profileLabel
+            .replace("-", "")
+            .replace(" ", "")
+            .replace(Regex("[^a-zA-Z0-9]"), "")
+            .ifBlank { "709" }
+        val safePrefix = sanitizePrefix(prefix)
+        return "${safePrefix}_${stamp}_${safeRes}_${fps}fps_${safeProfile}.mp4"
+    }
+
+    /** Converts a raw JPEG byte array to lossless upright PNG bytes (respecting EXIF orientation). */
+    fun transcodeJpegToPng(jpegBytes: ByteArray, rotationDeg: Int = 0): ByteArray? {
+        return try {
+            val decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return null
+            val oriented = if (rotationDeg % 360 != 0) {
+                val m = Matrix().apply { postRotate(rotationDeg.toFloat()) }
+                val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+                if (rotated !== decoded) decoded.recycle()
+                rotated
+            } else {
+                decoded
+            }
+            val out = ByteArrayOutputStream(jpegBytes.size * 2)
+            oriented.compress(Bitmap.CompressFormat.PNG, 100, out)
+            oriented.recycle()
+            out.toByteArray()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun saveBytes(
@@ -113,9 +166,15 @@ object MediaStorage {
         }
     }
 
-    fun createTempVideoFile(context: Context): File {
+    fun createTempVideoFile(
+        context: Context,
+        prefix: String = "RF",
+        presetLabel: String = "VIDEO",
+        fps: Int = 30,
+        profileLabel: String = "709"
+    ): File {
         val dir = File(context.cacheDir, "reframe_clips").apply { if (!exists()) mkdirs() }
-        return File(dir, timestampName("REFRAME", "mp4"))
+        return File(dir, videoFileName(prefix, presetLabel, fps, profileLabel))
     }
 
     fun moveTempVideoToGallery(context: Context, tempFile: File): Uri? {
@@ -144,8 +203,16 @@ object MediaStorage {
             MediaStore.MediaColumns.MIME_TYPE,
             MediaStore.MediaColumns.DATE_ADDED
         )
-        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
-        val args = arrayOf("REFRAME_%")
+        val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+        } else {
+            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
+        }
+        val args = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf("%DCIM/Reframe%")
+        } else {
+            arrayOf("RF_%", "REFRAME_%")
+        }
         val sort = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
 
         listOf(
