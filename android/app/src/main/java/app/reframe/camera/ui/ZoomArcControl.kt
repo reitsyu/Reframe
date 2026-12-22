@@ -155,11 +155,12 @@ fun ZoomControlDeck(
 ) {
     val haptic = LocalHapticFeedback.current
     val stops = remember(backLenses, activeLens.key) { buildZoomStops(backLenses, activeLens) }
-    val minEff = (stops.firstOrNull()?.effectiveZoom ?: activeLens.minZoom).coerceAtLeast(0.5f)
-    val maxEff = maxOf(
+    val minEff = (stops.firstOrNull()?.effectiveZoom ?: activeLens.minZoom).coerceIn(0.45f, 9.5f)
+    val rawMax = maxOf(
         stops.lastOrNull()?.effectiveZoom ?: 1f,
         activeLens.opticalMult * activeLens.maxZoom
-    ).coerceIn(1f, 10f)
+    )
+    val maxEff = rawMax.coerceIn(minEff + 0.1f, 20f)
 
     val effectiveZoom = (activeLens.opticalMult * localZoomRatio).coerceIn(minEff, maxEff)
 

@@ -2,6 +2,8 @@ package app.reframe.camera
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,11 +15,16 @@ import android.hardware.camera2.CameraCharacteristics
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Log
 import android.view.KeyEvent
 import android.view.OrientationEventListener
 import android.view.Surface
 import android.view.TextureView
 import android.view.WindowManager
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -43,6 +50,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -119,18 +127,89 @@ class MainActivity : ComponentActivity() {
     var onVolumeShutter: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashGuard(applicationContext)
         super.onCreate(savedInstanceState)
+
+        val previousCrash = readLastCrash(applicationContext)
         cameraEngine = Camera2Engine(this)
         prefsStore = PreferencesStore(this)
 
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        WindowInsetsControllerCompat(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+        try {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+        } catch (_: Throwable) {
+            // Ignore edge-to-edge OEM quirks
         }
 
         setContent {
-            ReframeCameraApp(engine = cameraEngine, prefs = prefsStore, activity = this)
+            var crashReport by remember { mutableStateOf(previousCrash) }
+            val report = crashReport
+            if (report != null) {
+                CrashReportScreen(
+                    report = report,
+                    onCopy = {
+                        try {
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Reframe Crash", report))
+                        } catch (_: Throwable) {
+                            // ignore
+                        }
+                    },
+                    onContinue = {
+                        clearLastCrash(applicationContext)
+                        crashReport = null
+                    }
+                )
+            } else {
+                ReframeCameraApp(engine = cameraEngine, prefs = prefsStore, activity = this)
+            }
+        }
+    }
+
+    companion object {
+        private const val CRASH_FILE = "last_crash.txt"
+        @Volatile
+        private var crashGuardInstalled = false
+
+        private fun installCrashGuard(appCtx: Context) {
+            if (crashGuardInstalled) return
+            crashGuardInstalled = true
+            val prev = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try {
+                    val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                    val body = buildString {
+                        append("Reframe crash · ").append(ts).append('\n')
+                        append("Thread: ").append(thread.name).append("\n\n")
+                        append(Log.getStackTraceString(throwable))
+                    }
+                    File(appCtx.filesDir, CRASH_FILE).writeText(body)
+                } catch (_: Throwable) {
+                    // ignore write failure
+                }
+                prev?.uncaughtException(thread, throwable)
+            }
+        }
+
+        private fun readLastCrash(appCtx: Context): String? {
+            return try {
+                val f = File(appCtx.filesDir, CRASH_FILE)
+                if (f.exists() && f.length() > 0L) f.readText() else null
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private fun clearLastCrash(appCtx: Context) {
+            try {
+                val f = File(appCtx.filesDir, CRASH_FILE)
+                if (f.exists()) f.delete()
+            } catch (_: Throwable) {
+                // ignore
+            }
         }
     }
 
@@ -271,9 +350,19 @@ private fun ReframeCameraApp(
         }
     }
 
-    // Detect all official, physical, and probed OEM auxiliary Camera2 lenses
+    // Detect all official, physical, and probed OEM auxiliary Camera2 lenses safely
+    var detectError by remember { mutableStateOf<String?>(null) }
     val detectedLenses = remember(hasPermissions) {
-        if (hasPermissions) engine.detectAllLenses() else emptyList()
+        if (!hasPermissions) {
+            emptyList()
+        } else {
+            try {
+                engine.detectAllLenses()
+            } catch (e: Throwable) {
+                detectError = "Lens scan failed: ${e.message ?: e.javaClass.simpleName}"
+                emptyList()
+            }
+        }
     }
     val rawDiagnostics = remember(detectedLenses) { engine.rawCameraDiagnostics }
     val reportedCameraIds = remember(detectedLenses) { engine.reportedCameraIds }
@@ -286,8 +375,9 @@ private fun ReframeCameraApp(
     }
 
     var selectedLens by remember(detectedLenses) {
+        // Only auto-restore official non-probed lenses on launch to avoid bad vendor IDs
         val restored = initial.lastLensKey?.let { key ->
-            rawDiagnostics.firstOrNull { it.key == key }
+            detectedLenses.firstOrNull { it.key == key && !it.isProbed }
         }
         mutableStateOf(
             restored
@@ -328,7 +418,7 @@ private fun ReframeCameraApp(
     var recordElapsedSec by remember { mutableStateOf(0) }
     var shutterFlash by remember { mutableStateOf(false) }
     var noticeText by remember { mutableStateOf<String?>(null) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    var errorText by remember(detectError) { mutableStateOf(detectError) }
 
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
     var focusLocked by remember { mutableStateOf(false) }
@@ -544,10 +634,14 @@ private fun ReframeCameraApp(
         if (!hasPermissions || !surface.isValid) return@LaunchedEffect
         errorText = null
         val optimalSize = engine.pickOptimalPreviewSize(lens)
-        textureViewRef?.surfaceTexture?.setDefaultBufferSize(optimalSize.width, optimalSize.height)
-        previewBufferSize = IntSize(optimalSize.width, optimalSize.height)
-        textureViewRef?.let { tv ->
-            configureTextureTransform(tv, tv.width, tv.height, optimalSize.width, optimalSize.height)
+        try {
+            textureViewRef?.surfaceTexture?.setDefaultBufferSize(optimalSize.width, optimalSize.height)
+            previewBufferSize = IntSize(optimalSize.width, optimalSize.height)
+            textureViewRef?.let { tv ->
+                configureTextureTransform(tv, tv.width, tv.height, optimalSize.width, optimalSize.height)
+            }
+        } catch (_: Throwable) {
+            // ignore transient surface race
         }
 
         engine.openLens(
@@ -932,15 +1026,19 @@ private fun ReframeCameraApp(
                                             width: Int,
                                             height: Int
                                         ) {
-                                            surface.setDefaultBufferSize(previewBufferSize.width, previewBufferSize.height)
-                                            previewSurface = Surface(surface)
-                                            configureTextureTransform(
-                                                textureView = this@apply,
-                                                viewWidth = width,
-                                                viewHeight = height,
-                                                bufferWidth = previewBufferSize.width,
-                                                bufferHeight = previewBufferSize.height
-                                            )
+                                            try {
+                                                surface.setDefaultBufferSize(previewBufferSize.width, previewBufferSize.height)
+                                                previewSurface = Surface(surface)
+                                                configureTextureTransform(
+                                                    textureView = this@apply,
+                                                    viewWidth = width,
+                                                    viewHeight = height,
+                                                    bufferWidth = previewBufferSize.width,
+                                                    bufferHeight = previewBufferSize.height
+                                                )
+                                            } catch (e: Throwable) {
+                                                errorText = "Preview init failed: ${e.message}"
+                                            }
                                         }
 
                                         override fun onSurfaceTextureSizeChanged(
@@ -948,13 +1046,17 @@ private fun ReframeCameraApp(
                                             width: Int,
                                             height: Int
                                         ) {
-                                            configureTextureTransform(
-                                                textureView = this@apply,
-                                                viewWidth = width,
-                                                viewHeight = height,
-                                                bufferWidth = previewBufferSize.width,
-                                                bufferHeight = previewBufferSize.height
-                                            )
+                                            try {
+                                                configureTextureTransform(
+                                                    textureView = this@apply,
+                                                    viewWidth = width,
+                                                    viewHeight = height,
+                                                    bufferWidth = previewBufferSize.width,
+                                                    bufferHeight = previewBufferSize.height
+                                                )
+                                            } catch (_: Throwable) {
+                                                // ignore transient layout race
+                                            }
                                         }
 
                                         override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -1320,6 +1422,88 @@ private fun PermissionGate(onGrant: () -> Unit) {
                 text = "Allow access",
                 style = TextStyle(color = Color.Black, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             )
+        }
+    }
+}
+
+@Composable
+private fun CrashReportScreen(
+    report: String,
+    onCopy: () -> Unit,
+    onContinue: () -> Unit
+) {
+    var copied by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ReframeColors.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        BasicText(
+            text = "Previous session crashed",
+            style = TextStyle(color = ReframeColors.Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        )
+        BasicText(
+            text = "Copy this trace if you need to report a device-specific camera issue, then continue.",
+            style = TextStyle(color = ReframeColors.InkMuted, fontSize = 12.sp)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF141416))
+                .border(0.75.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp))
+                .padding(12.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            BasicText(
+                text = report,
+                style = TextStyle(
+                    color = Color(0xFFE5E5EA),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x28FFFFFF))
+                    .clickable {
+                        onCopy()
+                        copied = true
+                    }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = if (copied) "Copied" else "Copy trace",
+                    style = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ReframeColors.Yellow)
+                    .clickable(onClick = onContinue)
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = "Continue",
+                    style = TextStyle(color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                )
+            }
         }
     }
 }
