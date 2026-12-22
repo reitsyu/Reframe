@@ -26,6 +26,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,7 +44,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -95,14 +95,21 @@ import app.reframe.camera.storage.MediaStorage
 import app.reframe.camera.storage.PersistedAppState
 import app.reframe.camera.storage.PreferencesStore
 import app.reframe.camera.storage.SavedMediaItem
+import app.reframe.camera.ui.AspectIcon
 import app.reframe.camera.ui.ChevronIcon
+import app.reframe.camera.ui.ExposureBadgeIcon
 import app.reframe.camera.ui.FlashAutoIcon
 import app.reframe.camera.ui.FlashIcon
 import app.reframe.camera.ui.FlipCameraIcon
+import app.reframe.camera.ui.FormatIcon
 import app.reframe.camera.ui.FrameGuide
 import app.reframe.camera.ui.GalleryAppOption
 import app.reframe.camera.ui.GridIcon
 import app.reframe.camera.ui.GridMode
+import app.reframe.camera.ui.GuideFrameIcon
+import app.reframe.camera.ui.LevelIcon
+import app.reframe.camera.ui.LookIcon
+import app.reframe.camera.ui.MotionIcon
 import app.reframe.camera.ui.ProControlsBar
 import app.reframe.camera.ui.ProParameter
 import app.reframe.camera.ui.ReframeAccent
@@ -820,16 +827,19 @@ private fun ReframeCameraApp(
             try {
                 val tv = textureViewRef
                 if (tv != null && tv.width > 0 && tv.height > 0 && tv.isAvailable) {
-                    // Lightweight 1/4-res bitmap makes snapshot capture near-instant on UI thread
                     val snapW = (tv.width / 4).coerceIn(120, 320)
                     val snapH = (tv.height / 4).coerceIn(160, 420)
                     val bmp = tv.getBitmap(snapW, snapH)
                     if (bmp != null) {
+                        val old = transitionSnapshot
                         transitionSnapshot = bmp
                         snapshotScaleTarget = scaleHint
                         snapshotVisible = true
                         awaitingNewLensFrame = true
                         newLensFrameCount = 0
+                        if (old != null && old !== bmp && !old.isRecycled) {
+                            old.recycle()
+                        }
                     }
                 }
             } catch (_: Throwable) {
@@ -885,19 +895,33 @@ private fun ReframeCameraApp(
             }
         }
 
-    // Fallback safety so snapshot overlay never gets stuck if a camera HAL delays frame delivery
+    // Fallback safety so snapshot overlay never freezes over the live stream
     LaunchedEffect(snapshotVisible) {
         if (snapshotVisible) {
-            delay(650L)
+            delay(260L)
             snapshotVisible = false
             awaitingNewLensFrame = false
+        } else if (transitionSnapshot != null) {
+            delay(150L)
+            val old = transitionSnapshot
+            transitionSnapshot = null
+            if (old != null && !old.isRecycled) old.recycle()
         }
     }
 
-    // Clear snapshot once the newly opened camera renders a fresh frame
-    LaunchedEffect(newLensFrameCount) {
-        if (snapshotVisible && !awaitingNewLensFrame && newLensFrameCount >= 2) {
+    // Dismiss old-lens snapshot immediately on the very first fresh frame from the new lens
+    LaunchedEffect(newLensFrameCount, awaitingNewLensFrame) {
+        if (snapshotVisible && !awaitingNewLensFrame && newLensFrameCount >= 1) {
             snapshotVisible = false
+        }
+    }
+
+    // Dispose snapshot bitmap if composable leaves composition
+    DisposableEffect(Unit) {
+        onDispose {
+            val old = transitionSnapshot
+            transitionSnapshot = null
+            if (old != null && !old.isRecycled) old.recycle()
         }
     }
 
@@ -1091,6 +1115,26 @@ private fun ReframeCameraApp(
         }
     }
 
+    // System Back button / gesture closes active overlays & unlocks AF/AE before exiting app
+    val hasActiveOverlay = !showSettings && (
+        showFlashBar || drawerExpanded || selectedProParam != null || showZoomArc || focusLocked
+    )
+    BackHandler(enabled = hasActiveOverlay) {
+        when {
+            showFlashBar -> showFlashBar = false
+            drawerExpanded -> drawerExpanded = false
+            selectedProParam != null -> selectedProParam = null
+            showZoomArc -> showZoomArc = false
+            focusLocked -> {
+                focusLocked = false
+                focusPoint = null
+                val next = exposure.copy(aeLocked = false, afLocked = false)
+                exposure = next
+                activeLens?.let { engine.unlockFocusAndExposure(next, mode, it) }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(ReframeColors.Black)) {
         if (!hasPermissions) {
             PermissionGate(
@@ -1264,164 +1308,7 @@ private fun ReframeCameraApp(
                     }
                 }
 
-                // HyperOS-style Expandable Horizontal Flash Strip (OFF | AUTO | ON | TORCH)
-                AnimatedVisibility(
-                    visible = showFlashBar,
-                    modifier = Modifier.zIndex(3f).background(ReframeColors.Black),
-                    enter = fadeIn(tween(if (animationsEnabled) 120 else 0)),
-                    exit = fadeOut(tween(if (animationsEnabled) 90 else 0))
-                ) {
-                    val items = listOf(
-                        Triple(0, "OFF", "Off"),
-                        Triple(1, "AUTO", "Auto"),
-                        Triple(2, "ON", "On"),
-                        Triple(3, if (isFrontCamera) "FILL" else "TORCH", if (isFrontCamera) "Fill Light" else "Torch")
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(ReframeColors.Black)
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        items.forEach { (flashId, label, toastLabel) ->
-                            val selected = exposure.flashMode == flashId
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) accentTheme.container else Color(0x1CFFFFFF))
-                                    .border(
-                                        width = if (selected) 1.dp else 0.dp,
-                                        color = if (selected) accentTheme.primary else Color.Transparent,
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        applyExposure(exposure.copy(flashMode = flashId))
-                                        noticeText = "Flash: $toastLabel"
-                                        showFlashBar = false
-                                    },
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val iconColor = if (selected) accentTheme.primary else ReframeColors.InkMuted
-                                when (flashId) {
-                                    1 -> FlashAutoIcon(modifier = Modifier.size(14.dp), color = iconColor)
-                                    3 -> TorchIcon(modifier = Modifier.size(14.dp), color = iconColor)
-                                    else -> FlashIcon(
-                                        modifier = Modifier.size(14.dp),
-                                        color = iconColor,
-                                        slashed = flashId == 0
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(5.dp))
-                                BasicText(
-                                    text = label,
-                                    style = TextStyle(
-                                        color = iconColor,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Optional Quick Utility Strip (solid black backdrop + zIndex so viewfinder never bleeds over it)
-                AnimatedVisibility(
-                    visible = drawerExpanded,
-                    modifier = Modifier.zIndex(2f).background(ReframeColors.Black),
-                    enter = fadeIn(tween(if (animationsEnabled) 130 else 0)),
-                    exit = fadeOut(tween(if (animationsEnabled) 100 else 0))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(ReframeColors.Black)
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (mode != ReframeMode.VIDEO) {
-                            QuickChip(
-                                label = exposure.photoAspect.label,
-                                active = exposure.photoAspect != PhotoAspect.RATIO_4_3,
-                                accent = accentTheme
-                            ) {
-                                val all = PhotoAspect.entries
-                                val next = all[(all.indexOf(exposure.photoAspect) + 1) % all.size]
-                                applyExposure(exposure.copy(photoAspect = next, selectedPhotoSizeKey = null))
-                            }
-                            QuickChip(
-                                label = exposure.processingPreset.shortLabel,
-                                active = exposure.processingPreset != ProcessingPreset.NATURAL,
-                                accent = accentTheme
-                            ) {
-                                val all = ProcessingPreset.entries
-                                val nextPreset = all[(all.indexOf(exposure.processingPreset) + 1) % all.size]
-                                applyExposure(Camera2Engine.resolvePresetForLens(nextPreset, activeLens, exposure))
-                            }
-                        }
-                        QuickChip(
-                            label = "GRID ${gridMode.label}",
-                            active = gridMode != GridMode.OFF,
-                            accent = accentTheme
-                        ) {
-                            val all = GridMode.entries
-                            gridMode = all[(all.indexOf(gridMode) + 1) % all.size]
-                        }
-                        QuickChip(
-                            label = "GUIDE ${frameGuide.label}",
-                            active = frameGuide != FrameGuide.OFF,
-                            accent = accentTheme
-                        ) {
-                            val all = FrameGuide.entries
-                            frameGuide = all[(all.indexOf(frameGuide) + 1) % all.size]
-                        }
-                        QuickChip(
-                            label = "LEVEL",
-                            active = showLevel,
-                            accent = accentTheme
-                        ) { showLevel = !showLevel }
-                        QuickChip(
-                            label = "HIST",
-                            active = showHistogram,
-                            accent = accentTheme
-                        ) { showHistogram = !showHistogram }
-                        if (mode == ReframeMode.VIDEO) {
-                            QuickChip(
-                                label = exposure.videoProfile.shortLabel,
-                                active = exposure.videoProfile != VideoProfile.STANDARD,
-                                accent = accentTheme
-                            ) {
-                                userPickedProfile = true
-                                val all = VideoProfile.entries
-                                val next = all[(all.indexOf(exposure.videoProfile) + 1) % all.size]
-                                applyExposure(exposure.copy(videoProfile = next))
-                            }
-                            QuickChip(
-                                label = "${exposure.videoBitrateMbps} Mbps",
-                                active = exposure.videoBitrateMbps >= 80,
-                                accent = accentTheme
-                            ) {
-                                settingsOpenVideoTab = true
-                                showSettings = true
-                            }
-                        }
-                        QuickChip(
-                            label = if (animationsEnabled) "MOTION ON" else "MOTION OFF",
-                            active = animationsEnabled,
-                            accent = accentTheme
-                        ) { animationsEnabled = !animationsEnabled }
-                    }
-                }
-
-                // 2. Centered Viewfinder — BoxWithConstraints guarantees ZERO overflow over top quick strip!
+                // 2. Centered Viewfinder — Flash & Quick Tools float as translucent overlays so viewfinder NEVER shrinks!
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1576,17 +1463,17 @@ private fun ReframeCameraApp(
                         // GPU alpha+scale snapshot crossfade overlay during physical back/front camera switches
                         // (avoids ColumnScope.AnimatedVisibility receiver conflict & delivers smooth HyperOS/iOS cuts)
                         val snapAlpha by animateFloatAsState(
-                            targetValue = if (snapshotVisible && transitionSnapshot != null) 0.96f else 0f,
-                            animationSpec = tween(durationMillis = if (snapshotVisible) 0 else if (animationsEnabled) 150 else 0),
+                            targetValue = if (snapshotVisible && transitionSnapshot != null) 0.90f else 0f,
+                            animationSpec = tween(durationMillis = if (snapshotVisible) 0 else if (animationsEnabled) 120 else 0),
                             label = "snapAlpha"
                         )
                         val snapScale by animateFloatAsState(
                             targetValue = if (snapshotVisible) snapshotScaleTarget else 1f,
-                            animationSpec = tween(durationMillis = if (animationsEnabled) 180 else 0),
+                            animationSpec = tween(durationMillis = if (animationsEnabled) 140 else 0),
                             label = "snapScale"
                         )
                         val snapBmp = transitionSnapshot
-                        if (snapBmp != null && snapAlpha > 0.01f) {
+                        if (snapBmp != null && !snapBmp.isRecycled && snapAlpha > 0.01f) {
                             Image(
                                 bitmap = snapBmp.asImageBitmap(),
                                 contentDescription = null,
@@ -1617,14 +1504,14 @@ private fun ReframeCameraApp(
                             )
                         }
 
-                        // AE/AF LOCK Banner (iOS/HyperOS style!)
+                        // AE/AF LOCK Banner (always classic yellow #FFD60A regardless of theme)
                         if (focusLocked) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 12.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(accentTheme.primary)
+                                    .background(ReframeColors.Yellow)
                                     .clickable {
                                         focusLocked = false
                                         focusPoint = null
@@ -1639,7 +1526,7 @@ private fun ReframeCameraApp(
                                 BasicText(
                                     text = "AE/AF LOCK · TAP TO UNLOCK",
                                     style = TextStyle(
-                                        color = accentTheme.onPrimary,
+                                        color = Color(0xFF141100),
                                         fontFamily = FontFamily.Monospace,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
@@ -1716,10 +1603,6 @@ private fun ReframeCameraApp(
                             )
                         }
 
-                        if (shutterFlash && !frontFillLightActive) {
-                            Box(modifier = Modifier.fillMaxSize().background(Color(0x99FFFFFF)))
-                        }
-
                         // Inside-viewfinder transient notice / error pill (only when AE/AF lock pill isn't occupying top center)
                         val banner = errorText ?: noticeText
                         if (banner != null && !focusLocked) {
@@ -1736,6 +1619,229 @@ private fun ReframeCameraApp(
                                     text = banner,
                                     style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                 )
+                            }
+                        }
+
+                        // Frosted Translucent Overlay Flash Bar & Non-Scrolling 2×4 Icon Quick Tools Grid
+                        // Placed INSIDE the viewfinder Box so opening them NEVER shrinks or shifts the preview!
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .zIndex(6f)
+                        ) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showFlashBar,
+                                enter = fadeIn(tween(if (animationsEnabled) 120 else 0)),
+                                exit = fadeOut(tween(if (animationsEnabled) 90 else 0))
+                            ) {
+                                val items = listOf(
+                                    Triple(0, "OFF", "Off"),
+                                    Triple(1, "AUTO", "Auto"),
+                                    Triple(2, "ON", "On"),
+                                    Triple(3, if (isFrontCamera) "FILL" else "TORCH", if (isFrontCamera) "Fill Light" else "Torch")
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color(0xD80A0A0C))
+                                        .border(0.75.dp, Color(0x1EFFFFFF))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    items.forEach { (flashId, label, toastLabel) ->
+                                        val selected = exposure.flashMode == flashId
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(38.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (selected) accentTheme.container else Color(0x1EFFFFFF))
+                                                .border(
+                                                    width = if (selected) 1.dp else 0.dp,
+                                                    color = if (selected) accentTheme.primary else Color.Transparent,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    applyExposure(exposure.copy(flashMode = flashId))
+                                                    noticeText = "Flash: $toastLabel"
+                                                    showFlashBar = false
+                                                },
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            val iconColor = if (selected) accentTheme.primary else Color.White
+                                            when (flashId) {
+                                                1 -> FlashAutoIcon(modifier = Modifier.size(15.dp), color = iconColor)
+                                                3 -> TorchIcon(modifier = Modifier.size(15.dp), color = iconColor)
+                                                else -> FlashIcon(
+                                                    modifier = Modifier.size(15.dp),
+                                                    color = iconColor,
+                                                    slashed = flashId == 0
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            BasicText(
+                                                text = label,
+                                                style = TextStyle(
+                                                    color = iconColor,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = drawerExpanded,
+                                enter = fadeIn(tween(if (animationsEnabled) 130 else 0)),
+                                exit = fadeOut(tween(if (animationsEnabled) 100 else 0))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color(0xD80A0A0C))
+                                        .border(0.75.dp, Color(0x1EFFFFFF))
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    // Row 1: Framing & Capture
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (mode != ReframeMode.VIDEO) {
+                                            QuickToolTile(
+                                                label = exposure.photoAspect.label,
+                                                active = exposure.photoAspect != PhotoAspect.RATIO_4_3,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> AspectIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                val all = PhotoAspect.entries
+                                                val next = all[(all.indexOf(exposure.photoAspect) + 1) % all.size]
+                                                applyExposure(exposure.copy(photoAspect = next, selectedPhotoSizeKey = null))
+                                            }
+                                            QuickToolTile(
+                                                label = exposure.processingPreset.shortLabel,
+                                                active = exposure.processingPreset != ProcessingPreset.NATURAL,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> LookIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                val all = ProcessingPreset.entries
+                                                val nextPreset = all[(all.indexOf(exposure.processingPreset) + 1) % all.size]
+                                                applyExposure(Camera2Engine.resolvePresetForLens(nextPreset, activeLens, exposure))
+                                            }
+                                            QuickToolTile(
+                                                label = exposure.photoFormat.shortLabel,
+                                                active = exposure.photoFormat != PhotoFormat.JPEG,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> FormatIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                val avail = PhotoFormat.entries.filter { fmt ->
+                                                    when (fmt) {
+                                                        PhotoFormat.HEIC -> activeLens?.supportsHeic == true
+                                                        PhotoFormat.DNG -> activeLens?.supportsRaw == true
+                                                        else -> true
+                                                    }
+                                                }
+                                                val idx = avail.indexOf(exposure.photoFormat).coerceAtLeast(0)
+                                                val next = avail[(idx + 1) % avail.size]
+                                                applyExposure(exposure.copy(photoFormat = next, selectedPhotoSizeKey = null))
+                                            }
+                                        } else {
+                                            QuickToolTile(
+                                                label = exposure.videoProfile.shortLabel,
+                                                active = exposure.videoProfile != VideoProfile.STANDARD,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> LookIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                userPickedProfile = true
+                                                val all = VideoProfile.entries
+                                                val next = all[(all.indexOf(exposure.videoProfile) + 1) % all.size]
+                                                applyExposure(exposure.copy(videoProfile = next))
+                                            }
+                                            QuickToolTile(
+                                                label = "${exposure.videoBitrateMbps}M",
+                                                active = exposure.videoBitrateMbps >= 80,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> FormatIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                drawerExpanded = false
+                                                settingsOpenVideoTab = true
+                                                showSettings = true
+                                            }
+                                            QuickToolTile(
+                                                label = "${exposure.fps}fps",
+                                                active = exposure.fps >= 60,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> AspectIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                val list = activeLens?.supportedFps ?: listOf(24, 30, 60)
+                                                val idx = list.indexOf(exposure.fps).coerceAtLeast(0)
+                                                applyExposure(exposure.copy(fps = list[(idx + 1) % list.size]))
+                                            }
+                                        }
+                                        QuickToolTile(
+                                            label = if (gridMode == GridMode.OFF) "Grid" else gridMode.label,
+                                            active = gridMode != GridMode.OFF,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> GridIcon(Modifier.size(18.dp), c) }
+                                        ) {
+                                            val all = GridMode.entries
+                                            gridMode = all[(all.indexOf(gridMode) + 1) % all.size]
+                                        }
+                                    }
+
+                                    // Row 2: Guides & Assists
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        QuickToolTile(
+                                            label = if (frameGuide == FrameGuide.OFF) "Guide" else frameGuide.label,
+                                            active = frameGuide != FrameGuide.OFF,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> GuideFrameIcon(Modifier.size(18.dp), c) }
+                                        ) {
+                                            val all = FrameGuide.entries
+                                            frameGuide = all[(all.indexOf(frameGuide) + 1) % all.size]
+                                        }
+                                        QuickToolTile(
+                                            label = "Level",
+                                            active = showLevel,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> LevelIcon(Modifier.size(18.dp), c) }
+                                        ) { showLevel = !showLevel }
+                                        QuickToolTile(
+                                            label = "EV Info",
+                                            active = showHistogram,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> ExposureBadgeIcon(Modifier.size(18.dp), c) }
+                                        ) { showHistogram = !showHistogram }
+                                        QuickToolTile(
+                                            label = if (animationsEnabled) "Motion" else "Fast",
+                                            active = animationsEnabled,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> MotionIcon(Modifier.size(18.dp), c) }
+                                        ) { animationsEnabled = !animationsEnabled }
+                                    }
+                                }
                             }
                         }
 
@@ -1775,7 +1881,23 @@ private fun ReframeCameraApp(
                         animationsEnabled = animationsEnabled,
                         iconRotationDeg = iconRotationDeg,
                         onSelectParam = { selectedProParam = it },
-                        onChangeExposure = { next -> applyExposure(next) }
+                        onChangeExposure = { next -> applyExposure(next) },
+                        onResetToAuto = {
+                            focusLocked = false
+                            focusPoint = null
+                            val autoState = exposure.copy(
+                                evStepIndex = 0,
+                                isoAuto = true,
+                                shutterAuto = true,
+                                wbAuto = true,
+                                focusAuto = true,
+                                aeLocked = false,
+                                afLocked = false
+                            )
+                            exposure = autoState
+                            engine.resetAllManualToAuto(autoState, mode, activeLens)
+                            noticeText = "Auto restored"
+                        }
                     )
                 }
 
@@ -1878,6 +2000,11 @@ private fun ReframeCameraApp(
                             animationSpec = tween(if (animationsEnabled) 170 else 0),
                             label = "shutterCorner"
                         )
+                        val shutterTapScale by animateFloatAsState(
+                            targetValue = if (shutterFlash) 0.88f else 1f,
+                            animationSpec = tween(if (animationsEnabled) 90 else 0),
+                            label = "shutterScale"
+                        )
                         Box(
                             modifier = Modifier
                                 .size(76.dp)
@@ -1893,6 +2020,10 @@ private fun ReframeCameraApp(
                             Box(
                                 modifier = Modifier
                                     .size(innerSize)
+                                    .graphicsLayer {
+                                        scaleX = shutterTapScale
+                                        scaleY = shutterTapScale
+                                    }
                                     .clip(RoundedCornerShape(innerCorner))
                                     .background(if (isVideo) ReframeColors.RecordRed else Color.White)
                             )
@@ -2124,22 +2255,40 @@ private fun CrashReportScreen(
 }
 
 @Composable
-private fun QuickChip(label: String, active: Boolean, accent: ReframeAccent, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (active) accent.container else Color(0x1CFFFFFF))
-            .border(0.75.dp, if (active) accent.primary else Color.Transparent, RoundedCornerShape(6.dp))
+private fun QuickToolTile(
+    label: String,
+    active: Boolean,
+    accent: ReframeAccent,
+    modifier: Modifier = Modifier,
+    icon: @Composable (Color) -> Unit,
+    onClick: () -> Unit
+) {
+    val fg = if (active) accent.primary else Color.White
+    Column(
+        modifier = modifier
+            .height(52.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (active) accent.container else Color(0x1BFFFFFF))
+            .border(
+                width = if (active) 0.9.dp else 0.5.dp,
+                color = if (active) accent.primary.copy(alpha = 0.85f) else Color(0x1AFFFFFF),
+                shape = RoundedCornerShape(9.dp)
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
+        icon(fg)
+        Spacer(modifier = Modifier.height(3.dp))
         BasicText(
             text = label,
+            maxLines = 1,
             style = TextStyle(
-                color = if (active) accent.primary else Color.White,
+                color = fg,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 9.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
             )
         )
     }
@@ -2261,14 +2410,14 @@ private fun FocusReticleWithEv(
         Box(
             modifier = Modifier
                 .size(boxSize)
-                .border(if (locked) 2.2.dp else 1.4.dp, accent.primary),
+                .border(if (locked) 2.2.dp else 1.4.dp, ReframeColors.Yellow),
             contentAlignment = Alignment.Center
         ) {
             if (locked) {
                 Box(
                     modifier = Modifier
                         .size(46.dp)
-                        .border(1.dp, accent.primary.copy(alpha = 0.65f))
+                        .border(1.dp, ReframeColors.Yellow.copy(alpha = 0.70f))
                 )
             }
         }
@@ -2280,14 +2429,14 @@ private fun FocusReticleWithEv(
                 modifier = Modifier
                     .width(1.5.dp)
                     .weight((1f - evRatio).coerceAtLeast(0.05f))
-                    .background(accent.primary.copy(alpha = 0.6f))
+                    .background(ReframeColors.Yellow.copy(alpha = 0.65f))
             )
-            SunIcon(modifier = Modifier.size(16.dp), color = accent.primary)
+            SunIcon(modifier = Modifier.size(16.dp), color = ReframeColors.Yellow)
             Box(
                 modifier = Modifier
                     .width(1.5.dp)
                     .weight(evRatio.coerceAtLeast(0.05f))
-                    .background(accent.primary.copy(alpha = 0.6f))
+                    .background(ReframeColors.Yellow.copy(alpha = 0.65f))
             )
         }
     }

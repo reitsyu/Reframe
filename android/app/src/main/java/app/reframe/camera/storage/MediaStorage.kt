@@ -32,9 +32,9 @@ object MediaStorage {
         return if (cleaned.isNotEmpty()) cleaned.take(12) else "RF"
     }
 
-    /** Clean, sortable photo name e.g. RF_20261222_205254_1x.jpg */
+    /** Clean, short photo name e.g. RF_1222_205254_1x.jpg */
     fun photoFileName(prefix: String, lensLabel: String, ext: String): String {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val stamp = SimpleDateFormat("MMdd_HHmmss", Locale.US).format(Date())
         val safeLens = lensLabel
             .replace("×", "x")
             .replace(" ", "")
@@ -44,22 +44,27 @@ object MediaStorage {
         return "${safePrefix}_${stamp}_${safeLens}.${ext.lowercase(Locale.US)}"
     }
 
-    /** Clean, sortable video name e.g. RF_20261222_205254_4K_30fps_LOG.mp4 */
+    /** Clean, short video name e.g. RF_1222_205254_4K30_LOG.mp4 or RF_1222_205254_4K30.mp4 */
     fun videoFileName(prefix: String, presetLabel: String, fps: Int, profileLabel: String): String {
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val stamp = SimpleDateFormat("MMdd_HHmmss", Locale.US).format(Date())
         val safeRes = presetLabel
-            .replace(" OG", "OG")
+            .replace(" OG", "")
             .replace(" ", "")
             .replace(":", "")
             .replace(Regex("[^a-zA-Z0-9]"), "")
-            .ifBlank { "VIDEO" }
+            .ifBlank { "VID" }
         val safeProfile = profileLabel
             .replace("-", "")
             .replace(" ", "")
             .replace(Regex("[^a-zA-Z0-9]"), "")
-            .ifBlank { "709" }
+            .uppercase(Locale.US)
+        val profileSuffix = if (safeProfile.isBlank() || safeProfile == "709" || safeProfile == "REC709" || safeProfile == "STD") {
+            ""
+        } else {
+            "_$safeProfile"
+        }
         val safePrefix = sanitizePrefix(prefix)
-        return "${safePrefix}_${stamp}_${safeRes}_${fps}fps_${safeProfile}.mp4"
+        return "${safePrefix}_${stamp}_${safeRes}${fps}${profileSuffix}.mp4"
     }
 
     /** Converts a raw JPEG byte array to lossless upright PNG bytes (respecting EXIF orientation). */

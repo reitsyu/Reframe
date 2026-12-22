@@ -1,6 +1,7 @@
 package app.reframe.camera.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -64,6 +65,7 @@ fun ProControlsBar(
     iconRotationDeg: Float,
     onSelectParam: (ProParameter?) -> Unit,
     onChangeExposure: (ManualExposureState) -> Unit,
+    onResetToAuto: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -119,33 +121,30 @@ fun ProControlsBar(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Reset all manual parameters back to Auto
+            // Reset all manual parameters back to Auto with crisp 360° spin feedback
+            var resetSpinCount by remember { mutableIntStateOf(0) }
+            val resetSpinDeg by animateFloatAsState(
+                targetValue = resetSpinCount * -360f,
+                animationSpec = tween(durationMillis = if (animationsEnabled) 260 else 0),
+                label = "resetSpin"
+            )
             Box(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
                     .alpha(if (hasAnyManualOverride) 1f else 0.35f)
                     .clickable(enabled = hasAnyManualOverride) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        resetSpinCount++
                         onSelectParam(null)
-                        onChangeExposure(
-                            exposure.copy(
-                                evStepIndex = 0,
-                                isoAuto = true,
-                                shutterAuto = true,
-                                wbAuto = true,
-                                manualFocus = false,
-                                aeLocked = false,
-                                afLocked = false
-                            )
-                        )
+                        onResetToAuto()
                     },
                 contentAlignment = Alignment.Center
             ) {
                 ResetIcon(
                     modifier = Modifier
                         .size(18.dp)
-                        .graphicsLayer { rotationZ = iconRotationDeg },
+                        .graphicsLayer { rotationZ = iconRotationDeg + resetSpinDeg },
                     color = if (hasAnyManualOverride) accent.primary else Color.White
                 )
             }
@@ -365,16 +364,39 @@ private fun HyperOsScrollingRuler(
         }
     }
 
+    val defaultIndex = remember(param, mode, evSteps, isoStops) {
+        when (param) {
+            ProParameter.EV -> evSteps.indexOf(0).coerceAtLeast(0)
+            ProParameter.S -> if (mode == ReframeMode.VIDEO) {
+                angleStops.indexOfFirst { abs(it - 180f) < 1f }.coerceAtLeast(0)
+            } else {
+                shutterStops.indexOf(60).let { if (it >= 0) it else 7 }
+            }
+            ProParameter.ISO -> isoStops.indices.minByOrNull { abs(isoStops[it] - 400) } ?: 0
+            ProParameter.WB -> wbStops.indices.minByOrNull { abs(wbStops[it] - 5200) } ?: 14
+            ProParameter.MF -> 12
+        }
+    }
+
     val currentIndex = when (param) {
         ProParameter.EV -> evSteps.indexOf(exposure.evStepIndex).coerceAtLeast(0)
         ProParameter.S -> if (mode == ReframeMode.VIDEO) {
             angleStops.indexOfFirst { abs(it - exposure.shutterAngleDeg) < 1f }.let { if (it >= 0) it else 6 }
         } else {
-            shutterStops.indices.minByOrNull { abs(shutterStops[it] - exposure.shutterSpeedDenom) } ?: 7
+            val targetDenom = if (exposure.shutterAuto) {
+                (1_000_000_000.0 / engine.lastAutoExposureNs.coerceAtLeast(250_000L)).roundToInt().coerceIn(1, 4000)
+            } else exposure.shutterSpeedDenom
+            shutterStops.indices.minByOrNull { abs(shutterStops[it] - targetDenom) } ?: 7
         }
-        ProParameter.ISO -> isoStops.indices.minByOrNull { abs(isoStops[it] - exposure.iso) } ?: 0
+        ProParameter.ISO -> {
+            val targetIso = if (exposure.isoAuto) engine.lastAutoIso else exposure.iso
+            isoStops.indices.minByOrNull { abs(isoStops[it] - targetIso) } ?: 0
+        }
         ProParameter.WB -> wbStops.indices.minByOrNull { abs(wbStops[it] - exposure.kelvin) } ?: 14
-        ProParameter.MF -> focusStops.indices.minByOrNull { abs(focusStops[it] - exposure.focusDistanceNormalized) } ?: 12
+        ProParameter.MF -> {
+            val targetFocus = if (!exposure.manualFocus) engine.lastAutoFocusNormalized else exposure.focusDistanceNormalized
+            focusStops.indices.minByOrNull { abs(focusStops[it] - targetFocus) } ?: 12
+        }
     }.coerceIn(0, (options.size - 1).coerceAtLeast(0))
 
     val isAuto = when (param) {
@@ -401,6 +423,7 @@ private fun HyperOsScrollingRuler(
     val latestOnChange by rememberUpdatedState(onChange)
     val latestIndex by rememberUpdatedState(currentIndex)
     val latestOptionsSize by rememberUpdatedState(options.size)
+    val latestDefaultIdx by rememberUpdatedState(defaultIndex)
 
     val applyIndex: (Int) -> Unit = { idx ->
         val clamped = idx.coerceIn(0, (latestOptionsSize - 1).coerceAtLeast(0))
@@ -408,18 +431,27 @@ private fun HyperOsScrollingRuler(
         when (param) {
             ProParameter.EV -> {
                 val step = evSteps.getOrNull(clamped) ?: 0
-                latestOnChange(ex.copy(evStepIndex = step, isoAuto = true, shutterAuto = true))
+                latestOnChange(
+                    ex.copy(
+                        evStepIndex = step,
+                        isoAuto = true,
+                        shutterAuto = true,
+                        aeLocked = if (step == 0) false else ex.aeLocked
+                    )
+                )
             }
             ProParameter.S -> if (mode == ReframeMode.VIDEO) {
                 val deg = angleStops.getOrNull(clamped) ?: 180f
-                latestOnChange(ex.copy(shutterAngleDeg = deg, shutterAuto = false, isoAuto = false))
+                // Keep ISO auto if untouched -> true shutter priority!
+                latestOnChange(ex.copy(shutterAngleDeg = deg, shutterAuto = false, aeLocked = false))
             } else {
                 val denom = shutterStops.getOrNull(clamped) ?: 60
-                latestOnChange(ex.copy(shutterSpeedDenom = denom, shutterAuto = false, isoAuto = false))
+                latestOnChange(ex.copy(shutterSpeedDenom = denom, shutterAuto = false, aeLocked = false))
             }
             ProParameter.ISO -> {
                 val iso = isoStops.getOrNull(clamped) ?: 400
-                latestOnChange(ex.copy(iso = iso, isoAuto = false, shutterAuto = false))
+                // Keep shutter auto if untouched -> true ISO priority!
+                latestOnChange(ex.copy(iso = iso, isoAuto = false, aeLocked = false))
             }
             ProParameter.WB -> {
                 val k = wbStops.getOrNull(clamped) ?: 5200
@@ -427,7 +459,7 @@ private fun HyperOsScrollingRuler(
             }
             ProParameter.MF -> {
                 val d = focusStops.getOrNull(clamped) ?: 0.6f
-                latestOnChange(ex.copy(focusDistanceNormalized = d, manualFocus = true))
+                latestOnChange(ex.copy(focusDistanceNormalized = d, manualFocus = true, afLocked = false))
             }
         }
     }
@@ -524,12 +556,19 @@ private fun HyperOsScrollingRuler(
                             onDragCancel = { isDragging = false },
                             onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
-                                // Scrolling ticks left raises value; smooth & tuned for one-thumb reach
                                 val spacingPx = 24f
                                 dragPos = (dragPos - dragAmount / spacingPx).coerceIn(0f, maxIdx.toFloat())
-                                val next = dragPos.roundToInt().coerceIn(0, maxIdx)
+                                val rawNext = dragPos.roundToInt().coerceIn(0, maxIdx)
+                                // Gentle magnetic snap around the parameter's default stop so it never overshoots 0/default
+                                val magRadius = 0.55f
+                                val next = if (abs(dragPos - latestDefaultIdx) <= magRadius) {
+                                    latestDefaultIdx
+                                } else rawNext
                                 if (next != latestIndex) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptic.performHapticFeedback(
+                                        if (next == latestDefaultIdx) HapticFeedbackType.LongPress
+                                        else HapticFeedbackType.TextHandleMove
+                                    )
                                     applyIndex(next)
                                 }
                             }
@@ -549,16 +588,21 @@ private fun HyperOsScrollingRuler(
                         if (x < -16f || x > w + 16f) continue
                         val edgeFade = (1f - abs(dx) / (cx.coerceAtLeast(1f))).coerceIn(0f, 1f)
                         val isMajor = options[i].majorLabel != null
-                        val tickH = if (isMajor) 24f else 14f
+                        val isDefault = i == defaultIndex
+                        val tickH = when {
+                            isDefault -> 28f
+                            isMajor -> 24f
+                            else -> 14f
+                        }
                         drawLine(
-                            color = if (isMajor) {
-                                Color.White.copy(alpha = 0.85f * edgeFade)
-                            } else {
-                                Color.White.copy(alpha = 0.38f * edgeFade)
+                            color = when {
+                                isDefault -> accent.primary.copy(alpha = 0.72f * edgeFade)
+                                isMajor -> Color.White.copy(alpha = 0.85f * edgeFade)
+                                else -> Color.White.copy(alpha = 0.38f * edgeFade)
                             },
                             start = Offset(x, tickBottom - tickH),
                             end = Offset(x, tickBottom),
-                            strokeWidth = if (isMajor) 2.2f else 1.4f,
+                            strokeWidth = if (isDefault) 2.6f else if (isMajor) 2.2f else 1.4f,
                             cap = StrokeCap.Round
                         )
                     }

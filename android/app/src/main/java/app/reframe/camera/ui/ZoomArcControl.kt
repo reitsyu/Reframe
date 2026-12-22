@@ -83,6 +83,7 @@ fun buildZoomStops(
                     localZoomRatio = 1f
                 )
             )
+            stops.add(ZoomStop("1", 1f, mainFrontLens, 1f))
         } else if (mainFrontLens.minZoom < 0.96f) {
             stops.add(
                 ZoomStop(
@@ -92,8 +93,20 @@ fun buildZoomStops(
                     localZoomRatio = mainFrontLens.minZoom
                 )
             )
+            stops.add(ZoomStop("1", 1f, mainFrontLens, 1f))
+        } else {
+            // Single-ID wide selfie sensor (common on HyperOS/POCO F7): full FOV = 0.8×, slight crop = 1×
+            val wideNativeCrop = 1.25f.coerceAtMost(mainFrontLens.maxZoom.coerceAtLeast(1f))
+            if (mainFrontLens.eq35mm <= 24 && wideNativeCrop > 1.1f) {
+                stops.add(ZoomStop("0.8", 0.8f, mainFrontLens, 1f))
+                stops.add(ZoomStop("1", 1f, mainFrontLens, wideNativeCrop))
+            } else {
+                stops.add(ZoomStop("1", 1f, mainFrontLens, 1f))
+                if (mainFrontLens.maxZoom >= 1.5f) {
+                    stops.add(ZoomStop("1.5", 1.5f, mainFrontLens, 1.5f.coerceAtMost(mainFrontLens.maxZoom)))
+                }
+            }
         }
-        stops.add(ZoomStop("1", 1f, mainFrontLens, 1f))
         return stops.distinctBy { it.label }.sortedBy { it.effectiveZoom }
     }
 
@@ -174,8 +187,11 @@ private fun formatStopLabel(z: Float): String {
 }
 
 fun formatZoomReadout(z: Float): String {
-    return if (z >= 9.95f) "${z.roundToInt()}×"
-    else String.format("%.1f×", z)
+    return when {
+        abs(z - z.roundToInt()) < 0.05f -> "${z.roundToInt()}×"
+        z >= 9.95f -> "${z.roundToInt()}×"
+        else -> String.format("%.1f×", z)
+    }
 }
 
 @Composable
@@ -197,21 +213,32 @@ fun ZoomControlDeck(
     val stops = remember(backLenses, frontLenses, activeLens.key) {
         buildZoomStops(backLenses, frontLenses, activeLens)
     }
-    val minEff = (stops.firstOrNull()?.effectiveZoom ?: activeLens.minZoom).coerceIn(0.45f, 9.5f)
+    val isFront = activeLens.facing == CameraCharacteristics.LENS_FACING_FRONT
+    val frontVirtualWideScale = if (
+        isFront &&
+        frontLenses.none { it.opticalMult < 0.92f } &&
+        activeLens.minZoom >= 0.96f &&
+        activeLens.eq35mm <= 24 &&
+        activeLens.maxZoom > 1.1f
+    ) 0.8f else activeLens.opticalMult
+
+    val minEff = (stops.firstOrNull()?.effectiveZoom ?: (frontVirtualWideScale * activeLens.minZoom)).coerceIn(0.45f, 9.5f)
     val rawMax = maxOf(
         stops.lastOrNull()?.effectiveZoom ?: 1f,
-        activeLens.opticalMult * activeLens.maxZoom
+        frontVirtualWideScale * activeLens.maxZoom
     )
-    val maxEff = rawMax.coerceIn(minEff + 0.1f, 20f)
+    val maxEff = if (isFront) rawMax.coerceIn(minEff + 0.1f, 3.0f) else rawMax.coerceIn(minEff + 0.1f, 20f)
 
-    val effectiveZoom = (activeLens.opticalMult * localZoomRatio).coerceIn(minEff, maxEff)
+    val effectiveZoom = (frontVirtualWideScale * localZoomRatio).coerceIn(minEff, maxEff)
 
     val latestEff by rememberUpdatedState(effectiveZoom)
     val latestOnScrub by rememberUpdatedState(onScrubEffectiveZoom)
     val latestBack by rememberUpdatedState(backLenses)
+    val latestFront by rememberUpdatedState(frontLenses)
     val latestMinEff by rememberUpdatedState(minEff)
     val latestMaxEff by rememberUpdatedState(maxEff)
     val latestStops by rememberUpdatedState(stops)
+    val latestFrontScale by rememberUpdatedState(frontVirtualWideScale)
     val lastHapticStopIdx = remember { mutableIntStateOf(-1) }
     var isDraggingPill by remember { mutableStateOf(false) }
     var dragZoomAccum by remember { mutableFloatStateOf(effectiveZoom) }
@@ -220,22 +247,36 @@ fun ZoomControlDeck(
         val lo = latestMinEff
         val hi = latestMaxEff
         val clamped = desiredEff.coerceIn(lo, hi)
-        val back = latestBack
-        val main = back.firstOrNull { it.opticalMult in 0.88f..1.16f } ?: activeLens
-        val uw = back.firstOrNull { it.opticalMult < 0.78f }
-        val tele = back.filter { it.opticalMult >= 1.7f }.maxByOrNull {
-            if (clamped >= it.opticalMult * 0.98f) it.opticalMult else 0f
-        }?.takeIf { clamped >= it.opticalMult * 0.98f }
+        val isFrontNow = activeLens.facing == CameraCharacteristics.LENS_FACING_FRONT
+        val chosenLens: DetectedLens
+        val local: Float
+        if (isFrontNow) {
+            val fWide = latestFront.firstOrNull { it.opticalMult < 0.92f }
+            val fMain = latestFront.firstOrNull { it.opticalMult >= 0.92f } ?: activeLens
+            if (fWide != null && clamped < 0.92f) {
+                chosenLens = fWide
+                local = (clamped / chosenLens.opticalMult).coerceIn(chosenLens.minZoom, chosenLens.maxZoom)
+            } else {
+                chosenLens = fMain
+                local = (clamped / latestFrontScale.coerceAtLeast(0.4f)).coerceIn(chosenLens.minZoom, chosenLens.maxZoom)
+            }
+        } else {
+            val back = latestBack
+            val main = back.firstOrNull { it.opticalMult in 0.88f..1.16f } ?: activeLens
+            val uw = back.firstOrNull { it.opticalMult < 0.78f }
+            val tele = back.filter { it.opticalMult >= 1.7f }.maxByOrNull {
+                if (clamped >= it.opticalMult * 0.98f) it.opticalMult else 0f
+            }?.takeIf { clamped >= it.opticalMult * 0.98f }
 
-        // Keep 2x on the main color sensor unless a genuine optical tele lens matches
-        val chosenLens = when {
-            activeLens.facing == CameraCharacteristics.LENS_FACING_FRONT -> activeLens
-            main.minZoom < 0.85f && clamped < 0.92f -> main
-            uw != null && clamped < 0.92f -> uw
-            tele != null && !(main.isLogicalMultiCam && tele.opticalMult <= main.maxZoom) -> tele
-            else -> main
+            // Keep 2x on the main color sensor unless a genuine optical tele lens matches
+            chosenLens = when {
+                main.minZoom < 0.85f && clamped < 0.92f -> main
+                uw != null && clamped < 0.92f -> uw
+                tele != null && !(main.isLogicalMultiCam && tele.opticalMult <= main.maxZoom) -> tele
+                else -> main
+            }
+            local = (clamped / chosenLens.opticalMult).coerceIn(chosenLens.minZoom, chosenLens.maxZoom)
         }
-        val local = (clamped / chosenLens.opticalMult).coerceIn(chosenLens.minZoom, chosenLens.maxZoom)
         val hitIdx = latestStops.indexOfFirst { abs(clamped - it.effectiveZoom) < 0.08f }
         if (hitIdx >= 0 && hitIdx != lastHapticStopIdx.intValue) {
             lastHapticStopIdx.intValue = hitIdx
@@ -252,16 +293,16 @@ fun ZoomControlDeck(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.BottomCenter
     ) {
-        // Half-circle translucent rotary arc zoom dial (inspired by HyperOS/iOS pro cameras)
+        // Half-circle translucent rotary arc zoom dial on BOTH back and front lenses
         AnimatedVisibility(
-            visible = showArc && activeLens.facing == CameraCharacteristics.LENS_FACING_BACK,
+            visible = showArc,
             enter = fadeIn(tween(if (animationsEnabled) 130 else 0)),
             exit = fadeOut(tween(if (animationsEnabled) 100 else 0))
         ) {
             RotaryArcDial(
                 effectiveZoom = displayZoom,
                 baseEq35mm = activeLens.eq35mm,
-                baseOpticalMult = activeLens.opticalMult,
+                baseOpticalMult = frontVirtualWideScale,
                 minZoom = minEff,
                 maxZoom = maxEff,
                 stops = stops,
@@ -275,15 +316,14 @@ fun ZoomControlDeck(
             )
         }
 
-        // Compact floating lens pill (tap to jump OR drag smoothly to scrub zoom)
+        // Compact floating lens pill (tap to jump OR drag smoothly to scrub zoom on back AND front)
         Row(
             modifier = Modifier
                 .padding(bottom = 12.dp)
                 .clip(CircleShape)
                 .background(Color(0x8A000000))
                 .border(0.5.dp, Color(0x30FFFFFF), CircleShape)
-                .pointerInput(activeLens.facing) {
-                    if (activeLens.facing != CameraCharacteristics.LENS_FACING_BACK) return@pointerInput
+                .pointerInput(activeLens.key) {
                     detectHorizontalDragGestures(
                         onDragStart = {
                             isDraggingPill = true
@@ -312,8 +352,8 @@ fun ZoomControlDeck(
         ) {
             stops.forEach { stop ->
                 val active = abs(displayZoom - stop.effectiveZoom) < when {
-                    stop.effectiveZoom < 0.9f -> 0.18f
-                    stop.effectiveZoom < 1.5f -> 0.35f
+                    stop.effectiveZoom < 0.9f -> 0.11f
+                    stop.effectiveZoom < 1.5f -> 0.18f
                     else -> 0.65f
                 }
                 val scale by animateFloatAsState(
@@ -332,7 +372,7 @@ fun ZoomControlDeck(
                             indication = null
                         ) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (active && activeLens.facing == CameraCharacteristics.LENS_FACING_BACK) {
+                            if (active) {
                                 onToggleArc(!showArc)
                             } else {
                                 onSelectStop(stop)

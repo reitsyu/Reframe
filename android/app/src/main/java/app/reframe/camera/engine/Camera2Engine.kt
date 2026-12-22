@@ -290,6 +290,17 @@ class Camera2Engine(private val context: Context) {
     @Volatile
     private var lastFaceReportMs: Long = 0L
     @Volatile
+    private var lastAutoTelemetryMs: Long = 0L
+    @Volatile
+    var lastAutoIso: Int = 400
+        private set
+    @Volatile
+    var lastAutoExposureNs: Long = 16_666_667L
+        private set
+    @Volatile
+    var lastAutoFocusNormalized: Float = 0.65f
+        private set
+    @Volatile
     private var maxToneMapCurvePoints: Int = 32
     @Volatile
     private var pendingRawCaptureResult: TotalCaptureResult? = null
@@ -1178,12 +1189,7 @@ class Camera2Engine(private val context: Context) {
                         }
                         captureSession = session
                         try {
-                            val repeatingCb = if (lens.supportsFaceDetect && lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                                faceDetectCallback
-                            } else {
-                                null
-                            }
-                            session.setRepeatingRequest(builder.build(), repeatingCb, backgroundHandler)
+                            session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
                             onReady(previewSize)
                         } catch (e: Throwable) {
                             onError("Preview start failed: ${e.message}")
@@ -1419,12 +1425,7 @@ class Camera2Engine(private val context: Context) {
             session.capture(builder.build(), null, backgroundHandler)
             safeSet(builder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE)
             applyManualControls(builder, exposure, mode, lens)
-            val repeatingCb = if (lens.supportsFaceDetect && lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                faceDetectCallback
-            } else {
-                null
-            }
-            session.setRepeatingRequest(builder.build(), repeatingCb, backgroundHandler)
+            session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
         } catch (_: Throwable) {
             // ignore
         }
@@ -1650,20 +1651,66 @@ class Camera2Engine(private val context: Context) {
             safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, null)
             safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, null)
             applyManualControls(builder, unlocked, mode, lens)
-            session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+            session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
         } catch (_: Throwable) {
             // ignore
         }
     }
 
-    private val faceDetectCallback = object : CameraCaptureSession.CaptureCallback() {
+    /** Cleanly resets EV, Shutter, ISO, WB, AF, and metering locks back to continuous Auto. */
+    fun resetAllManualToAuto(exposure: ManualExposureState, mode: ReframeMode, lens: DetectedLens) {
+        val builder = previewRequestBuilder ?: return
+        val session = captureSession ?: return
+        val autoState = exposure.copy(
+            evStepIndex = 0,
+            isoAuto = true,
+            shutterAuto = true,
+            wbAuto = true,
+            manualFocus = false,
+            aeLocked = false,
+            afLocked = false
+        )
+        try {
+            safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            safeSet(builder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_CANCEL)
+            session.capture(builder.build(), null, backgroundHandler)
+            safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            safeSet(builder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE)
+            safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, null)
+            safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, null)
+            safeSet(builder, CaptureRequest.CONTROL_AWB_LOCK, false)
+            applyManualControls(builder, autoState, mode, lens)
+            session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
+        } catch (_: Throwable) {
+            // ignore
+        }
+    }
+
+    private val repeatingCaptureCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(
             session: CameraCaptureSession,
             request: CaptureRequest,
             result: TotalCaptureResult
         ) {
-            val cb = onFaceCountChanged ?: return
             val now = android.os.SystemClock.elapsedRealtime()
+            // Sample live metered ISO / Shutter / Focus so Auto->Manual and priority modes stay seamless
+            if (now - lastAutoTelemetryMs >= 200L) {
+                lastAutoTelemetryMs = now
+                try {
+                    result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (it > 0) lastAutoIso = it }
+                    result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (it > 0L) lastAutoExposureNs = it }
+                    if (minFocusDistance > 0.01f) {
+                        result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { d ->
+                            lastAutoFocusNormalized = (1f - (d / minFocusDistance)).coerceIn(0f, 1f)
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // ignore OEM result gaps
+                }
+            }
+
+            val cb = onFaceCountChanged ?: return
+            if (currentLens?.facing != CameraCharacteristics.LENS_FACING_FRONT) return
             if (now - lastFaceReportMs < 220L) return
             val faces = try { result.get(CaptureResult.STATISTICS_FACES) } catch (_: Throwable) { null }
             val count = faces?.size ?: 0
@@ -1680,12 +1727,7 @@ class Camera2Engine(private val context: Context) {
         val session = captureSession ?: return
         applyManualControls(builder, exposure, mode, lens)
         try {
-            val repeatingCb = if (lens.supportsFaceDetect && lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                faceDetectCallback
-            } else {
-                null
-            }
-            session.setRepeatingRequest(builder.build(), repeatingCb, backgroundHandler)
+            session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
         } catch (_: Throwable) {
             // ignore
         }
@@ -1812,17 +1854,46 @@ class Camera2Engine(private val context: Context) {
         if (lens.supportsManualSensor && (!state.isoAuto || !state.shutterAuto)) {
             safeSet(builder, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_OFF_KEEP_STATE)
             safeSet(builder, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            safeSet(
-                builder,
-                CaptureRequest.SENSOR_SENSITIVITY,
-                state.iso.coerceIn(isoRange.lower, isoRange.upper.coerceAtLeast(isoRange.lower))
-            )
-            val exposureNs = if (mode == ReframeMode.VIDEO) {
+
+            val desiredExposureNs = if (mode == ReframeMode.VIDEO) {
                 ((state.shutterAngleDeg / 360f) / state.fps.coerceAtLeast(24) * 1_000_000_000f).roundToLong()
             } else {
                 (1_000_000_000.0 / state.shutterSpeedDenom.coerceAtLeast(1)).roundToLong()
+            }.coerceAtLeast(100_000L)
+
+            val minIso = isoRange.lower
+            val maxIso = isoRange.upper.coerceAtLeast(minIso)
+            val baseAutoIso = lastAutoIso.coerceIn(minIso, maxIso).toDouble()
+            val baseAutoExp = lastAutoExposureNs.coerceAtLeast(100_000L).toDouble()
+            val evMult = 2.0.pow(state.evStepIndex * evStep)
+
+            val resolvedIso: Int
+            val resolvedExposureNs: Long
+            when {
+                !state.isoAuto && !state.shutterAuto -> {
+                    resolvedIso = state.iso.coerceIn(minIso, maxIso)
+                    resolvedExposureNs = desiredExposureNs
+                }
+                !state.isoAuto && state.shutterAuto -> {
+                    // ISO priority: automatically balance shutter speed around live metered exposure
+                    resolvedIso = state.iso.coerceIn(minIso, maxIso)
+                    val targetNs = (baseAutoExp * (baseAutoIso / resolvedIso.toDouble()) * evMult)
+                    val maxShutterNs = if (mode == ReframeMode.VIDEO) {
+                        (1_000_000_000L / state.fps.coerceAtLeast(24))
+                    } else {
+                        250_000_000L // cap handheld auto-compensated shutter at 1/4s
+                    }
+                    resolvedExposureNs = targetNs.roundToLong().coerceIn(100_000L, maxShutterNs)
+                }
+                else -> {
+                    // Shutter priority: automatically balance ISO around live metered exposure
+                    resolvedExposureNs = desiredExposureNs
+                    val targetIso = (baseAutoIso * (baseAutoExp / desiredExposureNs.toDouble()) * evMult)
+                    resolvedIso = targetIso.roundToInt().coerceIn(minIso, maxIso)
+                }
             }
-            safeSet(builder, CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs.coerceAtLeast(100_000L))
+            safeSet(builder, CaptureRequest.SENSOR_SENSITIVITY, resolvedIso)
+            safeSet(builder, CaptureRequest.SENSOR_EXPOSURE_TIME, resolvedExposureNs)
         } else {
             if (!lens.supportsFlash || (state.flashMode != 1 && state.flashMode != 2)) {
                 safeSet(builder, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
@@ -1980,23 +2051,24 @@ class Camera2Engine(private val context: Context) {
         val rawEval: (Float) -> Float = { x ->
             when (profile) {
                 VideoProfile.FLAT -> {
-                    // Gently lifted neutral curve strictly >= sRGB everywhere (no shadow crushing)
-                    0.65f * srgb(x) + 0.35f * x.pow(1f / 2.8f)
+                    // Natural Open Camera–inspired neutral curve: crisp midtones & gentle shadow lift, zero milkiness
+                    0.72f * srgb(x) + 0.28f * x.pow(1f / 2.55f)
                 }
                 VideoProfile.DIRECT_LOG -> {
-                    // Open Camera–style wide-latitude log curve clearly flatter than FLAT
-                    0.40f * x.pow(1f / 3.1f) + 0.60f * ocLog(55f, x)
+                    // Balanced wide-latitude log curve preserving natural skin tones while opening shadows
+                    0.42f * srgb(x) + 0.58f * (0.55f * ocLog(22f, x) + 0.45f * x.pow(1f / 2.75f))
                 }
                 VideoProfile.S_LOG_STYLE -> {
-                    // Deep flat cinema log curve with elevated shadow toe & soft highlight rolloff
-                    0.32f * x.pow(1f / 4.2f) + 0.68f * ocLog(220f, x)
+                    // Smooth filmic cinema log with soft highlight shoulder and clean uncrushed toe
+                    0.24f * srgb(x) + 0.76f * (0.65f * ocLog(55f, x) + 0.35f * x.pow(1f / 3.1f))
                 }
                 VideoProfile.HLG10 -> {
-                    // Rec.2100 HLG OETF fallback for devices without native 10-bit HLG stream
+                    // Rec.2100 HLG OETF fallback blended gently with sRGB for clean shadow contrast
                     val a = 0.17883277f
                     val b = 0.28466892f
                     val c = 0.55991073f
-                    if (x <= 1f / 12f) sqrt(3f * x) else (a * ln((12f * x - b).coerceAtLeast(1e-4f)) + c)
+                    val hlg = if (x <= 1f / 12f) sqrt(3f * x) else (a * ln((12f * x - b).coerceAtLeast(1e-4f)) + c)
+                    0.20f * srgb(x) + 0.80f * hlg
                 }
                 else -> srgb(x)
             }

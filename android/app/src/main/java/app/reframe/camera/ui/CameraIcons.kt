@@ -183,17 +183,6 @@ fun SettingsGearIcon(modifier: Modifier, color: Color) {
 }
 
 @Composable
-fun CloseIcon(modifier: Modifier, color: Color) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val s = w * 0.09f
-        drawLine(color, Offset(w * 0.24f, h * 0.24f), Offset(w * 0.76f, h * 0.76f), s, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.76f, h * 0.24f), Offset(w * 0.24f, h * 0.76f), s, StrokeCap.Round)
-    }
-}
-
-@Composable
 fun BackArrowIcon(modifier: Modifier, color: Color) {
     Canvas(modifier = modifier) {
         val w = size.width
@@ -232,21 +221,6 @@ fun ChevronRightIcon(modifier: Modifier, color: Color) {
             lineTo(w * 0.36f, h * 0.78f)
         }
         drawPath(path, color, style = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
-}
-
-@Composable
-fun SlidersIcon(modifier: Modifier, color: Color) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val s = w * 0.08f
-        drawLine(color, Offset(w * 0.16f, h * 0.28f), Offset(w * 0.84f, h * 0.28f), s, StrokeCap.Round)
-        drawCircle(color, radius = w * 0.10f, center = Offset(w * 0.36f, h * 0.28f))
-        drawLine(color, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.84f, h * 0.50f), s, StrokeCap.Round)
-        drawCircle(color, radius = w * 0.10f, center = Offset(w * 0.66f, h * 0.50f))
-        drawLine(color, Offset(w * 0.16f, h * 0.72f), Offset(w * 0.84f, h * 0.72f), s, StrokeCap.Round)
-        drawCircle(color, radius = w * 0.10f, center = Offset(w * 0.44f, h * 0.72f))
     }
 }
 
@@ -325,4 +299,118 @@ fun TorchIcon(modifier: Modifier, color: Color) {
     }
 }
 
+@Composable
+fun AspectIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.08f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.12f, h * 0.24f),
+            size = Size(w * 0.76f, h * 0.52f),
+            cornerRadius = CornerRadius(w * 0.08f, w * 0.08f),
+            style = Stroke(width = s)
+        )
+        drawLine(color, Offset(w * 0.26f, h * 0.38f), Offset(w * 0.42f, h * 0.38f), s * 0.9f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.26f, h * 0.38f), Offset(w * 0.26f, h * 0.54f), s * 0.9f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.74f, h * 0.62f), Offset(w * 0.58f, h * 0.62f), s * 0.9f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.74f, h * 0.62f), Offset(w * 0.74f, h * 0.46f), s * 0.9f, StrokeCap.Round)
+    }
+}
 
+@Composable
+fun LevelIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.085f
+        val cy = h * 0.50f
+        drawLine(color, Offset(w * 0.10f, cy), Offset(w * 0.36f, cy), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.64f, cy), Offset(w * 0.90f, cy), s, StrokeCap.Round)
+        drawCircle(color, radius = w * 0.11f, center = Offset(w * 0.50f, cy), style = Stroke(width = s))
+    }
+}
+
+@Composable
+fun GuideFrameIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.08f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.14f, h * 0.18f),
+            size = Size(w * 0.72f, h * 0.64f),
+            cornerRadius = CornerRadius(w * 0.06f, w * 0.06f),
+            style = Stroke(width = s * 0.75f)
+        )
+        drawLine(color, Offset(w * 0.14f, h * 0.36f), Offset(w * 0.86f, h * 0.36f), s * 0.9f)
+        drawLine(color, Offset(w * 0.14f, h * 0.64f), Offset(w * 0.86f, h * 0.64f), s * 0.9f)
+    }
+}
+
+@Composable
+fun MotionIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.08f
+        drawCircle(color, radius = w * 0.16f, center = Offset(w * 0.62f, h * 0.50f), style = Stroke(width = s))
+        drawLine(color, Offset(w * 0.14f, h * 0.36f), Offset(w * 0.34f, h * 0.36f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.10f, h * 0.50f), Offset(w * 0.36f, h * 0.50f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.14f, h * 0.64f), Offset(w * 0.34f, h * 0.64f), s, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun FormatIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.08f
+        val doc = Path().apply {
+            moveTo(w * 0.24f, h * 0.14f)
+            lineTo(w * 0.60f, h * 0.14f)
+            lineTo(w * 0.78f, h * 0.32f)
+            lineTo(w * 0.78f, h * 0.86f)
+            lineTo(w * 0.24f, h * 0.86f)
+            close()
+        }
+        drawPath(doc, color, style = Stroke(width = s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawLine(color, Offset(w * 0.58f, h * 0.14f), Offset(w * 0.58f, h * 0.34f), s * 0.85f)
+        drawLine(color, Offset(w * 0.58f, h * 0.34f), Offset(w * 0.78f, h * 0.34f), s * 0.85f)
+    }
+}
+
+@Composable
+fun ExposureBadgeIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.08f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.16f, h * 0.16f),
+            size = Size(w * 0.68f, h * 0.68f),
+            cornerRadius = CornerRadius(w * 0.10f, w * 0.10f),
+            style = Stroke(width = s)
+        )
+        drawLine(color, Offset(w * 0.26f, h * 0.74f), Offset(w * 0.74f, h * 0.26f), s * 0.9f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.28f, h * 0.36f), Offset(w * 0.46f, h * 0.36f), s * 0.85f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.37f, h * 0.27f), Offset(w * 0.37f, h * 0.45f), s * 0.85f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.54f, h * 0.64f), Offset(w * 0.72f, h * 0.64f), s * 0.85f, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun LookIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.075f
+        drawCircle(color, radius = w * 0.21f, center = Offset(w * 0.50f, h * 0.34f), style = Stroke(width = s))
+        drawCircle(color, radius = w * 0.21f, center = Offset(w * 0.34f, h * 0.63f), style = Stroke(width = s))
+        drawCircle(color, radius = w * 0.21f, center = Offset(w * 0.66f, h * 0.63f), style = Stroke(width = s))
+    }
+}

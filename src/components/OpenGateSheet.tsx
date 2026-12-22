@@ -27,7 +27,7 @@ import {
   formatRecordTimeRemaining,
   getOpenGatePreset,
 } from '../utils/imagePipeline';
-import { ArrowLeft, Info } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Info } from 'lucide-react';
 
 interface OpenGateSheetProps {
   settings: CameraSettings;
@@ -43,7 +43,29 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
   );
   const [showInfo, setShowInfo] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({
+    photo_aspect: true,
+    photo_lut: false,
+    photo_isp: false,
+    video_profile: true,
+    video_bitrate: false,
+    video_size: false,
+    gen_theme: true,
+    gen_front: false,
+    gen_gallery: false,
+    gen_guides: false,
+    gen_assists: false,
+    gen_backup: false,
+    gen_changelog: false,
+    gen_thanks: false,
+  });
+  const toggleSection = (key: string) =>
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isDng = settings.photoFormat === 'DNG_12BIT';
+  const isPng = settings.photoFormat === 'PNG_LOSSLESS';
+  const isHeic = settings.photoFormat === 'HEIF_10BIT';
 
   const activePreset = getOpenGatePreset(settings.openGateId);
   const bitrate = estimateBitrateMbps(activePreset, settings);
@@ -51,7 +73,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
   const mbPerMin = Math.round((bitrate * 60) / 8);
 
   const handleExportPreset = () => {
-    const payload = JSON.stringify({ app: 'Reframe', schemaVersion: 1, appVersion: '0.4.3', settings }, null, 2);
+    const payload = JSON.stringify({ app: 'Reframe', schemaVersion: 1, appVersion: '0.4.4', settings }, null, 2);
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -98,7 +120,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
             <h2 className="text-[18px] font-semibold tracking-[-0.01em] text-white">
               {showInfo ? 'Camera diagnostics' : 'Settings'}
             </h2>
-            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.3</span>
+            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.4</span>
           </div>
           <button
             type="button"
@@ -167,16 +189,13 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
           ) : activeTab === 'video' ? (
             <>
               {/* Dedicated Video Profile Card */}
-              <section className="rounded-[14px] bg-[#17171a] border border-white/10 p-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-[15px] font-medium text-white">Video profile</h3>
-                  <span className="font-mono text-[11px] text-[#ffd60a]">
-                    {VIDEO_PROFILES.find((p) => p.id === settings.videoProfile)?.shortLabel}
-                  </span>
-                </div>
-                <p className="mt-0.5 mb-3 text-[11px] text-white/50">
-                  Best profile for your sensor is marked BEST. All profiles stay unlocked.
-                </p>
+              <AccordionSection
+                title="Video profile"
+                subtitle="Natural lifted Flat, Log, C-Log & HLG10 curves"
+                value={VIDEO_PROFILES.find((p) => p.id === settings.videoProfile)?.shortLabel ?? '709'}
+                open={Boolean(openSections.video_profile)}
+                onToggle={() => toggleSection('video_profile')}
+              >
                 <div className="space-y-1.5">
                   {VIDEO_PROFILES.map((profile) => {
                     const active = settings.videoProfile === profile.id;
@@ -221,19 +240,16 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     );
                   })}
                 </div>
-              </section>
+              </AccordionSection>
 
               {/* Video Bitrate Card (10–200 Mbps) */}
-              <section className="rounded-[14px] bg-[#17171a] border border-white/10 p-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-[15px] font-medium text-white">Video bitrate (HEVC)</h3>
-                  <span className="font-mono text-[12px] text-[#ffd60a] tabular-nums">
-                    {bitrate} Mbps
-                  </span>
-                </div>
-                <p className="mt-0.5 mb-3 font-mono text-[11px] text-white/50">
-                  {mbPerMin} MB/min · ~{recordTime} continuous on 128GB
-                </p>
+              <AccordionSection
+                title="Video bitrate (HEVC)"
+                subtitle={`${mbPerMin} MB/min · ~${recordTime} on 128GB`}
+                value={`${bitrate} Mbps`}
+                open={Boolean(openSections.video_bitrate)}
+                onToggle={() => toggleSection('video_bitrate')}
+              >
                 <input
                   type="range"
                   min={10}
@@ -262,10 +278,17 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     );
                   })}
                 </div>
-              </section>
+              </AccordionSection>
 
               {/* Frame rate, Codec & Open Gate Video Size Card */}
-              <section className="rounded-[14px] bg-[#17171a] border border-white/10 p-4 space-y-4">
+              <AccordionSection
+                title="Frame rate & size"
+                subtitle={`${activePreset.width}×${activePreset.height} · ${settings.fps} fps`}
+                value={activePreset.shortLabel}
+                open={Boolean(openSections.video_size)}
+                onToggle={() => toggleSection('video_size')}
+              >
+                <div className="space-y-4">
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <h3 className="text-[15px] font-medium text-white">Frame rate</h3>
@@ -395,24 +418,21 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     </div>
                   </div>
                 </div>
-              </section>
+                </div>
+              </AccordionSection>
             </>
           ) : activeTab === 'photo' ? (
             <>
               {/* Photo Aspect & Resolution Card */}
-              <section className="rounded-[14px] bg-[#17171a] border border-white/10 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-[15px] font-medium text-white">Photo aspect & size</h3>
-                    <p className="text-[11px] text-white/50">
-                      Matches your device&apos;s supported JPEG capture ratios
-                    </p>
-                  </div>
-                  <span className="font-mono text-[11px] text-[#ffd60a]">
-                    {settings.photoAspect}
-                  </span>
-                </div>
-                <div className="grid grid-cols-4 gap-1.5">
+              <AccordionSection
+                title="Photo aspect & format"
+                subtitle={isDng ? 'Full sensor RAW (DNG ignores aspect crop)' : `${settings.photoAspect} · ${PHOTO_FORMAT_META[settings.photoFormat].short}`}
+                value={isDng ? 'RAW' : settings.photoAspect}
+                open={Boolean(openSections.photo_aspect)}
+                onToggle={() => toggleSection('photo_aspect')}
+              >
+                <div className="space-y-3">
+                  <div className={`grid grid-cols-4 gap-1.5 ${isDng ? 'opacity-40 pointer-events-none' : ''}`}>
                   {(['4:3', '16:9', '1:1', 'Full'] as PhotoAspect[]).map((aspect) => {
                     const active = settings.photoAspect === aspect;
                     return (
@@ -464,12 +484,23 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                       </button>
                     ))}
                   </div>
+                  {isDng && (
+                    <p className="mt-1.5 text-[11px] text-white/45">
+                      DNG always captures full uncropped sensor RAW.
+                    </p>
+                  )}
                 </div>
-              </section>
+                </div>
+              </AccordionSection>
 
               {/* Color LUT Card */}
-              <section className="rounded-[14px] bg-[#17171a] border border-white/10 p-4">
-                <h3 className="text-[15px] font-medium text-white mb-2.5">Color science & LUT</h3>
+              <AccordionSection
+                title="Color science & LUT"
+                subtitle="Preview film emulation look"
+                value={LUT_PROFILES.find((l) => l.id === settings.lutId)?.name ?? 'None'}
+                open={Boolean(openSections.photo_lut)}
+                onToggle={() => toggleSection('photo_lut')}
+              >
                 <div className="grid grid-cols-2 gap-1.5">
                   {LUT_PROFILES.map((lut) => {
                     const active = settings.lutId === lut.id;
@@ -495,21 +526,18 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     );
                   })}
                 </div>
-              </section>
+              </AccordionSection>
 
               {/* Native Camera2 Processing Card */}
-              <section className="rounded-[14px] bg-[#17171a] border border-white/10 p-4 space-y-3.5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-[15px] font-medium text-white">Processing (Camera2 ISP)</h3>
-                    <p className="text-[11px] text-white/50">
-                      Uses your sensor&apos;s native tone curve — only supported modes are enabled
-                    </p>
-                  </div>
-                  <span className="font-mono text-[10px] text-[#ffd60a]">
-                    {PROCESSING_PRESETS.find((p) => p.id === settings.processingPreset)?.label}
-                  </span>
-                </div>
+              <AccordionSection
+                title="Processing (Camera2 ISP)"
+                subtitle={isDng ? 'RAW DNG bypasses Camera2 ISP processing' : 'Only supported modes are applied'}
+                value={isDng ? 'BYPASS' : (PROCESSING_PRESETS.find((p) => p.id === settings.processingPreset)?.label ?? 'Natural')}
+                open={Boolean(openSections.photo_isp)}
+                disabled={isDng}
+                onToggle={() => toggleSection('photo_isp')}
+              >
+                <div className={`space-y-3.5 ${isDng ? 'opacity-40 pointer-events-none' : ''}`}>
 
                 {/* Preset Pills */}
                 <div className="grid grid-cols-4 gap-1.5">
@@ -593,42 +621,48 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
 
                 <div className="h-px bg-white/8" />
 
-                <div className="flex items-center justify-between">
-                  <span className="text-[13px] text-white/80">JPEG capture quality</span>
-                  <div className="flex gap-1">
-                    {([92, 95, 98, 100] as const).map((q) => (
-                      <button
-                        key={q}
-                        type="button"
-                        onClick={() => onUpdate({ jpegQuality: q })}
-                        className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] tabular-nums ${
-                          settings.jpegQuality === q
-                            ? 'bg-[#ffd60a] text-black font-semibold'
-                            : 'bg-white/10 text-white/75'
-                        }`}
-                      >
-                        {q}
-                      </button>
-                    ))}
+                <div className={`space-y-1.5 ${isPng || isDng ? 'opacity-40 pointer-events-none' : ''}`}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[13px] text-white/80">
+                      {isHeic ? 'HEIC capture quality' : 'JPEG capture quality'}
+                    </span>
+                    <div className="flex gap-1">
+                      {([92, 95, 98, 100] as const).map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          disabled={isPng || isDng}
+                          onClick={() => onUpdate({ jpegQuality: q })}
+                          className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] tabular-nums ${
+                            settings.jpegQuality === q && !isPng && !isDng
+                              ? 'bg-[#ffd60a] text-black font-semibold'
+                              : 'bg-white/10 text-white/75'
+                          }`}
+                        >
+                          {q}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+                  {(isPng || isDng) && (
+                    <p className="text-[11px] text-white/50">
+                      {isPng ? 'Lossless PNG ignores JPEG quality.' : 'RAW DNG is uncompressed sensor data.'}
+                    </p>
+                  )}
                 </div>
-              </section>
+                </div>
+              </AccordionSection>
             </>
           ) : (
             <>
               {/* Accent Theme Picker Card */}
-              <section className="rounded-[14px] bg-[#18181d] border border-white/10 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-[15px] font-semibold text-white">Accent theme</h3>
-                    <p className="text-[11px] text-white/50">
-                      Updates active controls, mode pill and settings
-                    </p>
-                  </div>
-                  <span className="rounded-[6px] bg-[var(--accent-soft)] px-2.5 py-1 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                    {ACCENT_THEMES.find((t) => t.id === settings.accentTheme)?.label ?? 'Mono'}
-                  </span>
-                </div>
+              <AccordionSection
+                title="Accent theme"
+                subtitle="AF/AE lock stays yellow regardless of theme"
+                value={ACCENT_THEMES.find((t) => t.id === settings.accentTheme)?.label ?? 'Mono'}
+                open={Boolean(openSections.gen_theme)}
+                onToggle={() => toggleSection('gen_theme')}
+              >
                 <div className="grid grid-cols-6 gap-2">
                   {ACCENT_THEMES.map((theme) => {
                     const selected = settings.accentTheme === theme.id;
@@ -658,35 +692,48 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     );
                   })}
                 </div>
-              </section>
+              </AccordionSection>
 
               {/* Group Selfie Auto-Wide Card */}
-              <section className="rounded-[14px] bg-[#18181d] border border-white/10 p-4">
+              <AccordionSection
+                title="Front camera"
+                subtitle="Automatic wide selfie framing for group shots"
+                value={settings.autoWideSelfie ? 'ON' : 'OFF'}
+                open={Boolean(openSections.gen_front)}
+                onToggle={() => toggleSection('gen_front')}
+              >
                 <ToggleRow
                   title="Group selfie auto-wide"
                   subtitle="Auto-switch to wide (0.8× / 0.6×) when 2+ faces appear. Manual zoom overrides it."
                   checked={settings.autoWideSelfie}
                   onToggle={() => onUpdate({ autoWideSelfie: !settings.autoWideSelfie })}
                 />
-              </section>
+              </AccordionSection>
 
               {/* Default Gallery App (Android APK) */}
-              <section className="rounded-[14px] bg-[#18181d] border border-white/10 p-4 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-[15px] font-semibold text-white">Default gallery app</h3>
-                  <span className="rounded-[6px] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                    Android
-                  </span>
-                </div>
+              <AccordionSection
+                title="Default gallery app"
+                subtitle="Choose external viewer for last-shot thumbnail"
+                value="Android"
+                open={Boolean(openSections.gen_gallery)}
+                onToggle={() => toggleSection('gen_gallery')}
+              >
                 <p className="text-[12px] text-white/60 leading-snug">
                   On the Android APK, choose your preferred gallery viewer (System default, Google
                   Photos, or any installed gallery app) to open directly from the last-shot
                   thumbnail.
                 </p>
-              </section>
+              </AccordionSection>
 
               {/* Framing Guides & Grid Card */}
-              <section className="rounded-[14px] bg-[#18181d] border border-white/10 p-4 space-y-4">
+              <AccordionSection
+                title="Composition & guides"
+                subtitle="Framing guides, gridlines & desqueeze"
+                value={settings.gridOverlay}
+                open={Boolean(openSections.gen_guides)}
+                onToggle={() => toggleSection('gen_guides')}
+              >
+                <div className="space-y-4">
                 <div>
                   <h3 className="text-[15px] font-semibold text-white mb-2">Framing guide</h3>
                   <div className="grid grid-cols-5 gap-1.5">
@@ -769,10 +816,18 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     ))}
                   </div>
                 </div>
-              </section>
+                </div>
+              </AccordionSection>
 
               {/* Assists & Motion Card */}
-              <section className="rounded-[14px] bg-[#18181d] border border-white/10 p-4 space-y-3">
+              <AccordionSection
+                title="Behavior & assists"
+                subtitle="Horizon level, motion & zebra threshold"
+                value={settings.animationsEnabled ? 'SMOOTH' : 'FAST'}
+                open={Boolean(openSections.gen_assists)}
+                onToggle={() => toggleSection('gen_assists')}
+              >
+                <div className="space-y-3">
                 <ToggleRow
                   title="Horizon level"
                   subtitle="Electronic balance line in the viewfinder"
@@ -806,21 +861,18 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     ))}
                   </div>
                 </div>
-              </section>
+                </div>
+              </AccordionSection>
 
               {/* Presets & JSON Backup */}
-              <section className="rounded-[14px] bg-[#18181d] border border-white/10 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-[15px] font-semibold text-white">Presets &amp; backup</h3>
-                    <p className="text-[11px] text-white/50">
-                      Export or restore all camera settings as a JSON file
-                    </p>
-                  </div>
-                  <span className="rounded-[6px] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                    JSON
-                  </span>
-                </div>
+              <AccordionSection
+                title="Presets & backup"
+                subtitle="Export or restore all camera settings as JSON"
+                value="JSON"
+                open={Boolean(openSections.gen_backup)}
+                onToggle={() => toggleSection('gen_backup')}
+              >
+                <div className="space-y-3">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -860,36 +912,39 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 {backupNotice && (
                   <p className="font-mono text-[10px] text-[var(--accent)]">{backupNotice}</p>
                 )}
-              </section>
-
-              {/* What's new v0.4.3 */}
-              <section className="rounded-[14px] bg-[#18181d] border border-white/10 p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-[15px] font-semibold text-white">What&apos;s new</h3>
-                  <span className="rounded-[6px] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                    v0.4.3
-                  </span>
                 </div>
+              </AccordionSection>
+
+              {/* What's new v0.4.4 */}
+              <AccordionSection
+                title="What's new"
+                subtitle="Highlights in this release"
+                value="v0.4.4"
+                open={Boolean(openSections.gen_changelog)}
+                onToggle={() => toggleSection('gen_changelog')}
+              >
                 <ul className="space-y-1.5 text-[12px] text-white/65 leading-snug">
-                  <li>HyperOS-style scrolling Pro tick ruler with center needle, Reset &amp; FF.</li>
-                  <li>Working 4-state flash bar (OFF / AUTO / ON / TORCH) with AE precapture.</li>
-                  <li>Front camera screen fill light for low-light selfies.</li>
-                  <li>Photo formats expanded to JPG, HEIC, PNG, and RAW DNG.</li>
-                  <li>Sortable file naming with custom prefix (RF / REFRAME / IMG / CAM).</li>
-                  <li>Save presets: Export &amp; Import all settings via JSON backup.</li>
-                  <li>Expanded front 0.8× lens probing and stricter auto-wide capability check.</li>
-                  <li>Explicit deterministic APK signing verification for clean updates.</li>
+                  <li>More natural Flat, Log, C-Log &amp; HLG10 tone curves without milky lift.</li>
+                  <li>System Back button/gesture closes overlays &amp; unlocks AF/AE before exiting.</li>
+                  <li>Live AE/AF telemetry with true ISO-priority &amp; Shutter-priority Auto handling.</li>
+                  <li>Magnetic snap detent on Pro manual rulers + animated Reset to Auto.</li>
+                  <li>Collapsible accordion Settings &amp; format-aware graying out for PNG / DNG / HEIC.</li>
+                  <li>Front camera 0.8× + 1× stops (no .0 on integers) with full rotary zoom slider.</li>
+                  <li>Non-scrolling icon overlay quick tools bar that never shrinks the viewfinder.</li>
+                  <li>Classic yellow AF/AE lock box &amp; badge regardless of accent theme.</li>
+                  <li>Removed distracting bright white screen flash on normal shutter captures.</li>
+                  <li>Smoother lens transitions without lingering frozen frames &amp; shorter filenames.</li>
                 </ul>
-              </section>
+              </AccordionSection>
 
               {/* Special thanks */}
-              <section className="rounded-[14px] bg-[#18181d] border border-white/10 p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-[15px] font-semibold text-white">Special thanks</h3>
-                  <span className="rounded-[6px] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                    CREDITS
-                  </span>
-                </div>
+              <AccordionSection
+                title="Special thanks"
+                subtitle="People helping shape Reframe"
+                value="CREDITS"
+                open={Boolean(openSections.gen_thanks)}
+                onToggle={() => toggleSection('gen_thanks')}
+              >
                 <div className="space-y-2">
                   <div className="rounded-[10px] bg-[#222229] px-3.5 py-2.5">
                     <div className="font-mono text-[13px] font-semibold text-[var(--accent)]">
@@ -908,7 +963,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     </div>
                   </div>
                 </div>
-              </section>
+              </AccordionSection>
             </>
           )}
           <div className="h-6" />
@@ -989,3 +1044,50 @@ function IspLevelRow<T extends string>({
     </div>
   );
 }
+
+function AccordionSection({
+  title,
+  subtitle,
+  value,
+  open,
+  disabled = false,
+  onToggle,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  value: string;
+  open: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="rounded-[14px] bg-[#18181d] border border-white/10 overflow-hidden">
+      <button
+        type="button"
+        onClick={onToggle}
+        className={`flex w-full items-center justify-between px-4 py-3.5 text-left transition-opacity ${
+          disabled ? 'opacity-55' : ''
+        }`}
+      >
+        <div className="min-w-0 pr-3">
+          <h3 className="text-[15px] font-semibold text-white">{title}</h3>
+          <p className="text-[11px] text-white/50 truncate">{subtitle}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="rounded-[6px] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
+            {value}
+          </span>
+          <ChevronRight
+            className={`h-4 w-4 text-white/55 transition-transform duration-150 ${
+              open ? 'rotate-90' : ''
+            }`}
+          />
+        </div>
+      </button>
+      {open && <div className="px-4 pb-4">{children}</div>}
+    </section>
+  );
+}
+
