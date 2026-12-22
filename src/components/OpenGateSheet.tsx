@@ -47,11 +47,11 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
     photo_aspect: true,
     photo_lut: false,
     photo_isp: false,
+    photo_front: false,
     video_profile: true,
     video_bitrate: false,
     video_size: false,
     gen_theme: true,
-    gen_front: false,
     gen_gallery: false,
     gen_guides: false,
     gen_assists: false,
@@ -73,7 +73,11 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
   const mbPerMin = Math.round((bitrate * 60) / 8);
 
   const handleExportPreset = () => {
-    const payload = JSON.stringify({ app: 'Reframe', schemaVersion: 1, appVersion: '0.4.4', settings }, null, 2);
+    const payload = JSON.stringify(
+      { app: 'Reframe', schemaVersion: 2, appVersion: '0.4.5', settings },
+      null,
+      2,
+    );
     const blob = new Blob([payload], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -89,8 +93,120 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
     file
       .text()
       .then((raw) => {
-        const parsed = JSON.parse(raw) as { settings?: Partial<CameraSettings> } & Partial<CameraSettings>;
-        const patch = parsed.settings ?? parsed;
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        const exp = (parsed.exposure ?? parsed.settings ?? parsed) as Record<string, unknown>;
+        const str = (...keys: string[]) => {
+          for (const obj of [exp, parsed]) {
+            for (const k of keys) {
+              const v = obj[k];
+              if (typeof v === 'string' && v.trim()) return v.trim();
+            }
+          }
+          return undefined;
+        };
+        const num = (...keys: string[]) => {
+          for (const obj of [exp, parsed]) {
+            for (const k of keys) {
+              const v = obj[k];
+              if (typeof v === 'number' && Number.isFinite(v)) return v;
+              if (typeof v === 'string' && Number.isFinite(Number(v))) return Number(v);
+            }
+          }
+          return undefined;
+        };
+        const bool = (...keys: string[]) => {
+          for (const obj of [exp, parsed]) {
+            for (const k of keys) {
+              const v = obj[k];
+              if (typeof v === 'boolean') return v;
+            }
+          }
+          return undefined;
+        };
+
+        const patch: Partial<CameraSettings> = {
+          ...(typeof parsed.settings === 'object' && parsed.settings ? (parsed.settings as Partial<CameraSettings>) : {}),
+        };
+
+        const profileRaw = str('videoProfile', 'video_profile')?.toUpperCase().replace(/-/g, '_');
+        if (profileRaw) {
+          const map: Record<string, CameraSettings['videoProfile']> = {
+            STANDARD: 'standard',
+            REC709: 'standard',
+            FLAT: 'flat',
+            DIRECT_LOG: 'direct_log',
+            LOG: 'direct_log',
+            S_LOG_STYLE: 's_log',
+            S_LOG: 's_log',
+            CLOG: 's_log',
+            SAMSUNG_LOG: 'samsung_log',
+            SLOG: 'samsung_log',
+            HLG10: 'hlg10',
+          };
+          if (map[profileRaw]) patch.videoProfile = map[profileRaw];
+        }
+
+        const codecRaw = str('codec', 'videoCodec', 'video_codec')?.toUpperCase().replace(/-/g, '_');
+        if (codecRaw) {
+          const map: Record<string, CodecFormat> = {
+            AUTO: 'AUTO',
+            HEVC: 'HEVC_10_420',
+            H265: 'HEVC_10_420',
+            HEVC_10_422: 'HEVC_10_422',
+            HEVC_10_420: 'HEVC_10_420',
+            H264: 'H264_8_420',
+            AVC: 'H264_8_420',
+            H264_8_420: 'H264_8_420',
+            AV1: 'AV1',
+            MPEG4: 'MPEG4',
+            PRORES_422_LT: 'PRORES_422_LT',
+          };
+          if (map[codecRaw]) patch.codec = map[codecRaw];
+        }
+
+        const formatRaw = str('photoFormat', 'photo_format')?.toUpperCase();
+        if (formatRaw) {
+          const map: Record<string, PhotoFormat> = {
+            JPEG: 'JPEG_SDR',
+            JPG: 'JPEG_SDR',
+            JPEG_SDR: 'JPEG_SDR',
+            HEIC: 'HEIF_10BIT',
+            HEIF: 'HEIF_10BIT',
+            HEIF_10BIT: 'HEIF_10BIT',
+            PNG: 'PNG_LOSSLESS',
+            PNG_LOSSLESS: 'PNG_LOSSLESS',
+            DNG: 'DNG_12BIT',
+            RAW: 'DNG_12BIT',
+            DNG_12BIT: 'DNG_12BIT',
+          };
+          if (map[formatRaw]) patch.photoFormat = map[formatRaw];
+        }
+
+        const accentRaw = str('accentTheme', 'accent_theme')?.toUpperCase();
+        if (accentRaw) {
+          const map: Record<string, CameraSettings['accentTheme']> = {
+            SNOW: 'mono',
+            MONO: 'mono',
+            AMBER: 'amber',
+            GLACIER: 'glacier',
+            EMERALD: 'emerald',
+            CORAL: 'coral',
+            IRIS: 'iris',
+          };
+          if (map[accentRaw]) patch.accentTheme = map[accentRaw];
+        }
+
+        const fpsVal = num('fps');
+        if (fpsVal !== undefined) patch.fps = Math.max(24, Math.min(60, Math.round(fpsVal)));
+        const brVal = num('videoBitrateMbps', 'video_bitrate_mbps');
+        if (brVal !== undefined) patch.videoBitrateMbps = Math.max(10, Math.min(200, Math.round(brVal)));
+        const autoWideVal = bool('autoWideSelfie', 'auto_wide_selfie');
+        if (autoWideVal !== undefined) patch.autoWideSelfie = autoWideVal;
+        const horizonVal = bool('horizonLevel', 'show_level', 'showLevel');
+        if (horizonVal !== undefined) patch.horizonLevel = horizonVal;
+        const animVal = bool('animationsEnabled', 'animations_enabled');
+        if (animVal !== undefined) patch.animationsEnabled = animVal;
+
         onUpdate(patch);
         setBackupNotice('Preset imported');
       })
@@ -120,7 +236,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
             <h2 className="text-[18px] font-semibold tracking-[-0.01em] text-white">
               {showInfo ? 'Camera diagnostics' : 'Settings'}
             </h2>
-            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.4</span>
+            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.5</span>
           </div>
           <button
             type="button"
@@ -191,7 +307,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
               {/* Dedicated Video Profile Card */}
               <AccordionSection
                 title="Video profile"
-                subtitle="Natural lifted Flat, Log, C-Log & HLG10 curves"
+                subtitle="Natural lifted Flat, Log, C-Log, Samsung Log & HLG10 curves"
                 value={VIDEO_PROFILES.find((p) => p.id === settings.videoProfile)?.shortLabel ?? '709'}
                 open={Boolean(openSections.video_profile)}
                 onToggle={() => toggleSection('video_profile')}
@@ -244,7 +360,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
 
               {/* Video Bitrate Card (10–200 Mbps) */}
               <AccordionSection
-                title="Video bitrate (HEVC)"
+                title={`Video bitrate (${CODEC_META[settings.codec]?.short ?? 'HEVC'})`}
                 subtitle={`${mbPerMin} MB/min · ~${recordTime} on 128GB`}
                 value={`${bitrate} Mbps`}
                 open={Boolean(openSections.video_bitrate)}
@@ -652,6 +768,22 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 </div>
                 </div>
               </AccordionSection>
+
+              {/* Group Selfie Auto-Wide Card (moved into Photo tab) */}
+              <AccordionSection
+                title="Face detection"
+                subtitle="Automatic wide selfie framing for group shots"
+                value={settings.autoWideSelfie ? 'ON' : 'OFF'}
+                open={Boolean(openSections.photo_front)}
+                onToggle={() => toggleSection('photo_front')}
+              >
+                <ToggleRow
+                  title="Group selfie auto-wide"
+                  subtitle="Auto-switch to wide (0.8× / 0.6×) when 2+ faces appear. Manual zoom overrides it."
+                  checked={settings.autoWideSelfie}
+                  onToggle={() => onUpdate({ autoWideSelfie: !settings.autoWideSelfie })}
+                />
+              </AccordionSection>
             </>
           ) : (
             <>
@@ -692,22 +824,6 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     );
                   })}
                 </div>
-              </AccordionSection>
-
-              {/* Group Selfie Auto-Wide Card */}
-              <AccordionSection
-                title="Front camera"
-                subtitle="Automatic wide selfie framing for group shots"
-                value={settings.autoWideSelfie ? 'ON' : 'OFF'}
-                open={Boolean(openSections.gen_front)}
-                onToggle={() => toggleSection('gen_front')}
-              >
-                <ToggleRow
-                  title="Group selfie auto-wide"
-                  subtitle="Auto-switch to wide (0.8× / 0.6×) when 2+ faces appear. Manual zoom overrides it."
-                  checked={settings.autoWideSelfie}
-                  onToggle={() => onUpdate({ autoWideSelfie: !settings.autoWideSelfie })}
-                />
               </AccordionSection>
 
               {/* Default Gallery App (Android APK) */}
@@ -915,25 +1031,22 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 </div>
               </AccordionSection>
 
-              {/* What's new v0.4.4 */}
+              {/* What's new v0.4.5 */}
               <AccordionSection
                 title="What's new"
                 subtitle="Highlights in this release"
-                value="v0.4.4"
+                value="v0.4.5"
                 open={Boolean(openSections.gen_changelog)}
                 onToggle={() => toggleSection('gen_changelog')}
               >
                 <ul className="space-y-1.5 text-[12px] text-white/65 leading-snug">
-                  <li>More natural Flat, Log, C-Log &amp; HLG10 tone curves without milky lift.</li>
-                  <li>System Back button/gesture closes overlays &amp; unlocks AF/AE before exiting.</li>
-                  <li>Live AE/AF telemetry with true ISO-priority &amp; Shutter-priority Auto handling.</li>
-                  <li>Magnetic snap detent on Pro manual rulers + animated Reset to Auto.</li>
-                  <li>Collapsible accordion Settings &amp; format-aware graying out for PNG / DNG / HEIC.</li>
-                  <li>Front camera 0.8× + 1× stops (no .0 on integers) with full rotary zoom slider.</li>
-                  <li>Non-scrolling icon overlay quick tools bar that never shrinks the viewfinder.</li>
-                  <li>Classic yellow AF/AE lock box &amp; badge regardless of accent theme.</li>
-                  <li>Removed distracting bright white screen flash on normal shutter captures.</li>
-                  <li>Smoother lens transitions without lingering frozen frames &amp; shorter filenames.</li>
+                  <li>Fixed Android Gradle 8.7 build failure (replaced localeFilters with resourceConfigurations).</li>
+                  <li>Added auto-detected Video encoder selector (Auto, HEVC, H.264, AV1 on Android 14+, MPEG-4 SP).</li>
+                  <li>Added Samsung Log (S-LOG) wide-dynamic-range tone curve for video.</li>
+                  <li>Moved Face detection (Group selfie auto-wide) into the Photo tab.</li>
+                  <li>Universal forward/backward JSON preset &amp; backup compatibility across versions.</li>
+                  <li>Preserved deterministic APK signing so updates install cleanly over previous builds.</li>
+                  <li>Includes all v0.4.4 improvements: natural curves, Back navigation, live AE/AF &amp; overlay tools.</li>
                 </ul>
               </AccordionSection>
 

@@ -1,6 +1,6 @@
 export type CaptureMode = 'PHOTO' | 'RAW' | 'VIDEO';
 
-export type VideoProfileId = 'standard' | 'flat' | 'direct_log' | 's_log' | 'hlg10';
+export type VideoProfileId = 'standard' | 'flat' | 'direct_log' | 's_log' | 'samsung_log' | 'hlg10';
 
 export interface VideoProfileOption {
   id: VideoProfileId;
@@ -31,9 +31,12 @@ export type GuideRatio =
 export type GridOverlay = 'NONE' | 'THIRDS' | 'GOLDEN' | 'CROSSHAIR' | 'DIAGONAL';
 
 export type CodecFormat =
+  | 'AUTO'
   | 'HEVC_10_422'
   | 'HEVC_10_420'
   | 'H264_8_420'
+  | 'AV1'
+  | 'MPEG4'
   | 'PRORES_422_LT';
 
 export type PhotoFormat = 'JPEG_SDR' | 'HEIF_10BIT' | 'PNG_LOSSLESS' | 'DNG_12BIT';

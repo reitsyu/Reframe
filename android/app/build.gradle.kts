@@ -14,12 +14,9 @@ android {
         applicationId = "app.reframe.camera"
         minSdk = 28
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.4"
-    }
-
-    androidResources {
-        localeFilters += listOf("en")
+        versionCode = 8
+        versionName = "0.4.5"
+        resourceConfigurations += listOf("en")
     }
 
     // Deterministic debug keystore so every GitHub Actions APK shares one signature

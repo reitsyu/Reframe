@@ -53,6 +53,7 @@ import app.reframe.camera.engine.OpenGatePreset
 import app.reframe.camera.engine.PhotoAspect
 import app.reframe.camera.engine.PhotoFormat
 import app.reframe.camera.engine.ProcessingPreset
+import app.reframe.camera.engine.VideoCodec
 import app.reframe.camera.engine.VideoProfile
 import app.reframe.camera.storage.MediaStorage
 import kotlin.math.abs
@@ -107,9 +108,10 @@ private object SettingsColors {
 
 /**
  * Material 3–inspired expressive tonal Settings screen for Reframe.
- * Keeps Photo (with clean Open Camera–style Camera2 ISP processing), Video (exact Log transfer curves
- * & 30 Mbps default HEVC bitrate), and General (Accent Theme picker, Group Selfie Auto-Wide & diagnostics)
- * organized into high-contrast rounded containers with vector badges.
+ * keeps Photo (with clean Open Camera–style Camera2 ISP processing & Group Selfie auto-wide),
+ * Video (exact Log & Samsung Log transfer curves, auto-detected codecs & 30 Mbps default bitrate),
+ * and General (Accent Theme picker, Gallery app, universal JSON backup & diagnostics) organized
+ * into high-contrast rounded containers with vector badges.
  */
 @Composable
 fun SettingsSheet(
@@ -162,19 +164,25 @@ fun SettingsSheet(
     }
     var showLensInfo by remember { mutableStateOf(false) }
 
+    val detectedCodecs = remember { Camera2Engine.detectSupportedVideoCodecs() }
+    val effectiveCodec = remember(exposure.videoCodec, detectedCodecs) {
+        Camera2Engine.resolveEffectiveVideoCodec(exposure.videoCodec, detectedCodecs)
+    }
+
     // Collapsible accordion state — keeps primary card expanded per tab so screen stays clean
     val expandedCards = remember {
         mutableStateMapOf(
             "photo_aspect" to true,
             "photo_format" to false,
             "photo_isp" to false,
+            "photo_front" to false,
             "photo_guides" to false,
             "video_profile" to true,
+            "video_codec" to false,
             "video_bitrate" to false,
             "video_size" to false,
             "video_audio" to false,
             "gen_theme" to true,
-            "gen_front" to false,
             "gen_gallery" to false,
             "gen_comp" to false,
             "gen_behavior" to false,
@@ -244,7 +252,7 @@ fun SettingsSheet(
                     )
                 )
                 BasicText(
-                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.4",
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.5",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
                         fontFamily = FontFamily.Monospace,
@@ -761,6 +769,32 @@ fun SettingsSheet(
                             }
                         }
 
+                        // Group Selfie Face-Detection Auto-Wide (moved into Photo tab)
+                        CollapsibleSettingsCard(
+                            kind = BadgeKind.FACES,
+                            title = "Face detection",
+                            subtitle = "Automatic wide selfie framing for group shots",
+                            value = if (!frontWideAvailable) "N/A" else if (autoWideSelfie) "ON" else "OFF",
+                            expanded = expandedCards["photo_front"] ?: false,
+                            animationsEnabled = animationsEnabled,
+                            accent = accent,
+                            onToggle = { toggleCard("photo_front") }
+                        ) {
+                            M3SwitchRow(
+                                title = "Group selfie auto-wide",
+                                subtitle = if (frontWideAvailable) {
+                                    "Auto-switch to wide (0.8× / 0.6×) when 2+ faces appear. Manual zoom overrides it."
+                                } else {
+                                    "Device HAL only exposes a single 1× front field of view"
+                                },
+                                checked = autoWideSelfie && frontWideAvailable,
+                                enabled = frontWideAvailable,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
+                                onToggle = onToggleAutoWideSelfie
+                            )
+                        }
+
                         TonalSettingsCard {
                             M3SwitchRow(
                                 title = "Manual bar in Photo",
@@ -779,7 +813,7 @@ fun SettingsSheet(
                         CollapsibleSettingsCard(
                             kind = BadgeKind.FILM,
                             title = "Log & color profiles",
-                            subtitle = "Natural lifted Flat, Log, C-Log & HLG10 curves",
+                            subtitle = "Natural lifted Flat, Log, C-Log, Samsung Log & HLG10 curves",
                             value = exposure.videoProfile.shortLabel,
                             expanded = expandedCards["video_profile"] ?: true,
                             animationsEnabled = animationsEnabled,
@@ -794,6 +828,7 @@ fun SettingsSheet(
                                     VideoProfile.STANDARD -> "Native ISP Rec.709"
                                     VideoProfile.DIRECT_LOG -> if (activeLens?.supportsToneMapCurve == true) "Wide-latitude log" else "Best-effort curve"
                                     VideoProfile.S_LOG_STYLE -> if (activeLens?.supportsToneMapCurve == true) "Flat cinema log" else "Best-effort curve"
+                                    VideoProfile.SAMSUNG_LOG -> if (activeLens?.supportsToneMapCurve == true) "Samsung Log WDR curve" else "Best-effort curve"
                                     VideoProfile.FLAT -> if (activeLens?.supportsToneMapCurve == true) "Lifted above sRGB" else "Best-effort curve"
                                 }
                                 Row(
@@ -870,6 +905,44 @@ fun SettingsSheet(
                             }
                         }
 
+                        // Auto-Detected Video Encoder / Codec Card
+                        CollapsibleSettingsCard(
+                            kind = BadgeKind.FILM,
+                            title = "Video encoder",
+                            subtitle = "Auto-detected hardware & system encoders on this device",
+                            value = if (exposure.videoCodec == VideoCodec.AUTO) "AUTO" else exposure.videoCodec.shortLabel,
+                            expanded = expandedCards["video_codec"] ?: false,
+                            animationsEnabled = animationsEnabled,
+                            accent = accent,
+                            onToggle = { toggleCard("video_codec") }
+                        ) {
+                            detectedCodecs.forEach { info ->
+                                val codec = info.codec
+                                val selected = exposure.videoCodec == codec
+                                val statusTag = when {
+                                    !info.supported -> "N/A"
+                                    codec == VideoCodec.AUTO -> effectiveCodec.shortLabel
+                                    else -> "OK"
+                                }
+                                val detail = when {
+                                    !info.supported && codec == VideoCodec.AV1 -> "Requires Android 14+ hardware AV1 encoder"
+                                    !info.supported -> "Encoder not exposed by this device"
+                                    codec == VideoCodec.AUTO -> "${codec.description} (${info.encoderName ?: effectiveCodec.shortLabel})"
+                                    else -> "${codec.description} · ${info.encoderName ?: codec.mimeType}"
+                                }
+                                TonalSelectRow(
+                                    title = codec.label,
+                                    subtitle = detail,
+                                    trailing = statusTag,
+                                    selected = selected && info.supported,
+                                    enabled = info.supported,
+                                    accent = accent
+                                ) {
+                                    onUpdateExposure(exposure.copy(videoCodec = codec))
+                                }
+                            }
+                        }
+
                         // Video Bitrate Card (default 30 Mbps)
                         val mbps = exposure.videoBitrateMbps.coerceIn(10, 200)
                         val mbPerMin = ((mbps * 60f) / 8f).roundToInt()
@@ -880,7 +953,7 @@ fun SettingsSheet(
 
                         CollapsibleSettingsCard(
                             kind = BadgeKind.SPEED,
-                            title = "Bitrate (HEVC)",
+                            title = "Bitrate (${effectiveCodec.shortLabel})",
                             subtitle = "$mbPerMin MB/min · ~$estTime on 128 GB",
                             value = "$mbps Mbps",
                             expanded = expandedCards["video_bitrate"] ?: false,
@@ -1075,32 +1148,6 @@ fun SettingsSheet(
                                     }
                                 }
                             }
-                        }
-
-                        // Group Selfie Face-Detection Auto-Wide
-                        CollapsibleSettingsCard(
-                            kind = BadgeKind.FACES,
-                            title = "Front camera",
-                            subtitle = "Automatic wide selfie framing for group shots",
-                            value = if (!frontWideAvailable) "N/A" else if (autoWideSelfie) "ON" else "OFF",
-                            expanded = expandedCards["gen_front"] ?: false,
-                            animationsEnabled = animationsEnabled,
-                            accent = accent,
-                            onToggle = { toggleCard("gen_front") }
-                        ) {
-                            M3SwitchRow(
-                                title = "Group selfie auto-wide",
-                                subtitle = if (frontWideAvailable) {
-                                    "Auto-switch to wide (0.8× / 0.6×) when 2+ faces appear. Manual zoom overrides it."
-                                } else {
-                                    "Device HAL only exposes a single 1× front field of view"
-                                },
-                                checked = autoWideSelfie && frontWideAvailable,
-                                enabled = frontWideAvailable,
-                                accent = accent,
-                                animationsEnabled = animationsEnabled,
-                                onToggle = onToggleAutoWideSelfie
-                            )
                         }
 
                         // Default External Gallery App Picker
@@ -1322,24 +1369,20 @@ fun SettingsSheet(
                             kind = BadgeKind.SPARK,
                             title = "What's new",
                             subtitle = "Highlights in this release",
-                            value = "v0.4.4",
+                            value = "v0.4.5",
                             expanded = expandedCards["gen_changelog"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,
                             onToggle = { toggleCard("gen_changelog") }
                         ) {
                             listOf(
-                                "More natural Flat, Log, C-Log & HLG10 tone curves without milky lift",
-                                "System Back button/gesture now closes overlays & unlocks AF/AE before exiting",
-                                "Live AE/AF telemetry with true ISO-priority & Shutter-priority Auto handling",
-                                "Magnetic snap detent around default values on Pro manual rulers + animated Reset",
-                                "Collapsible accordion Settings & format-aware graying out for PNG / DNG / HEIC",
-                                "Front camera 0.8× + 1× stops (no .0 on integers) with full rotary zoom slider",
-                                "Non-scrolling icon overlay quick tools bar that never shrinks the viewfinder",
-                                "Classic yellow AF/AE lock box & badge regardless of accent theme",
-                                "Removed distracting bright white screen flash on normal shutter captures",
-                                "Smoother lens transitions without lingering frozen frames & shorter filenames",
-                                "Smaller APK packaging config and dead-code cleanup"
+                                "Fixed Android Gradle 8.7 build failure (replaced localeFilters with resourceConfigurations)",
+                                "Added auto-detected Video encoder selector (Auto, HEVC, H.264, AV1 on Android 14+, MPEG-4 SP)",
+                                "Added Samsung Log (S-LOG) wide-dynamic-range tone curve for video",
+                                "Moved Face detection (Group selfie auto-wide) into the Photo tab",
+                                "Universal forward/backward JSON preset & backup compatibility across versions",
+                                "Preserved deterministic APK signing so updates install cleanly over previous builds",
+                                "Includes all v0.4.4 improvements: natural curves, Back navigation, live AE/AF & overlay tools"
                             ).forEach { note ->
                                 Row(
                                     modifier = Modifier.padding(vertical = 3.dp),

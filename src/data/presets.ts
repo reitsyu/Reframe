@@ -359,6 +359,13 @@ export const VIDEO_PROFILES: VideoProfileOption[] = [
     cssFilter: 'contrast(0.66) saturate(0.58) brightness(1.12)',
   },
   {
+    id: 'samsung_log',
+    label: 'Samsung Log',
+    shortLabel: 'S-LOG',
+    description: 'Samsung Log–inspired wide-dynamic-range curve with lifted shadows & soft highlights.',
+    cssFilter: 'contrast(0.69) saturate(0.62) brightness(1.10)',
+  },
+  {
     id: 'hlg10',
     label: 'HLG 10-bit',
     shortLabel: 'HLG10',
@@ -373,9 +380,12 @@ export const CODEC_META: Record<
   CodecFormat,
   { label: string; short: string; multiplier: number; depth: string }
 > = {
+  AUTO: { label: 'Auto (Best)', short: 'AUTO', multiplier: 0.72, depth: 'Auto-detected' },
   HEVC_10_422: { label: 'H.265 10-bit 4:2:2', short: 'HEVC 422', multiplier: 1.0, depth: '10-bit' },
   HEVC_10_420: { label: 'H.265 10-bit 4:2:0', short: 'HEVC 420', multiplier: 0.72, depth: '10-bit' },
   H264_8_420: { label: 'H.264 8-bit 4:2:0', short: 'H.264', multiplier: 0.58, depth: '8-bit' },
+  AV1: { label: 'AV1 (Android 14+)', short: 'AV1', multiplier: 0.52, depth: 'HW 10-bit' },
+  MPEG4: { label: 'MPEG-4 SP', short: 'MP4', multiplier: 0.9, depth: 'Legacy' },
   PRORES_422_LT: { label: 'ProRes 422 LT', short: 'PR422 LT', multiplier: 2.45, depth: '10-bit' },
 };
 

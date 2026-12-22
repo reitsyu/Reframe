@@ -9,6 +9,7 @@ import app.reframe.camera.engine.PhotoAspect
 import app.reframe.camera.engine.PhotoFormat
 import app.reframe.camera.engine.ProcessingPreset
 import app.reframe.camera.engine.ReframeMode
+import app.reframe.camera.engine.VideoCodec
 import app.reframe.camera.engine.VideoProfile
 import app.reframe.camera.ui.FrameGuide
 import app.reframe.camera.ui.GridMode
@@ -50,8 +51,9 @@ class PreferencesStore(context: Context) {
             val guide = readEnum("frame_guide", FrameGuide.OFF)
             val grid = readEnum("grid_mode", GridMode.THIRDS)
             val accentTheme = readEnum("accent_theme", ReframeAccent.SNOW)
-            val videoProfile = readEnum("video_profile", VideoProfile.STANDARD)
-            val photoFormat = readEnum("photo_format", PhotoFormat.JPEG)
+            val videoProfile = parseVideoProfile(prefs.getString("video_profile", null), VideoProfile.STANDARD)
+            val videoCodec = parseVideoCodec(prefs.getString("video_codec", null), VideoCodec.AUTO)
+            val photoFormat = parsePhotoFormat(prefs.getString("photo_format", null), PhotoFormat.JPEG)
             val filePrefix = MediaStorage.sanitizePrefix(prefs.getString("file_prefix", "RF") ?: "RF")
             val photoAspect = readEnum("photo_aspect", PhotoAspect.RATIO_4_3)
             val procPreset = readEnum("processing_preset", ProcessingPreset.NATURAL)
@@ -69,6 +71,7 @@ class PreferencesStore(context: Context) {
                 oisEnabled = prefs.getBoolean("ois_enabled", true),
                 audioEnabled = prefs.getBoolean("audio_enabled", true),
                 videoProfile = videoProfile,
+                videoCodec = videoCodec,
                 videoBitrateMbps = prefs.getInt("video_bitrate_mbps", 30).coerceIn(10, 200),
                 photoFormat = photoFormat,
                 filePrefix = filePrefix,
@@ -132,6 +135,7 @@ class PreferencesStore(context: Context) {
                 .putBoolean("ois_enabled", e.oisEnabled)
                 .putBoolean("audio_enabled", e.audioEnabled)
                 .putString("video_profile", e.videoProfile.name)
+                .putString("video_codec", e.videoCodec.name)
                 .putInt("video_bitrate_mbps", e.videoBitrateMbps)
                 .putString("photo_format", e.photoFormat.name)
                 .putString("file_prefix", MediaStorage.sanitizePrefix(e.filePrefix))
@@ -167,8 +171,8 @@ class PreferencesStore(context: Context) {
         val e = state.exposure
         return JSONObject().apply {
             put("app", "Reframe")
-            put("schemaVersion", 1)
-            put("appVersion", "0.4.3")
+            put("schemaVersion", 2)
+            put("appVersion", "0.4.5")
             put("mode", state.mode.name)
             put("preset", state.preset.name)
             put("frame_guide", state.frameGuide.name)
@@ -193,6 +197,7 @@ class PreferencesStore(context: Context) {
                     put("ois_enabled", e.oisEnabled)
                     put("audio_enabled", e.audioEnabled)
                     put("video_profile", e.videoProfile.name)
+                    put("video_codec", e.videoCodec.name)
                     put("video_bitrate_mbps", e.videoBitrateMbps)
                     put("photo_format", e.photoFormat.name)
                     put("file_prefix", MediaStorage.sanitizePrefix(e.filePrefix))
@@ -217,50 +222,111 @@ class PreferencesStore(context: Context) {
     fun importFromJson(raw: String, fallback: PersistedAppState): PersistedAppState? {
         return try {
             val root = JSONObject(raw)
-            val expObj = root.optJSONObject("exposure") ?: root
+            // Accept Android ("exposure"), web preview ("settings"), or flat root JSON from any version
+            val expObj = root.optJSONObject("exposure")
+                ?: root.optJSONObject("settings")
+                ?: root
             val eFallback = fallback.exposure
 
+            val rawPhotoSize = optNullableString(expObj, "photo_size_key", "photoSizeKey", "selectedPhotoSizeKey")
+            val rawGalleryPkg = optNullableString(root, "preferred_gallery_pkg", "preferredGalleryPackage")
+
             val importedExposure = eFallback.copy(
-                fps = expObj.optInt("fps", eFallback.fps).coerceIn(24, 60),
-                flashMode = expObj.optInt("flash_mode", eFallback.flashMode).coerceIn(0, 3),
-                oisEnabled = expObj.optBoolean("ois_enabled", eFallback.oisEnabled),
-                audioEnabled = expObj.optBoolean("audio_enabled", eFallback.audioEnabled),
-                videoProfile = parseEnum(expObj.optString("video_profile"), eFallback.videoProfile),
-                videoBitrateMbps = expObj.optInt("video_bitrate_mbps", eFallback.videoBitrateMbps).coerceIn(10, 200),
-                photoFormat = parseEnum(expObj.optString("photo_format"), eFallback.photoFormat),
-                filePrefix = MediaStorage.sanitizePrefix(expObj.optString("file_prefix", eFallback.filePrefix)),
-                photoAspect = parseEnum(expObj.optString("photo_aspect"), eFallback.photoAspect),
-                selectedPhotoSizeKey = if (expObj.has("photo_size_key") && !expObj.isNull("photo_size_key")) {
-                    expObj.optString("photo_size_key").takeIf { it.isNotBlank() }
-                } else null,
-                processingPreset = parseEnum(expObj.optString("processing_preset"), eFallback.processingPreset),
-                noiseReductionMode = parseEnum(expObj.optString("nr_mode"), eFallback.noiseReductionMode),
-                edgeMode = parseEnum(expObj.optString("edge_mode"), eFallback.edgeMode),
-                shadingMode = parseEnum(expObj.optString("shading_mode"), eFallback.shadingMode),
-                distortionMode = parseEnum(expObj.optString("distortion_mode"), eFallback.distortionMode),
-                hotPixelMode = parseEnum(expObj.optString("hot_pixel_mode"), eFallback.hotPixelMode),
-                aberrationMode = parseEnum(expObj.optString("aberration_mode"), eFallback.aberrationMode),
-                colorCorrectionMode = parseEnum(expObj.optString("color_mode"), eFallback.colorCorrectionMode),
-                jpegQuality = expObj.optInt("jpeg_quality", eFallback.jpegQuality).coerceIn(85, 100)
+                fps = optIntAny(expObj, root, eFallback.fps, "fps").coerceIn(24, 60),
+                flashMode = optIntAny(expObj, root, eFallback.flashMode, "flash_mode", "flashMode").coerceIn(0, 3),
+                oisEnabled = optBoolAny(expObj, root, eFallback.oisEnabled, "ois_enabled", "oisEnabled"),
+                audioEnabled = optBoolAny(expObj, root, eFallback.audioEnabled, "audio_enabled", "audioEnabled"),
+                videoProfile = parseVideoProfile(
+                    optStringAny(expObj, root, "video_profile", "videoProfile"),
+                    eFallback.videoProfile
+                ),
+                videoCodec = parseVideoCodec(
+                    optStringAny(expObj, root, "video_codec", "videoCodec", "codec"),
+                    eFallback.videoCodec
+                ),
+                videoBitrateMbps = optIntAny(
+                    expObj,
+                    root,
+                    eFallback.videoBitrateMbps,
+                    "video_bitrate_mbps",
+                    "videoBitrateMbps"
+                ).coerceIn(10, 200),
+                photoFormat = parsePhotoFormat(
+                    optStringAny(expObj, root, "photo_format", "photoFormat"),
+                    eFallback.photoFormat
+                ),
+                filePrefix = MediaStorage.sanitizePrefix(
+                    optStringAny(expObj, root, "file_prefix", "filePrefix") ?: eFallback.filePrefix
+                ),
+                photoAspect = parsePhotoAspect(
+                    optStringAny(expObj, root, "photo_aspect", "photoAspect"),
+                    eFallback.photoAspect
+                ),
+                selectedPhotoSizeKey = if (expObj.has("photo_size_key") || expObj.has("photoSizeKey") || expObj.has("selectedPhotoSizeKey")) {
+                    rawPhotoSize
+                } else {
+                    eFallback.selectedPhotoSizeKey
+                },
+                processingPreset = parseProcessingPreset(
+                    optStringAny(expObj, root, "processing_preset", "processingPreset"),
+                    eFallback.processingPreset
+                ),
+                noiseReductionMode = parseIspLevel(
+                    optStringAny(expObj, root, "nr_mode", "noiseReductionMode", "noiseReduction"),
+                    eFallback.noiseReductionMode
+                ),
+                edgeMode = parseIspLevel(
+                    optStringAny(expObj, root, "edge_mode", "edgeMode", "sharpening"),
+                    eFallback.edgeMode
+                ),
+                shadingMode = parseIspLevel(
+                    optStringAny(expObj, root, "shading_mode", "shadingMode"),
+                    eFallback.shadingMode
+                ),
+                distortionMode = parseIspLevel(
+                    optStringAny(expObj, root, "distortion_mode", "distortionMode"),
+                    eFallback.distortionMode
+                ),
+                hotPixelMode = parseIspLevel(
+                    optStringAny(expObj, root, "hot_pixel_mode", "hotPixelMode"),
+                    eFallback.hotPixelMode
+                ),
+                aberrationMode = parseIspLevel(
+                    optStringAny(expObj, root, "aberration_mode", "aberrationMode"),
+                    eFallback.aberrationMode
+                ),
+                colorCorrectionMode = parseIspLevel(
+                    optStringAny(expObj, root, "color_mode", "colorCorrectionMode"),
+                    eFallback.colorCorrectionMode
+                ),
+                jpegQuality = optIntAny(
+                    expObj,
+                    root,
+                    eFallback.jpegQuality,
+                    "jpeg_quality",
+                    "jpegQuality"
+                ).coerceIn(85, 100)
             )
 
             val imported = fallback.copy(
-                mode = parseEnum(root.optString("mode"), fallback.mode),
-                preset = parseEnum(root.optString("preset"), fallback.preset),
-                frameGuide = parseEnum(root.optString("frame_guide"), fallback.frameGuide),
-                gridMode = parseEnum(root.optString("grid_mode"), fallback.gridMode),
-                showHistogram = root.optBoolean("show_histogram", fallback.showHistogram),
-                showLevel = root.optBoolean("show_level", fallback.showLevel),
-                animationsEnabled = root.optBoolean("animations_enabled", fallback.animationsEnabled),
-                showProBarInPhoto = root.optBoolean("show_pro_bar_photo", fallback.showProBarInPhoto),
-                volumeShutterEnabled = root.optBoolean("volume_shutter", fallback.volumeShutterEnabled),
-                keepScreenOn = root.optBoolean("keep_screen_on", fallback.keepScreenOn),
-                autoWideSelfie = root.optBoolean("auto_wide_selfie", fallback.autoWideSelfie),
-                accentTheme = parseEnum(root.optString("accent_theme"), fallback.accentTheme),
-                userPickedProfile = root.optBoolean("user_picked_profile", fallback.userPickedProfile),
-                preferredGalleryPackage = if (root.has("preferred_gallery_pkg") && !root.isNull("preferred_gallery_pkg")) {
-                    root.optString("preferred_gallery_pkg").takeIf { it.isNotBlank() }
-                } else fallback.preferredGalleryPackage,
+                mode = parseEnumCaseInsensitive(optStringAny(root, expObj, "mode"), fallback.mode),
+                preset = parsePreset(optStringAny(root, expObj, "preset", "openGateId"), fallback.preset),
+                frameGuide = parseFrameGuide(optStringAny(root, expObj, "frame_guide", "frameGuide", "guideRatio"), fallback.frameGuide),
+                gridMode = parseGridMode(optStringAny(root, expObj, "grid_mode", "gridMode", "gridOverlay"), fallback.gridMode),
+                showHistogram = optBoolAny(root, expObj, fallback.showHistogram, "show_histogram", "showHistogram"),
+                showLevel = optBoolAny(root, expObj, fallback.showLevel, "show_level", "showLevel", "horizonLevel"),
+                animationsEnabled = optBoolAny(root, expObj, fallback.animationsEnabled, "animations_enabled", "animationsEnabled"),
+                showProBarInPhoto = optBoolAny(root, expObj, fallback.showProBarInPhoto, "show_pro_bar_photo", "showProBarInPhoto"),
+                volumeShutterEnabled = optBoolAny(root, expObj, fallback.volumeShutterEnabled, "volume_shutter", "volumeShutterEnabled"),
+                keepScreenOn = optBoolAny(root, expObj, fallback.keepScreenOn, "keep_screen_on", "keepScreenOn"),
+                autoWideSelfie = optBoolAny(root, expObj, fallback.autoWideSelfie, "auto_wide_selfie", "autoWideSelfie"),
+                accentTheme = parseAccent(optStringAny(root, expObj, "accent_theme", "accentTheme"), fallback.accentTheme),
+                userPickedProfile = optBoolAny(root, expObj, fallback.userPickedProfile, "user_picked_profile", "userPickedProfile"),
+                preferredGalleryPackage = if (root.has("preferred_gallery_pkg") || root.has("preferredGalleryPackage")) {
+                    rawGalleryPkg
+                } else {
+                    fallback.preferredGalleryPackage
+                },
                 exposure = importedExposure
             )
             save(imported)
@@ -289,18 +355,187 @@ class PreferencesStore(context: Context) {
         exposure = ManualExposureState()
     )
 
-    private inline fun <reified T : Enum<T>> readEnum(key: String, fallback: T): T {
-        val raw = prefs.getString(key, null) ?: return fallback
-        return parseEnum(raw, fallback)
+    private fun normalize(raw: String?): String =
+        raw?.trim()?.uppercase()?.replace('-', '_')?.replace(' ', '_') ?: ""
+
+    private fun optStringAny(primary: JSONObject, secondary: JSONObject, vararg keys: String): String? {
+        for (obj in arrayOf(primary, secondary)) {
+            for (k in keys) {
+                if (obj.has(k) && !obj.isNull(k)) {
+                    val v = obj.optString(k, "").trim()
+                    if (v.isNotEmpty()) return v
+                }
+            }
+        }
+        return null
     }
 
-    private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T {
-        if (raw.isNullOrBlank()) return fallback
-        return try {
-            enumValueOf<T>(raw)
-        } catch (_: IllegalArgumentException) {
-            fallback
+    private fun optNullableString(obj: JSONObject, vararg keys: String): String? {
+        for (k in keys) {
+            if (obj.has(k)) {
+                return if (obj.isNull(k)) null else obj.optString(k, "").trim().takeIf { it.isNotEmpty() }
+            }
         }
+        return null
+    }
+
+    private fun optIntAny(primary: JSONObject, secondary: JSONObject, fallback: Int, vararg keys: String): Int {
+        for (obj in arrayOf(primary, secondary)) {
+            for (k in keys) {
+                if (obj.has(k) && !obj.isNull(k)) {
+                    val v = obj.opt(k)
+                    when (v) {
+                        is Number -> return v.toInt()
+                        is String -> v.trim().toIntOrNull()?.let { return it }
+                    }
+                }
+            }
+        }
+        return fallback
+    }
+
+    private fun optBoolAny(primary: JSONObject, secondary: JSONObject, fallback: Boolean, vararg keys: String): Boolean {
+        for (obj in arrayOf(primary, secondary)) {
+            for (k in keys) {
+                if (obj.has(k) && !obj.isNull(k)) {
+                    val v = obj.opt(k)
+                    when (v) {
+                        is Boolean -> return v
+                        is String -> when (v.trim().lowercase()) {
+                            "true", "1", "yes", "on" -> return true
+                            "false", "0", "no", "off" -> return false
+                        }
+                        is Number -> return v.toInt() != 0
+                    }
+                }
+            }
+        }
+        return fallback
+    }
+
+    private fun parseVideoProfile(raw: String?, fallback: VideoProfile): VideoProfile {
+        return when (normalize(raw)) {
+            "STANDARD", "REC709", "709" -> VideoProfile.STANDARD
+            "FLAT", "FLAT_NEUTRAL" -> VideoProfile.FLAT
+            "DIRECT_LOG", "LOG" -> VideoProfile.DIRECT_LOG
+            "S_LOG_STYLE", "S_LOG", "CLOG", "C_LOG", "CINEMA_LOG" -> VideoProfile.S_LOG_STYLE
+            "SAMSUNG_LOG", "SAMSUNG", "SLOG" -> VideoProfile.SAMSUNG_LOG
+            "HLG10", "HLG", "HLG_10" -> VideoProfile.HLG10
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private fun parseVideoCodec(raw: String?, fallback: VideoCodec): VideoCodec {
+        return when (normalize(raw)) {
+            "AUTO", "BEST" -> VideoCodec.AUTO
+            "HEVC", "H265", "H.265", "HEVC_10_422", "HEVC_10_420" -> VideoCodec.HEVC
+            "H264", "AVC", "H.264", "H264_8_420" -> VideoCodec.H264
+            "AV1", "AV01" -> VideoCodec.AV1
+            "MPEG4", "MPEG_4", "MPEG4_SP", "MP4" -> VideoCodec.MPEG4
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private fun parsePhotoFormat(raw: String?, fallback: PhotoFormat): PhotoFormat {
+        return when (normalize(raw)) {
+            "JPEG", "JPG", "JPEG_SDR" -> PhotoFormat.JPEG
+            "HEIC", "HEIF", "HEIF_10BIT" -> PhotoFormat.HEIC
+            "PNG", "PNG_LOSSLESS" -> PhotoFormat.PNG
+            "DNG", "RAW", "DNG_12BIT" -> PhotoFormat.DNG
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private fun parsePhotoAspect(raw: String?, fallback: PhotoAspect): PhotoAspect {
+        return when (normalize(raw)) {
+            "RATIO_4_3", "4:3", "4_3" -> PhotoAspect.RATIO_4_3
+            "RATIO_16_9", "16:9", "16_9" -> PhotoAspect.RATIO_16_9
+            "RATIO_1_1", "1:1", "1_1" -> PhotoAspect.RATIO_1_1
+            "RATIO_FULL", "FULL" -> PhotoAspect.RATIO_FULL
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private fun parseProcessingPreset(raw: String?, fallback: ProcessingPreset): ProcessingPreset {
+        return when (normalize(raw)) {
+            "NATURAL", "OPENCAM" -> ProcessingPreset.NATURAL
+            "BALANCED", "DAILY" -> ProcessingPreset.BALANCED
+            "RAW_LOOK", "RAW", "LOW" -> ProcessingPreset.RAW_LOOK
+            "CRISP", "HQ" -> ProcessingPreset.CRISP
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private fun parseIspLevel(raw: String?, fallback: IspLevel): IspLevel {
+        return when (normalize(raw)) {
+            "OFF", "NONE" -> IspLevel.OFF
+            "MINIMAL", "MIN", "LOW" -> IspLevel.MINIMAL
+            "FAST", "DAILY", "NATURAL", "MEDIUM" -> IspLevel.FAST
+            "HIGH_QUALITY", "HQ", "HIGH" -> IspLevel.HIGH_QUALITY
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private fun parseAccent(raw: String?, fallback: ReframeAccent): ReframeAccent {
+        return when (normalize(raw)) {
+            "SNOW", "MONO", "WHITE" -> ReframeAccent.SNOW
+            "AMBER", "YELLOW", "GOLD" -> ReframeAccent.AMBER
+            "GLACIER", "BLUE" -> ReframeAccent.GLACIER
+            "EMERALD", "GREEN" -> ReframeAccent.EMERALD
+            "CORAL", "RED", "ORANGE" -> ReframeAccent.CORAL
+            "IRIS", "PURPLE", "VIOLET" -> ReframeAccent.IRIS
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private fun parseFrameGuide(raw: String?, fallback: FrameGuide): FrameGuide {
+        return when (normalize(raw)) {
+            "OFF", "NONE" -> FrameGuide.OFF
+            "SCOPE", "2.39:1" -> FrameGuide.SCOPE
+            "WIDE", "16:9", "17:9", "2.00:1" -> FrameGuide.WIDE
+            "CLASSIC", "3:2" -> FrameGuide.CLASSIC
+            "SQUARE", "1:1" -> FrameGuide.SQUARE
+            "PORTRAIT", "4:5" -> FrameGuide.PORTRAIT
+            "VERTICAL", "9:16" -> FrameGuide.VERTICAL
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private fun parseGridMode(raw: String?, fallback: GridMode): GridMode {
+        return when (normalize(raw)) {
+            "OFF", "NONE" -> GridMode.OFF
+            "THIRDS", "3X3" -> GridMode.THIRDS
+            "GOLDEN" -> GridMode.GOLDEN
+            "CROSS", "CROSSHAIR", "DIAGONAL" -> GridMode.CROSS
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private fun parsePreset(raw: String?, fallback: OpenGatePreset): OpenGatePreset {
+        return when (normalize(raw)) {
+            "OG_4K", "4K_OG", "4K" -> OpenGatePreset.OG_4K
+            "OG_32K", "3.2K_OG" -> OpenGatePreset.OG_32K
+            "OG_28K", "2.8K_OG", "28K" -> OpenGatePreset.OG_28K
+            "OG_2K", "2K_OG" -> OpenGatePreset.OG_2K
+            "OG_1440", "1440_OG" -> OpenGatePreset.OG_1440
+            "OG_1080", "1080_OG" -> OpenGatePreset.OG_1080
+            "CROP_4K_169", "4K_169" -> OpenGatePreset.CROP_4K_169
+            "VID_1440_169", "1440P_169" -> OpenGatePreset.VID_1440_169
+            "VID_1080_169", "1080P_169" -> OpenGatePreset.VID_1080_169
+            "VID_720_169", "720P_169" -> OpenGatePreset.VID_720_169
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private inline fun <reified T : Enum<T>> readEnum(key: String, fallback: T): T {
+        val raw = prefs.getString(key, null) ?: return fallback
+        return parseEnumCaseInsensitive(raw, fallback)
+    }
+
+    private inline fun <reified T : Enum<T>> parseEnumCaseInsensitive(raw: String?, fallback: T): T {
+        if (raw.isNullOrBlank()) return fallback
+        val norm = normalize(raw)
+        return enumValues<T>().firstOrNull { it.name.equals(norm, ignoreCase = true) } ?: fallback
     }
 
     private companion object {

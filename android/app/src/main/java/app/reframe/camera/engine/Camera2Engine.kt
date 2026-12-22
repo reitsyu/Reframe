@@ -16,6 +16,8 @@ import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.camera2.params.TonemapCurve
 import android.media.ExifInterface
 import android.media.ImageReader
+import android.media.MediaCodecList
+import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -90,8 +92,29 @@ enum class VideoProfile(
     FLAT("flat", "Flat Neutral", "FLAT", "Gently lifted shadows above sRGB for light grading."),
     DIRECT_LOG("direct_log", "DirectLog", "LOG", "Wide-latitude Open Camera–style log curve for grading."),
     S_LOG_STYLE("s_log", "Cinema Log", "C-LOG", "High-latitude flat log curve with soft highlight rolloff."),
+    SAMSUNG_LOG("samsung_log", "Samsung Log", "S-LOG", "Samsung Log–inspired wide-dynamic-range curve with lifted shadows & soft highlights."),
     HLG10("hlg10", "HLG 10-bit", "HLG10", "Native 10-bit HLG HDR on Android 13+ supported lenses.")
 }
+
+enum class VideoCodec(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val mimeType: String,
+    val description: String
+) {
+    AUTO("auto", "Auto (Best)", "AUTO", MediaFormat.MIMETYPE_VIDEO_HEVC, "Picks HEVC when supported, otherwise H.264."),
+    HEVC("hevc", "H.265 / HEVC", "HEVC", MediaFormat.MIMETYPE_VIDEO_HEVC, "High efficiency, smaller files & best for 4K / Log."),
+    H264("h264", "H.264 / AVC", "H.264", MediaFormat.MIMETYPE_VIDEO_AVC, "Universal playback compatibility across editors & apps."),
+    AV1("av1", "AV1", "AV1", "video/av01", "Next-gen hardware codec on supported Android 14+ chipsets."),
+    MPEG4("mpeg4", "MPEG-4 SP", "MP4", "video/mp4v-es", "Legacy MP4 fallback encoder.")
+}
+
+data class DetectedVideoCodec(
+    val codec: VideoCodec,
+    val supported: Boolean,
+    val encoderName: String?
+)
 
 enum class IspLevel(val shortLabel: String) {
     OFF("OFF"),
@@ -235,6 +258,7 @@ data class ManualExposureState(
     val oisEnabled: Boolean = true,
     val audioEnabled: Boolean = true,
     val videoProfile: VideoProfile = VideoProfile.STANDARD,
+    val videoCodec: VideoCodec = VideoCodec.AUTO,
     val videoBitrateMbps: Int = 30,
     // Photo format, filename prefix, aspect ratio & chosen resolution ("WxH", null = largest supported for aspect)
     val photoFormat: PhotoFormat = PhotoFormat.JPEG,
@@ -1477,7 +1501,9 @@ class Camera2Engine(private val context: Context) {
                 setVideoEncodingBitRate(targetBitrateBps)
                 setVideoFrameRate(exposure.fps.coerceIn(24, 60))
                 setVideoSize(videoSize.width, videoSize.height)
-                setVideoEncoder(MediaRecorder.VideoEncoder.HEVC)
+                val detectedCodecs = detectSupportedVideoCodecs()
+                val chosenCodec = resolveEffectiveVideoCodec(exposure.videoCodec, detectedCodecs)
+                setVideoEncoder(resolveEncoderConstant(chosenCodec))
                 if (recordAudio) {
                     setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                     setAudioEncodingBitRate(192_000)
@@ -1971,6 +1997,7 @@ class Camera2Engine(private val context: Context) {
             (state.videoProfile == VideoProfile.FLAT ||
                 state.videoProfile == VideoProfile.DIRECT_LOG ||
                 state.videoProfile == VideoProfile.S_LOG_STYLE ||
+                state.videoProfile == VideoProfile.SAMSUNG_LOG ||
                 (state.videoProfile == VideoProfile.HLG10 && !lens.supportsHlg10))
 
         if (useVideoLogCurve) {
@@ -2062,6 +2089,10 @@ class Camera2Engine(private val context: Context) {
                     // Smooth filmic cinema log with soft highlight shoulder and clean uncrushed toe
                     0.24f * srgb(x) + 0.76f * (0.65f * ocLog(55f, x) + 0.35f * x.pow(1f / 3.1f))
                 }
+                VideoProfile.SAMSUNG_LOG -> {
+                    // Samsung Log–inspired wide-dynamic-range transfer curve with clean shadow toe & soft highlight shoulder
+                    0.20f * srgb(x) + 0.80f * (0.58f * ocLog(40f, x) + 0.42f * x.pow(1f / 2.9f))
+                }
                 VideoProfile.HLG10 -> {
                     // Rec.2100 HLG OETF fallback blended gently with sRGB for clean shadow contrast
                     val a = 0.17883277f
@@ -2111,6 +2142,87 @@ class Camera2Engine(private val context: Context) {
     }
 
     companion object {
+        fun detectSupportedVideoCodecs(): List<DetectedVideoCodec> {
+            val encoders = try {
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
+            } catch (_: Throwable) {
+                emptyList()
+            }
+
+            fun findBestEncoder(mime: String, hardwareOnly: Boolean = false): String? {
+                val matching = encoders.filter { info ->
+                    info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+                }
+                if (matching.isEmpty()) return null
+                val hw = matching.firstOrNull { info ->
+                    val name = info.name.lowercase()
+                    val isSw = name.startsWith("c2.android.") || name.startsWith("omx.google.") || name.contains(".sw.")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        info.isHardwareAccelerated && !isSw
+                    } else {
+                        !isSw
+                    }
+                }
+                if (hw != null) return hw.name
+                return if (hardwareOnly) null else matching.first().name
+            }
+
+            val hevcName = findBestEncoder(VideoCodec.HEVC.mimeType, hardwareOnly = true)
+                ?: findBestEncoder(VideoCodec.HEVC.mimeType, hardwareOnly = false)
+            val h264Name = findBestEncoder(VideoCodec.H264.mimeType, hardwareOnly = true)
+                ?: findBestEncoder(VideoCodec.H264.mimeType, hardwareOnly = false)
+            val av1Name = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                findBestEncoder(VideoCodec.AV1.mimeType, hardwareOnly = true)
+            } else {
+                null
+            }
+            val mpeg4Name = findBestEncoder(VideoCodec.MPEG4.mimeType, hardwareOnly = false)
+
+            val autoTarget = when {
+                hevcName != null -> "Auto: HEVC"
+                h264Name != null -> "Auto: H.264"
+                else -> "Auto: Default"
+            }
+
+            return listOf(
+                DetectedVideoCodec(VideoCodec.AUTO, supported = true, encoderName = autoTarget),
+                DetectedVideoCodec(VideoCodec.HEVC, supported = hevcName != null, encoderName = hevcName),
+                DetectedVideoCodec(VideoCodec.H264, supported = h264Name != null, encoderName = h264Name),
+                DetectedVideoCodec(VideoCodec.AV1, supported = av1Name != null, encoderName = av1Name),
+                DetectedVideoCodec(VideoCodec.MPEG4, supported = mpeg4Name != null, encoderName = mpeg4Name)
+            )
+        }
+
+        fun resolveEffectiveVideoCodec(
+            requested: VideoCodec,
+            detected: List<DetectedVideoCodec> = detectSupportedVideoCodecs()
+        ): VideoCodec {
+            val map = detected.associateBy { it.codec }
+            if (requested != VideoCodec.AUTO && map[requested]?.supported == true) {
+                return requested
+            }
+            return when {
+                map[VideoCodec.HEVC]?.supported == true -> VideoCodec.HEVC
+                map[VideoCodec.H264]?.supported == true -> VideoCodec.H264
+                map[VideoCodec.MPEG4]?.supported == true -> VideoCodec.MPEG4
+                else -> VideoCodec.H264
+            }
+        }
+
+        fun resolveEncoderConstant(codec: VideoCodec): Int = when (codec) {
+            VideoCodec.HEVC -> MediaRecorder.VideoEncoder.HEVC
+            VideoCodec.H264 -> MediaRecorder.VideoEncoder.H264
+            VideoCodec.AV1 -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    MediaRecorder.VideoEncoder.AV1
+                } else {
+                    MediaRecorder.VideoEncoder.HEVC
+                }
+            }
+            VideoCodec.MPEG4 -> MediaRecorder.VideoEncoder.MPEG_4_SP
+            VideoCodec.AUTO -> MediaRecorder.VideoEncoder.HEVC
+        }
+
         fun filterSizesForAspect(all: List<Size>, aspect: PhotoAspect): List<Size> {
             val filtered = when (aspect) {
                 PhotoAspect.RATIO_FULL -> all
