@@ -198,6 +198,8 @@ fun ZoomControlDeck(
         ) {
             RotaryArcDial(
                 effectiveZoom = effectiveZoom,
+                baseEq35mm = activeLens.eq35mm,
+                baseOpticalMult = activeLens.opticalMult,
                 minZoom = minEff,
                 maxZoom = maxEff,
                 stops = stops,
@@ -280,6 +282,8 @@ fun ZoomControlDeck(
 @Composable
 private fun RotaryArcDial(
     effectiveZoom: Float,
+    baseEq35mm: Int,
+    baseOpticalMult: Float,
     minZoom: Float,
     maxZoom: Float,
     stops: List<ZoomStop>,
@@ -382,20 +386,33 @@ private fun RotaryArcDial(
             )
         }
 
-        // Crisp center readout inside arc dome
-        BasicText(
-            text = formatZoomReadout(effectiveZoom),
+        // Crisp center zoom + equivalent focal length readout inside arc dome
+        val eqMm = ((baseEq35mm / baseOpticalMult.coerceAtLeast(0.4f)) * effectiveZoom).roundToInt()
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 14.dp)
+                .padding(bottom = 10.dp)
                 .graphicsLayer { rotationZ = iconRotationDeg }
                 .clickable(onClick = onClose),
-            style = TextStyle(
-                color = Color.White,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            BasicText(
+                text = formatZoomReadout(effectiveZoom),
+                style = TextStyle(
+                    color = Color.White,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             )
-        )
+            BasicText(
+                text = "${eqMm}mm",
+                style = TextStyle(
+                    color = Color(0x99FFFFFF),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+            )
+        }
     }
 }

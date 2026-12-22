@@ -29,6 +29,8 @@ interface ViewfinderProps {
   onCycleScope: () => void;
   onEnableLive: () => void;
   onFocusTap: (normX: number, normY: number) => void;
+  onFocusLock?: (normX: number, normY: number) => void;
+  onUnlockFocus?: () => void;
   audioLevels: number[];
   tiltDeg: number;
 }
@@ -54,6 +56,8 @@ export function Viewfinder({
   onCycleScope,
   onEnableLive,
   onFocusTap,
+  onFocusLock,
+  onUnlockFocus,
   audioLevels,
   tiltDeg,
 }: ViewfinderProps) {
@@ -61,11 +65,13 @@ export function Viewfinder({
   const imgRef = useRef<HTMLImageElement | null>(null);
   const assistCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [scopeRev, setScopeRev] = useState(0);
-  const [reticle, setReticle] = useState<{ x: number; y: number; active: boolean } | null>(null);
+  const [reticle, setReticle] = useState<{ x: number; y: number; active: boolean; locked: boolean } | null>(null);
   const [imageBroken, setImageBroken] = useState(false);
   const [customZoom, setCustomZoom] = useState<number>(1.0);
   const [showZoomSlider, setShowZoomSlider] = useState(false);
   const zoomDragRef = useRef<{ startX: number; startZoom: number; moved: boolean } | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number; fired: boolean } | null>(null);
 
   const MIN_ZOOM = 0.5;
   const MAX_ZOOM = 5.0;
@@ -197,15 +203,51 @@ export function Viewfinder({
     return () => cancelAnimationFrame(rafId);
   }, [settings.useLiveCamera, liveReady, refreshAnalysis]);
 
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => cancelLongPress(), []);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!frameRef.current || e.button !== 0) return;
+    const rect = frameRef.current.getBoundingClientRect();
+    const nx = Math.max(0.06, Math.min(0.94, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0.06, Math.min(0.94, (e.clientY - rect.top) / rect.height));
+    longPressOriginRef.current = { x: e.clientX, y: e.clientY, fired: false };
+    cancelLongPress();
+    longPressTimerRef.current = window.setTimeout(() => {
+      if (longPressOriginRef.current) longPressOriginRef.current.fired = true;
+      setReticle({ x: nx, y: ny, active: true, locked: true });
+      onFocusLock?.(nx, ny);
+    }, 480);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const origin = longPressOriginRef.current;
+    if (!origin) return;
+    if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 12) {
+      cancelLongPress();
+    }
+  };
+
   const handleTap = (e: React.MouseEvent<HTMLDivElement>) => {
+    cancelLongPress();
+    if (longPressOriginRef.current?.fired) {
+      longPressOriginRef.current.fired = false;
+      return;
+    }
     if (!frameRef.current) return;
     const rect = frameRef.current.getBoundingClientRect();
     const nx = Math.max(0.06, Math.min(0.94, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0.06, Math.min(0.94, (e.clientY - rect.top) / rect.height));
-    setReticle({ x: nx, y: ny, active: true });
+    setReticle({ x: nx, y: ny, active: true, locked: false });
     onFocusTap(nx, ny);
     window.setTimeout(() => {
-      setReticle((curr) => (curr ? { ...curr, active: false } : null));
+      setReticle((curr) => (curr && !curr.locked ? { ...curr, active: false } : curr));
     }, 1100);
   };
 
@@ -241,6 +283,11 @@ export function Viewfinder({
       <div
         ref={frameRef}
         onClick={handleTap}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={cancelLongPress}
+        onPointerLeave={cancelLongPress}
+        onContextMenu={(e) => e.preventDefault()}
         style={{
           aspectRatio: activePreset.isOpenGate ? '4 / 3' : '16 / 9',
           maxHeight: '100%',
@@ -436,7 +483,22 @@ export function Viewfinder({
           </div>
         )}
 
-        {/* Tap-to-Focus / Expose Apple-inspired Reticle */}
+        {/* Persistent iOS-style AE/AF Lock Top Banner */}
+        {settings.aeLocked && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setReticle((curr) => (curr ? { ...curr, locked: false, active: false } : null));
+              onUnlockFocus?.();
+            }}
+            className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 rounded-[7px] bg-[#ffd60a] px-2.5 py-0.5 font-mono text-[10px] font-bold tracking-[0.06em] text-black shadow-sm"
+          >
+            AE/AF LOCK · TAP TO UNLOCK
+          </button>
+        )}
+
+        {/* Tap-to-Focus / Long-Press AE/AF Lock Apple-inspired Reticle */}
         {reticle && (
           <div
             style={{
@@ -444,16 +506,22 @@ export function Viewfinder({
               top: `${reticle.y * 100}%`,
             }}
             className={`pointer-events-none absolute z-20 animate-focus-lock transition-opacity duration-200 ${
-              reticle.active ? 'opacity-100' : 'opacity-45'
+              reticle.active || settings.aeLocked ? 'opacity-100' : 'opacity-45'
             }`}
           >
-            <div className="relative h-14 w-14 border border-[#ffd60a]">
+            <div
+              className={`relative h-14 w-14 border ${
+                settings.aeLocked || reticle.locked
+                  ? 'border-2 border-[#ffd60a] ring-1 ring-inset ring-[#ffd60a]/50'
+                  : 'border-[#ffd60a]'
+              }`}
+            >
               <span className="absolute left-1/2 top-0 h-1.5 w-px -translate-x-1/2 bg-[#ffd60a]" />
               <span className="absolute left-1/2 bottom-0 h-1.5 w-px -translate-x-1/2 bg-[#ffd60a]" />
               <span className="absolute top-1/2 left-0 w-1.5 h-px -translate-y-1/2 bg-[#ffd60a]" />
               <span className="absolute top-1/2 right-0 w-1.5 h-px -translate-y-1/2 bg-[#ffd60a]" />
-              <span className="absolute -top-4 left-0 font-mono text-[9px] tracking-[0.06em] text-[#ffd60a] bg-black/55 px-1">
-                {settings.aeLocked ? 'AE/AF LOCK' : settings.afManual ? 'MF' : 'AF'}
+              <span className="absolute -top-4 left-0 font-mono text-[9px] tracking-[0.06em] text-[#ffd60a] bg-black/65 px-1 whitespace-nowrap">
+                {settings.aeLocked || reticle.locked ? 'AE/AF LOCK' : settings.afManual ? 'MF' : 'AF'}
               </span>
             </div>
           </div>

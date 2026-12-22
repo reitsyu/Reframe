@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import camera2Raw from '../../android/app/src/main/java/app/reframe/camera/engine/Camera2Engine.kt?raw';
-import openGateRaw from '../../android/app/src/main/java/app/reframe/camera/engine/OpenGatePipeline.kt?raw';
+import preferencesRaw from '../../android/app/src/main/java/app/reframe/camera/storage/PreferencesStore.kt?raw';
 import mainActivityRaw from '../../android/app/src/main/java/app/reframe/camera/MainActivity.kt?raw';
 import settingsSheetRaw from '../../android/app/src/main/java/app/reframe/camera/ui/SettingsSheet.kt?raw';
 import zoomArcRaw from '../../android/app/src/main/java/app/reframe/camera/ui/ZoomArcControl.kt?raw';
@@ -28,21 +28,28 @@ const SOURCE_TABS: SourceTab[] = [
     label: 'MainActivity.kt',
     path: 'android/app/src/main/java/app/reframe/camera/MainActivity.kt',
     content: mainActivityRaw,
-    note: 'Portrait-locked Compose Camera2 UI with lifecycle ON_PAUSE/ON_RESUME recovery, OrientationEventListener icon rotation, volume shutter, and native phone Gallery intent.',
+    note: 'Portrait-locked Compose Camera2 UI with fixed front preview mirroring, long-press AE/AF Lock banner + reticle, PreferencesStore persistence, resume retry recovery, and native Gallery intent.',
   },
   {
     id: 'camera2',
     label: 'Camera2Engine.kt',
     path: 'android/app/src/main/java/app/reframe/camera/engine/Camera2Engine.kt',
     content: camera2Raw,
-    note: 'Standalone-first multi-lens discovery (fixes 0.6× ultra-wide), session generation guards + resume retry backoff, DirectLog/HLG10 profiles, and 10–200 Mbps HEVC recording.',
+    note: 'Merged OpenGatePreset enum, Xiaomi/HyperOS aux ID probing + physicalCameraIds diagnostics, corrected OrientationEventListener formula, long-press AE/AF Lock, and full WYSIWYG Camera2 ISP pipeline.',
+  },
+  {
+    id: 'prefs',
+    label: 'PreferencesStore.kt',
+    path: 'android/app/src/main/java/app/reframe/camera/storage/PreferencesStore.kt',
+    content: preferencesRaw,
+    note: 'SharedPreferences persistence layer saving lens choice, mode, Open Gate preset, video profile/bitrate/FPS, guides, and all Camera2 ISP processing controls across app restarts.',
   },
   {
     id: 'zoom-arc',
     label: 'ZoomArcControl.kt',
     path: 'android/app/src/main/java/app/reframe/camera/ui/ZoomArcControl.kt',
     content: zoomArcRaw,
-    note: 'Half-circle translucent rotary arc zoom dial with logarithmic ticks, stop dots, and guaranteed 0.6× ultra-wide switching in Photo, RAW, and Video.',
+    note: 'Half-circle translucent rotary arc zoom dial showing live 35mm-equivalent focal length, logarithmic ticks, and tap-or-slide zoom switching.',
   },
   {
     id: 'pro-bar',
@@ -56,7 +63,7 @@ const SOURCE_TABS: SourceTab[] = [
     label: 'SettingsSheet.kt',
     path: 'android/app/src/main/java/app/reframe/camera/ui/SettingsSheet.kt',
     content: settingsSheetRaw,
-    note: 'Full-screen tabbed Photo | Video | General settings with dedicated Video Profile section (all unlocked, BEST flagged) and 10–200 Mbps bitrate slider.',
+    note: 'Full-screen tabbed Photo | Video | General settings with full Processing (Camera2 ISP) tone curve editor, dedicated Video Profile section, 10–200 Mbps bitrate slider, and Camera ID diagnostics picker.',
   },
   {
     id: 'storage',
@@ -78,13 +85,6 @@ const SOURCE_TABS: SourceTab[] = [
     path: 'android/app/src/main/res/drawable/ic_launcher_foreground.xml',
     content: iconFgRaw,
     note: 'Minimalist geometric 4:3 Open Gate adaptive launcher icon vector.',
-  },
-  {
-    id: 'opengate',
-    label: 'OpenGatePipeline.kt',
-    path: 'android/app/src/main/java/app/reframe/camera/engine/OpenGatePipeline.kt',
-    content: openGateRaw,
-    note: 'Open Gate 4:3 downscale presets (4K, 3.2K, 2.8K, 2K, 1440p, 1080p) and MediaCodec HEVC surface encoder.',
   },
   {
     id: 'manifest',

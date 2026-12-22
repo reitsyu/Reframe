@@ -1049,7 +1049,20 @@ export default function App() {
                 onCycleScope={cycleScope}
                 onEnableLive={() => void startLiveStream()}
                 onFocusTap={() => {
-                  if (settings.afManual) showToast('MF focus set');
+                  if (settings.aeLocked) {
+                    updateSettings({ aeLocked: false });
+                    showToast('AE/AF unlocked');
+                  } else if (settings.afManual) {
+                    showToast('MF focus set');
+                  }
+                }}
+                onFocusLock={() => {
+                  updateSettings({ aeLocked: true });
+                  showToast('AE/AF locked');
+                }}
+                onUnlockFocus={() => {
+                  updateSettings({ aeLocked: false });
+                  showToast('AE/AF unlocked');
                 }}
                 audioLevels={audioLevels}
                 tiltDeg={tiltDeg}
@@ -1131,7 +1144,20 @@ export default function App() {
                 onCycleScope={cycleScope}
                 onEnableLive={() => void startLiveStream()}
                 onFocusTap={() => {
-                  if (settings.afManual) showToast('MF focus set');
+                  if (settings.aeLocked) {
+                    updateSettings({ aeLocked: false });
+                    showToast('AE/AF unlocked');
+                  } else if (settings.afManual) {
+                    showToast('MF focus set');
+                  }
+                }}
+                onFocusLock={() => {
+                  updateSettings({ aeLocked: true });
+                  showToast('AE/AF locked');
+                }}
+                onUnlockFocus={() => {
+                  updateSettings({ aeLocked: false });
+                  showToast('AE/AF unlocked');
                 }}
                 audioLevels={audioLevels}
                 tiltDeg={tiltDeg}

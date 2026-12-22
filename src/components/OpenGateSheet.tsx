@@ -16,6 +16,7 @@ import {
   LUT_PROFILES,
   OPEN_GATE_PRESETS,
   PHOTO_FORMAT_META,
+  PROCESSING_PRESETS,
   VIDEO_PROFILES,
 } from '../data/presets';
 import {
@@ -417,62 +418,168 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 </div>
               </section>
 
-              {/* ISP Tuning Card */}
-              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-3">
-                <h3 className="text-[15px] font-medium text-white">ISP tuning</h3>
+              {/* Full Camera2 Processing (WYSIWYG) Card */}
+              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-3.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[13px] text-white/80">Noise reduction</span>
-                  <div className="flex gap-1">
-                    {(['OFF', 'LOW', 'DAILY'] as const).map((nr) => (
+                  <div>
+                    <h3 className="text-[15px] font-medium text-white">Processing (Camera2 ISP)</h3>
+                    <p className="text-[11px] text-white/50">
+                      Same tone curve & ISP settings apply to preview, stills & video
+                    </p>
+                  </div>
+                  <span className="font-mono text-[10px] text-[#ffd60a]">
+                    {settings.wysiwygEnabled ? 'WYSIWYG' : 'RAW VIEW'}
+                  </span>
+                </div>
+
+                {/* Preset Pills */}
+                <div className="grid grid-cols-4 gap-1.5">
+                  {PROCESSING_PRESETS.map((preset) => {
+                    const active = settings.processingPreset === preset.id;
+                    return (
                       <button
-                        key={nr}
+                        key={preset.id}
                         type="button"
-                        onClick={() => onUpdate({ noiseReduction: nr })}
-                        className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] ${
-                          settings.noiseReduction === nr
+                        onClick={() =>
+                          onUpdate({
+                            processingPreset: preset.id,
+                            contrast: preset.contrast,
+                            shadowLift: preset.shadowLift,
+                            noiseReduction: preset.noiseReduction,
+                            sharpening: preset.sharpening,
+                            distortionMode: preset.distortionMode,
+                            shadingMode: preset.shadingMode,
+                            hotPixelMode: preset.hotPixelMode,
+                            aberrationMode: preset.aberrationMode,
+                          })
+                        }
+                        className={`h-8 rounded-[8px] font-mono text-[10px] transition-colors ${
+                          active
                             ? 'bg-[#ffd60a] text-black font-semibold'
-                            : 'bg-white/10 text-white/75'
+                            : 'bg-white/10 text-white/80 hover:bg-white/16'
                         }`}
                       >
-                        {nr}
+                        {preset.label}
                       </button>
-                    ))}
+                    );
+                  })}
+                </div>
+
+                {/* Live Tone Curve Preview */}
+                <ToneCurvePreview
+                  contrast={settings.contrast}
+                  shadowLift={settings.shadowLift}
+                />
+
+                {/* Contrast & Shadow Lift sliders */}
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-[12px] text-white/80">Contrast curve</span>
+                      <span className="font-mono text-[11px] text-[#ffd60a] tabular-nums">
+                        {settings.contrast >= 0 ? `+${Math.round(settings.contrast * 100)}` : Math.round(settings.contrast * 100)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-0.35}
+                      max={0.45}
+                      step={0.01}
+                      value={settings.contrast}
+                      onChange={(e) => onUpdate({ contrast: Number(e.target.value) })}
+                      className="w-full accent-[#ffd60a] h-1 bg-white/15 appearance-none rounded-full cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-[12px] text-white/80">Shadow lift</span>
+                      <span className="font-mono text-[11px] text-[#ffd60a] tabular-nums">
+                        +{Math.round(settings.shadowLift * 100)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.22}
+                      step={0.01}
+                      value={settings.shadowLift}
+                      onChange={(e) => onUpdate({ shadowLift: Number(e.target.value) })}
+                      className="w-full accent-[#ffd60a] h-1 bg-white/15 appearance-none rounded-full cursor-pointer"
+                    />
                   </div>
                 </div>
+
+                <div className="h-px bg-white/8" />
+
+                <ToggleRow
+                  title="WYSIWYG tone preview"
+                  subtitle="Preview exact contrast & shadow curve before capture"
+                  checked={settings.wysiwygEnabled}
+                  onToggle={() => onUpdate({ wysiwygEnabled: !settings.wysiwygEnabled })}
+                />
+
+                <div className="h-px bg-white/8" />
+
+                <IspLevelRow
+                  label="Noise reduction"
+                  value={settings.noiseReduction}
+                  options={['OFF', 'LOW', 'DAILY'] as const}
+                  onSelect={(v) => onUpdate({ noiseReduction: v })}
+                />
+                <IspLevelRow
+                  label="Edge sharpening"
+                  value={settings.sharpening}
+                  options={['OFF', 'LOW', 'NATURAL'] as const}
+                  onSelect={(v) => onUpdate({ sharpening: v })}
+                />
+                <IspLevelRow
+                  label="Lens distortion fix"
+                  value={settings.distortionMode}
+                  options={['OFF', 'FAST', 'HQ'] as const}
+                  onSelect={(v) => onUpdate({ distortionMode: v })}
+                />
+                <IspLevelRow
+                  label="Lens shading fix"
+                  value={settings.shadingMode}
+                  options={['OFF', 'FAST', 'HQ'] as const}
+                  onSelect={(v) => onUpdate({ shadingMode: v })}
+                />
+                <IspLevelRow
+                  label="Hot pixel removal"
+                  value={settings.hotPixelMode}
+                  options={['OFF', 'FAST', 'HQ'] as const}
+                  onSelect={(v) => onUpdate({ hotPixelMode: v })}
+                />
+                <IspLevelRow
+                  label="Color aberration"
+                  value={settings.aberrationMode}
+                  options={['OFF', 'FAST', 'HQ'] as const}
+                  onSelect={(v) => onUpdate({ aberrationMode: v })}
+                />
+                <IspLevelRow
+                  label="Stabilization"
+                  value={settings.oisMode}
+                  options={['OFF', 'OPTICAL', 'LOCKED'] as const}
+                  onSelect={(v) => onUpdate({ oisMode: v })}
+                />
+
+                <div className="h-px bg-white/8" />
+
                 <div className="flex items-center justify-between">
-                  <span className="text-[13px] text-white/80">Edge sharpening</span>
+                  <span className="text-[13px] text-white/80">JPEG capture quality</span>
                   <div className="flex gap-1">
-                    {(['OFF', 'LOW', 'NATURAL'] as const).map((sh) => (
+                    {([92, 95, 98, 100] as const).map((q) => (
                       <button
-                        key={sh}
+                        key={q}
                         type="button"
-                        onClick={() => onUpdate({ sharpening: sh })}
-                        className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] ${
-                          settings.sharpening === sh
+                        onClick={() => onUpdate({ jpegQuality: q })}
+                        className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] tabular-nums ${
+                          settings.jpegQuality === q
                             ? 'bg-[#ffd60a] text-black font-semibold'
                             : 'bg-white/10 text-white/75'
                         }`}
                       >
-                        {sh}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-[13px] text-white/80">Stabilization</span>
-                  <div className="flex gap-1">
-                    {(['OFF', 'OPTICAL', 'LOCKED'] as const).map((ois) => (
-                      <button
-                        key={ois}
-                        type="button"
-                        onClick={() => onUpdate({ oisMode: ois })}
-                        className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] ${
-                          settings.oisMode === ois
-                            ? 'bg-[#ffd60a] text-black font-semibold'
-                            : 'bg-white/10 text-white/75'
-                        }`}
-                      >
-                        {ois}
+                        {q}
                       </button>
                     ))}
                   </div>
@@ -641,5 +748,75 @@ function ToggleRow({
         <span className="h-5 w-5 rounded-full bg-white" />
       </span>
     </button>
+  );
+}
+
+function IspLevelRow<T extends string>({
+  label,
+  value,
+  options,
+  onSelect,
+}: {
+  label: string;
+  value: T;
+  options: readonly T[];
+  onSelect: (val: T) => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-[13px] text-white/80">{label}</span>
+      <div className="flex gap-1 shrink-0">
+        {options.map((opt) => (
+          <button
+            key={opt}
+            type="button"
+            onClick={() => onSelect(opt)}
+            className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] transition-colors ${
+              value === opt
+                ? 'bg-[#ffd60a] text-black font-semibold'
+                : 'bg-white/10 text-white/75 hover:bg-white/16'
+            }`}
+          >
+            {opt}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ToneCurvePreview({
+  contrast,
+  shadowLift,
+}: {
+  contrast: number;
+  shadowLift: number;
+}) {
+  const pts: string[] = [];
+  const samples = 24;
+  for (let i = 0; i <= samples; i++) {
+    const x = i / samples;
+    const sCurve = x - contrast * Math.sin(x * Math.PI * 2) * 0.16;
+    const lifted = sCurve + shadowLift * Math.pow(1 - x, 2.2);
+    const y = Math.max(0, Math.min(1, lifted));
+    pts.push(`${(x * 260).toFixed(1)},${((1 - y) * 62 + 4).toFixed(1)}`);
+  }
+  return (
+    <div className="rounded-[12px] bg-[#0e0e11] p-2.5 border border-white/6">
+      <svg viewBox="0 0 260 70" className="w-full h-[64px]">
+        <line x1="0" y1="66" x2="260" y2="4" stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" strokeWidth="1" />
+        <line x1="65" y1="0" x2="65" y2="70" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+        <line x1="130" y1="0" x2="130" y2="70" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+        <line x1="195" y1="0" x2="195" y2="70" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+        <polyline
+          points={pts.join(' ')}
+          fill="none"
+          stroke="#ffd60a"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </div>
   );
 }

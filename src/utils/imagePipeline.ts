@@ -86,7 +86,17 @@ export function buildOpticalFilter(settings: CameraSettings): string {
     }
   }
 
-  return `${profileFilter} ${lut.cssFilter} brightness(${clampedBrightness.toFixed(3)}) ${wbParts.join(' ')}`.trim();
+  const wysiwygParts: string[] = [];
+  if (settings.wysiwygEnabled) {
+    const cFactor = Math.max(0.65, Math.min(1.5, 1 + (settings.contrast ?? 0) * 0.9));
+    const liftBrightness = Math.max(0.9, Math.min(1.25, 1 + (settings.shadowLift ?? 0) * 0.65));
+    wysiwygParts.push(`contrast(${cFactor.toFixed(3)})`);
+    if (Math.abs(liftBrightness - 1) > 0.005) {
+      wysiwygParts.push(`brightness(${liftBrightness.toFixed(3)})`);
+    }
+  }
+
+  return `${profileFilter} ${lut.cssFilter} ${wysiwygParts.join(' ')} brightness(${clampedBrightness.toFixed(3)}) ${wbParts.join(' ')}`.trim();
 }
 
 export function getWbColorCast(settings: CameraSettings): string {

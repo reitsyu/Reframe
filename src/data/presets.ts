@@ -328,6 +328,68 @@ export const PHOTO_FORMAT_META = {
   JPEG_SDR: { label: 'Natural JPEG', short: 'JPG' },
 };
 
+export const PROCESSING_PRESETS: Array<{
+  id: CameraSettings['processingPreset'];
+  label: string;
+  contrast: number;
+  shadowLift: number;
+  noiseReduction: CameraSettings['noiseReduction'];
+  sharpening: CameraSettings['sharpening'];
+  distortionMode: CameraSettings['distortionMode'];
+  shadingMode: CameraSettings['shadingMode'];
+  hotPixelMode: CameraSettings['hotPixelMode'];
+  aberrationMode: CameraSettings['aberrationMode'];
+}> = [
+  {
+    id: 'NATURAL',
+    label: 'RAW LOOK',
+    contrast: -0.05,
+    shadowLift: 0.06,
+    noiseReduction: 'OFF',
+    sharpening: 'OFF',
+    distortionMode: 'HQ',
+    shadingMode: 'HQ',
+    hotPixelMode: 'FAST',
+    aberrationMode: 'FAST',
+  },
+  {
+    id: 'BALANCED',
+    label: 'DAILY',
+    contrast: 0.05,
+    shadowLift: 0.02,
+    noiseReduction: 'LOW',
+    sharpening: 'LOW',
+    distortionMode: 'HQ',
+    shadingMode: 'HQ',
+    hotPixelMode: 'HQ',
+    aberrationMode: 'HQ',
+  },
+  {
+    id: 'FILM',
+    label: 'FILM',
+    contrast: 0.14,
+    shadowLift: 0.09,
+    noiseReduction: 'OFF',
+    sharpening: 'OFF',
+    distortionMode: 'FAST',
+    shadingMode: 'OFF',
+    hotPixelMode: 'FAST',
+    aberrationMode: 'FAST',
+  },
+  {
+    id: 'CRISP',
+    label: 'CRISP',
+    contrast: 0.18,
+    shadowLift: 0,
+    noiseReduction: 'DAILY',
+    sharpening: 'NATURAL',
+    distortionMode: 'HQ',
+    shadingMode: 'HQ',
+    hotPixelMode: 'HQ',
+    aberrationMode: 'HQ',
+  },
+];
+
 export const DEFAULT_SETTINGS: CameraSettings = {
   mode: 'VIDEO',
   orientation: 'auto',
@@ -367,6 +429,15 @@ export const DEFAULT_SETTINGS: CameraSettings = {
   audioMeter: true,
   noiseReduction: 'LOW',
   sharpening: 'OFF',
+  processingPreset: 'BALANCED',
+  contrast: 0.05,
+  shadowLift: 0.02,
+  wysiwygEnabled: true,
+  distortionMode: 'HQ',
+  shadingMode: 'HQ',
+  hotPixelMode: 'HQ',
+  aberrationMode: 'HQ',
+  jpegQuality: 95,
   oisMode: 'OPTICAL',
   animationsEnabled: true,
   useLiveCamera: false,

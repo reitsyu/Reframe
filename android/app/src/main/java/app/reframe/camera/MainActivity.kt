@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
@@ -53,7 +52,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -81,6 +79,8 @@ import app.reframe.camera.engine.OpenGatePreset
 import app.reframe.camera.engine.ReframeMode
 import app.reframe.camera.engine.VideoProfile
 import app.reframe.camera.storage.MediaStorage
+import app.reframe.camera.storage.PersistedAppState
+import app.reframe.camera.storage.PreferencesStore
 import app.reframe.camera.storage.SavedMediaItem
 import app.reframe.camera.ui.ChevronIcon
 import app.reframe.camera.ui.FlashIcon
@@ -113,6 +113,7 @@ private object ReframeColors {
 
 class MainActivity : ComponentActivity() {
     private lateinit var cameraEngine: Camera2Engine
+    private lateinit var prefsStore: PreferencesStore
 
     var volumeShutterEnabled: Boolean = true
     var onVolumeShutter: (() -> Unit)? = null
@@ -120,6 +121,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         cameraEngine = Camera2Engine(this)
+        prefsStore = PreferencesStore(this)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -128,7 +130,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            ReframeCameraApp(engine = cameraEngine, activity = this)
+            ReframeCameraApp(engine = cameraEngine, prefs = prefsStore, activity = this)
         }
     }
 
@@ -152,24 +154,23 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Computes upright center-crop transform for a portrait-locked 3:4 Open Gate TextureView
- * so the preview never stretches or turns sideways on any camera sensor orientation.
+ * Computes upright center-crop transform for a portrait-locked 3:4 Open Gate TextureView.
+ * NOTE: Android's TextureView ALREADY mirrors the front camera HAL buffer automatically;
+ * multiplying scaleX by -1 would double-flip and invert the selfie viewfinder!
  */
 private fun configureTextureTransform(
     textureView: TextureView,
     viewWidth: Int,
     viewHeight: Int,
     bufferWidth: Int,
-    bufferHeight: Int,
-    isFront: Boolean
+    bufferHeight: Int
 ) {
     if (viewWidth == 0 || viewHeight == 0 || bufferWidth == 0 || bufferHeight == 0) return
     val matrix = Matrix()
     val cx = viewWidth / 2f
     val cy = viewHeight / 2f
 
-    // Camera2 landscape buffer (e.g. 4000x3000) maps into portrait view (e.g. 1080x1440)
-    // as (bufferHeight x bufferWidth) effective orientation.
+    // Camera2 delivers landscape buffers (e.g. 1440x1080); portrait view maps them as (height x width).
     val effBufW = bufferHeight.toFloat()
     val effBufH = bufferWidth.toFloat()
     val viewAspect = viewWidth.toFloat() / viewHeight.toFloat()
@@ -183,11 +184,6 @@ private fun configureTextureTransform(
         scaleY = viewAspect / bufAspect
     }
 
-    if (isFront) {
-        scaleX = -scaleX
-    }
-
-    // Also guard against stretched buffers by scaling around center
     matrix.setScale(scaleX, scaleY, cx, cy)
     textureView.setTransform(matrix)
 }
@@ -229,12 +225,10 @@ private fun openSystemGallery(context: Context, latest: SavedMediaItem?, onFallb
     }
 }
 
-private fun formatModeLabel(mode: ReframeMode): String {
-    return when (mode) {
-        ReframeMode.RAW -> "RAW"
-        ReframeMode.PHOTO -> "PHOTO"
-        ReframeMode.VIDEO -> "VIDEO"
-    }
+private fun formatModeLabel(mode: ReframeMode): String = when (mode) {
+    ReframeMode.RAW -> "RAW"
+    ReframeMode.PHOTO -> "PHOTO"
+    ReframeMode.VIDEO -> "VIDEO"
 }
 
 private fun shortestAngleDelta(fromDeg: Float, toDeg: Float): Float {
@@ -245,10 +239,16 @@ private fun shortestAngleDelta(fromDeg: Float, toDeg: Float): Float {
 }
 
 @Composable
-private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
+private fun ReframeCameraApp(
+    engine: Camera2Engine,
+    prefs: PreferencesStore,
+    activity: MainActivity
+) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+
+    val initial = remember { prefs.load() }
 
     var hasPermissions by remember {
         mutableStateOf(
@@ -271,10 +271,13 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
         }
     }
 
-    // Detect all available standalone & physical Camera2 lenses
+    // Detect all official, physical, and probed OEM auxiliary Camera2 lenses
     val detectedLenses = remember(hasPermissions) {
         if (hasPermissions) engine.detectAllLenses() else emptyList()
     }
+    val rawDiagnostics = remember(detectedLenses) { engine.rawCameraDiagnostics }
+    val reportedCameraIds = remember(detectedLenses) { engine.reportedCameraIds }
+
     val backLenses = remember(detectedLenses) {
         detectedLenses.filter { it.facing == CameraCharacteristics.LENS_FACING_BACK }
     }
@@ -283,8 +286,12 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
     }
 
     var selectedLens by remember(detectedLenses) {
-        mutableStateOf<DetectedLens?>(
-            backLenses.firstOrNull { abs(it.opticalMult - 1f) < 0.08f }
+        val restored = initial.lastLensKey?.let { key ->
+            rawDiagnostics.firstOrNull { it.key == key }
+        }
+        mutableStateOf(
+            restored
+                ?: backLenses.firstOrNull { abs(it.opticalMult - 1f) < 0.08f }
                 ?: backLenses.firstOrNull()
                 ?: frontLens
         )
@@ -296,19 +303,19 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
         else listOf(ReframeMode.PHOTO, ReframeMode.VIDEO)
     }
 
-    var mode by remember { mutableStateOf(ReframeMode.PHOTO) }
-    var preset by remember { mutableStateOf(OpenGatePreset.OG_28K) }
-    var exposure by remember { mutableStateOf(ManualExposureState()) }
-    var userPickedProfile by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(initial.mode) }
+    var preset by remember { mutableStateOf(initial.preset) }
+    var exposure by remember { mutableStateOf(initial.exposure) }
+    var userPickedProfile by remember { mutableStateOf(initial.userPickedProfile) }
 
-    var frameGuide by remember { mutableStateOf(FrameGuide.OFF) }
-    var gridMode by remember { mutableStateOf(GridMode.THIRDS) }
-    var showHistogram by remember { mutableStateOf(false) }
-    var showLevel by remember { mutableStateOf(true) }
-    var animationsEnabled by remember { mutableStateOf(true) }
-    var showProBarInPhoto by remember { mutableStateOf(true) }
-    var volumeShutterEnabled by remember { mutableStateOf(true) }
-    var keepScreenOn by remember { mutableStateOf(true) }
+    var frameGuide by remember { mutableStateOf(initial.frameGuide) }
+    var gridMode by remember { mutableStateOf(initial.gridMode) }
+    var showHistogram by remember { mutableStateOf(initial.showHistogram) }
+    var showLevel by remember { mutableStateOf(initial.showLevel) }
+    var animationsEnabled by remember { mutableStateOf(initial.animationsEnabled) }
+    var showProBarInPhoto by remember { mutableStateOf(initial.showProBarInPhoto) }
+    var volumeShutterEnabled by remember { mutableStateOf(initial.volumeShutterEnabled) }
+    var keepScreenOn by remember { mutableStateOf(initial.keepScreenOn) }
 
     var drawerExpanded by remember { mutableStateOf(false) }
     var selectedProParam by remember { mutableStateOf<ProParameter?>(null) }
@@ -324,6 +331,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
     var errorText by remember { mutableStateOf<String?>(null) }
 
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var focusLocked by remember { mutableStateOf(false) }
     var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
     var previewBufferSize by remember { mutableStateOf(IntSize(1440, 1080)) }
     var previewSurface by remember { mutableStateOf<Surface?>(null) }
@@ -332,16 +340,16 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
     var recentMedia by remember { mutableStateOf<List<SavedMediaItem>>(emptyList()) }
     var latestThumb by remember { mutableStateOf<Bitmap?>(null) }
 
-    // Lifecycle resume trigger to fix Camera error (3) after minimizing/reopening
+    // Lifecycle resume trigger to eliminate Camera error (3) after backgrounding
     var resumeTrigger by remember { mutableStateOf(0) }
     var hadPaused by remember { mutableStateOf(false) }
 
-    // Physical phone orientation (0 / 90 / 180 / 270) while UI chrome stays portrait-locked
-    var deviceRotationDeg by remember { mutableStateOf(0) }
+    // True physical orientation from OrientationEventListener (0, 90, 180, 270)
+    var physicalOrientationDeg by remember { mutableStateOf(0) }
     var tiltAngleDeg by remember { mutableStateOf(0f) }
 
     var accumIconRotation by remember { mutableStateOf(0f) }
-    val targetIconRotation = when (deviceRotationDeg) {
+    val targetIconRotation = when (physicalOrientationDeg) {
         90 -> -90f
         180 -> 180f
         270 -> 90f
@@ -361,7 +369,32 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
     val latestPreset by rememberUpdatedState(preset)
     val latestIsRecording by rememberUpdatedState(isRecording)
     val latestSelectedLens by rememberUpdatedState(selectedLens)
-    val latestDeviceRotation by rememberUpdatedState(deviceRotationDeg)
+    val latestPhysicalOrientation by rememberUpdatedState(physicalOrientationDeg)
+
+    // Persist ALL applied settings immediately whenever they change
+    LaunchedEffect(
+        mode, preset, frameGuide, gridMode, showHistogram, showLevel,
+        animationsEnabled, showProBarInPhoto, volumeShutterEnabled, keepScreenOn,
+        userPickedProfile, selectedLens?.key, exposure
+    ) {
+        prefs.save(
+            PersistedAppState(
+                mode = mode,
+                preset = preset,
+                frameGuide = frameGuide,
+                gridMode = gridMode,
+                showHistogram = showHistogram,
+                showLevel = showLevel,
+                animationsEnabled = animationsEnabled,
+                showProBarInPhoto = showProBarInPhoto,
+                volumeShutterEnabled = volumeShutterEnabled,
+                keepScreenOn = keepScreenOn,
+                userPickedProfile = userPickedProfile,
+                lastLensKey = selectedLens?.key,
+                exposure = exposure
+            )
+        )
+    }
 
     // Keep screen awake toggle
     DisposableEffect(keepScreenOn) {
@@ -375,19 +408,14 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
         }
     }
 
-    // Physical orientation listener (smooth icon rotation + true EXIF/MP4 rotation)
+    // Physical orientation listener (accurate rotation for EXIF, MP4 metadata, and HUD icons)
     DisposableEffect(context) {
         val listener = object : OrientationEventListener(context, SensorManager.SENSOR_DELAY_UI) {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
-                val snapped = when {
-                    orientation >= 315 || orientation < 45 -> 0
-                    orientation in 45..134 -> 90
-                    orientation in 135..224 -> 180
-                    else -> 270
-                }
-                if (snapped != deviceRotationDeg) {
-                    deviceRotationDeg = snapped
+                val snapped = ((orientation + 45) / 90 * 90) % 360
+                if (snapped != physicalOrientationDeg) {
+                    physicalOrientationDeg = snapped
                 }
                 val tiltDelta = when (snapped) {
                     0 -> if (orientation > 180) orientation - 360 else orientation
@@ -412,7 +440,6 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
         }
     }
 
-    // Lifecycle observer: cleanly release camera on background pause and reopen on resume
     DisposableEffect(activity) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -446,9 +473,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
             }
         }
         activity.lifecycle.addObserver(observer)
-        onDispose {
-            activity.lifecycle.removeObserver(observer)
-        }
+        onDispose { activity.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(hasPermissions) {
@@ -459,7 +484,6 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
         if (mode !in availableModes) mode = ReframeMode.PHOTO
     }
 
-    // Auto-select best detected video profile for active lens until user picks manually
     LaunchedEffect(selectedLens?.key) {
         val lens = selectedLens ?: return@LaunchedEffect
         if (!userPickedProfile) {
@@ -496,8 +520,12 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
 
     val switchLensSafely: (DetectedLens, Float) -> Unit = { target, targetLocalZoom ->
         val clampedLocal = targetLocalZoom.coerceIn(target.minZoom, target.maxZoom)
+        focusLocked = false
+        focusPoint = null
         val updated = exposure.copy(
             zoomRatio = clampedLocal,
+            aeLocked = false,
+            afLocked = false,
             fps = if (exposure.fps in target.supportedFps) exposure.fps else target.supportedFps.first(),
             videoProfile = if (userPickedProfile) exposure.videoProfile else target.recommendedVideoProfile
         )
@@ -515,6 +543,13 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
         val surface = previewSurface ?: return@LaunchedEffect
         if (!hasPermissions || !surface.isValid) return@LaunchedEffect
         errorText = null
+        val optimalSize = engine.pickOptimalPreviewSize(lens)
+        textureViewRef?.surfaceTexture?.setDefaultBufferSize(optimalSize.width, optimalSize.height)
+        previewBufferSize = IntSize(optimalSize.width, optimalSize.height)
+        textureViewRef?.let { tv ->
+            configureTextureTransform(tv, tv.width, tv.height, optimalSize.width, optimalSize.height)
+        }
+
         engine.openLens(
             lens = lens,
             mode = mode,
@@ -524,14 +559,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                 scope.launch {
                     previewBufferSize = IntSize(size.width, size.height)
                     textureViewRef?.let { tv ->
-                        configureTextureTransform(
-                            textureView = tv,
-                            viewWidth = tv.width,
-                            viewHeight = tv.height,
-                            bufferWidth = size.width,
-                            bufferHeight = size.height,
-                            isFront = lens.facing == CameraCharacteristics.LENS_FACING_FRONT
-                        )
+                        configureTextureTransform(tv, tv.width, tv.height, size.width, size.height)
                     }
                 }
             },
@@ -558,7 +586,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                     engine.startRecording(
                         preset = latestPreset,
                         exposure = latestExposure,
-                        displayRotationDeg = latestDeviceRotation,
+                        physicalOrientationDeg = latestPhysicalOrientation,
                         onSaved = { _, _, msg ->
                             scope.launch {
                                 noticeText = msg
@@ -582,7 +610,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                 engine.captureStill(
                     mode = latestMode,
                     exposure = latestExposure,
-                    displayRotationDeg = latestDeviceRotation,
+                    physicalOrientationDeg = latestPhysicalOrientation,
                     onSaved = { _, _, msg ->
                         scope.launch {
                             noticeText = msg
@@ -597,7 +625,6 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
         }
     }
 
-    // Bind hardware volume buttons to shutter action
     LaunchedEffect(volumeShutterEnabled, showSettings) {
         activity.volumeShutterEnabled = volumeShutterEnabled && !showSettings
         activity.onVolumeShutter = { triggerShutterAction() }
@@ -624,7 +651,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // 1. Minimal Top Bar
+                // 1. Minimal Top Bar (iOS/HyperOS ergonomic simplicity)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -683,7 +710,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                         }
                     }
 
-                    // Quick Secondary Tools Chevron
+                    // Expandable Quick Tools Chevron
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -704,7 +731,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                         )
                     }
 
-                    // Right readout: REC timer or clickable Resolution / Profile pill
+                    // Right readout: live REC timer OR clickable Format/Profile badge
                     if (isRecording) {
                         val mins = recordElapsedSec / 60
                         val secs = recordElapsedSec % 60
@@ -731,7 +758,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                         val badgeLabel = if (mode == ReframeMode.VIDEO) {
                             "${preset.shortLabel.replace(" OG", "")}·${exposure.fps}·${exposure.videoProfile.shortLabel}"
                         } else {
-                            preset.shortLabel
+                            "${preset.shortLabel}·${exposure.processingPreset.shortLabel}"
                         }
                         Box(
                             modifier = Modifier
@@ -756,7 +783,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                     }
                 }
 
-                // Optional Quick Utility Strip (Grid / Level / Histogram / Guide / Motion / Log cycle)
+                // Optional Quick Utility Strip
                 AnimatedVisibility(
                     visible = drawerExpanded,
                     enter = fadeIn(tween(if (animationsEnabled) 130 else 0)),
@@ -791,6 +818,12 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                             label = "HIST",
                             active = showHistogram
                         ) { showHistogram = !showHistogram }
+                        QuickChip(
+                            label = if (exposure.wysiwygEnabled) "WYSIWYG ON" else "WYSIWYG OFF",
+                            active = exposure.wysiwygEnabled
+                        ) {
+                            applyExposure(exposure.copy(wysiwygEnabled = !exposure.wysiwygEnabled))
+                        }
                         if (mode == ReframeMode.VIDEO) {
                             QuickChip(
                                 label = exposure.videoProfile.shortLabel,
@@ -816,7 +849,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                     }
                 }
 
-                // 2. Centered 3:4 Open Gate Viewfinder (with Rotary Arc Zoom Deck inside for ALL modes)
+                // 2. Centered 3:4 Open Gate Viewfinder (Sacred framing space + long-press AE/AF LOCK)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -841,21 +874,51 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                                 }
                             }
                             .pointerInput(activeLens?.key, mode) {
-                                detectTapGestures { offset ->
-                                    showZoomArc = false
-                                    selectedProParam = null
-                                    focusPoint = offset
-                                    val lens = activeLens ?: return@detectTapGestures
-                                    if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
-                                        engine.triggerTapFocus(
-                                            normX = offset.x / viewfinderSize.width,
-                                            normY = offset.y / viewfinderSize.height,
-                                            exposure = exposure,
-                                            mode = mode,
-                                            lens = lens
-                                        )
+                                detectTapGestures(
+                                    onTap = { offset ->
+                                        showZoomArc = false
+                                        selectedProParam = null
+                                        val lens = activeLens ?: return@detectTapGestures
+                                        if (focusLocked) {
+                                            focusLocked = false
+                                            focusPoint = null
+                                            exposure = exposure.copy(aeLocked = false, afLocked = false)
+                                            engine.unlockFocusAndExposure(exposure, mode, lens)
+                                        } else {
+                                            focusPoint = offset
+                                            if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
+                                                engine.triggerTapFocus(
+                                                    normX = offset.x / viewfinderSize.width,
+                                                    normY = offset.y / viewfinderSize.height,
+                                                    lock = false,
+                                                    exposure = exposure,
+                                                    mode = mode,
+                                                    lens = lens
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onLongPress = { offset ->
+                                        showZoomArc = false
+                                        selectedProParam = null
+                                        val lens = activeLens ?: return@detectTapGestures
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        focusLocked = true
+                                        focusPoint = offset
+                                        val lockedState = exposure.copy(aeLocked = true, afLocked = true)
+                                        exposure = lockedState
+                                        if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
+                                            engine.triggerTapFocus(
+                                                normX = offset.x / viewfinderSize.width,
+                                                normY = offset.y / viewfinderSize.height,
+                                                lock = true,
+                                                exposure = lockedState,
+                                                mode = mode,
+                                                lens = lens
+                                            )
+                                        }
                                     }
-                                }
+                                )
                             }
                     ) {
                         AndroidView(
@@ -869,14 +932,14 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                                             width: Int,
                                             height: Int
                                         ) {
+                                            surface.setDefaultBufferSize(previewBufferSize.width, previewBufferSize.height)
                                             previewSurface = Surface(surface)
                                             configureTextureTransform(
                                                 textureView = this@apply,
                                                 viewWidth = width,
                                                 viewHeight = height,
                                                 bufferWidth = previewBufferSize.width,
-                                                bufferHeight = previewBufferSize.height,
-                                                isFront = selectedLens?.facing == CameraCharacteristics.LENS_FACING_FRONT
+                                                bufferHeight = previewBufferSize.height
                                             )
                                         }
 
@@ -890,8 +953,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                                                 viewWidth = width,
                                                 viewHeight = height,
                                                 bufferWidth = previewBufferSize.width,
-                                                bufferHeight = previewBufferSize.height,
-                                                isFront = selectedLens?.facing == CameraCharacteristics.LENS_FACING_FRONT
+                                                bufferHeight = previewBufferSize.height
                                             )
                                         }
 
@@ -907,15 +969,12 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                             }
                         )
 
-                        // Composition Grid & Optional Cinema Framing Guide
                         CompositionOverlay(gridMode = gridMode, frameGuide = frameGuide)
 
-                        // Subtle electronic horizon level indicator
                         if (showLevel) {
                             HorizonLevelOverlay(tiltDeg = tiltAngleDeg)
                         }
 
-                        // Compact corner exposure badge
                         if (showHistogram) {
                             MiniExposureBadge(
                                 exposure = exposure,
@@ -926,10 +985,43 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                             )
                         }
 
-                        // Tap-to-focus yellow reticle + draggable EV sun slider
+                        // AE/AF LOCK Banner (iOS/HyperOS style!)
+                        if (focusLocked) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(ReframeColors.Yellow)
+                                    .clickable {
+                                        focusLocked = false
+                                        focusPoint = null
+                                        val lens = activeLens
+                                        if (lens != null) {
+                                            exposure = exposure.copy(aeLocked = false, afLocked = false)
+                                            engine.unlockFocusAndExposure(exposure, mode, lens)
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                BasicText(
+                                    text = "AE/AF LOCK · TAP TO UNLOCK",
+                                    style = TextStyle(
+                                        color = Color.Black,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                )
+                            }
+                        }
+
+                        // Tap / Long-Press Focus Reticle + Draggable Sun EV Slider
                         focusPoint?.let { pt ->
                             FocusReticleWithEv(
                                 point = pt,
+                                locked = focusLocked,
                                 containerSize = viewfinderSize,
                                 evRatio = run {
                                     val span = (engine.evRange.upper - engine.evRange.lower).coerceAtLeast(1)
@@ -943,22 +1035,23 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                                         applyExposure(exposure.copy(evStepIndex = nextEv, isoAuto = true, shutterAuto = true))
                                     }
                                 },
-                                onTimeout = { focusPoint = null }
+                                onTimeout = {
+                                    if (!focusLocked) focusPoint = null
+                                }
                             )
                         }
 
-                        // Crisp shutter flash feedback
                         if (shutterFlash) {
                             Box(modifier = Modifier.fillMaxSize().background(Color(0x99FFFFFF)))
                         }
 
-                        // Inside-viewfinder transient notice / error pill (never clips notification bar!)
+                        // Inside-viewfinder transient notice / error pill (only when AE/AF lock pill isn't occupying top center)
                         val banner = errorText ?: noticeText
-                        if (banner != null) {
+                        if (banner != null && !focusLocked) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
-                                    .padding(top = 14.dp)
+                                    .padding(top = 12.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (errorText != null) Color(0xCC5C1612) else ReframeColors.Glass)
                                     .clickable { errorText = null; noticeText = null }
@@ -971,7 +1064,6 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                             }
                         }
 
-                        // Multi-lens pill + Half-Circle Rotary Arc Zoom Dial in ALL modes (PHOTO, RAW, VIDEO)
                         if (activeLens != null) {
                             ZoomControlDeck(
                                 backLenses = backLenses,
@@ -1009,7 +1101,7 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                     )
                 }
 
-                // 4. Bottom Mode Strip & Shutter Deck
+                // 4. Bottom Mode Carousel & Shutter Deck
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1017,7 +1109,6 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                         .padding(top = 6.dp, bottom = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Mode carousel
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(22.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1051,7 +1142,6 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                         }
                     }
 
-                    // Gallery | Shutter | Flip Camera
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1059,7 +1149,6 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Latest thumbnail button -> opens built-in device Gallery app
                         Box(
                             modifier = Modifier
                                 .size(50.dp)
@@ -1089,7 +1178,6 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                             }
                         }
 
-                        // Apple/Leica morphing concentric shutter button
                         val isVideo = mode == ReframeMode.VIDEO
                         val innerSize by animateDpAsState(
                             targetValue = if (isRecording) 30.dp else 60.dp,
@@ -1121,7 +1209,6 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                             )
                         }
 
-                        // Circular Flip Camera Button
                         val canFlip = frontLens != null && backLenses.isNotEmpty()
                         Box(
                             modifier = Modifier
@@ -1154,7 +1241,6 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
             }
         }
 
-        // Full-Screen Tabbed Camera Settings (Photo | Video | General)
         AnimatedVisibility(
             visible = showSettings,
             enter = fadeIn(tween(if (animationsEnabled) 150 else 0)),
@@ -1164,6 +1250,8 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                 initialVideoTab = settingsOpenVideoTab,
                 activeLens = activeLens,
                 allLenses = detectedLenses,
+                rawDiagnostics = rawDiagnostics,
+                reportedCameraIds = reportedCameraIds,
                 preset = preset,
                 frameGuide = frameGuide,
                 gridMode = gridMode,
@@ -1191,10 +1279,10 @@ private fun ReframeCameraApp(engine: Camera2Engine, activity: MainActivity) {
                 onToggleProBarInPhoto = { showProBarInPhoto = !showProBarInPhoto },
                 onToggleVolumeShutter = { volumeShutterEnabled = !volumeShutterEnabled },
                 onToggleKeepScreenOn = { keepScreenOn = !keepScreenOn },
-                onToggleNoiseReduction = { applyExposure(exposure.copy(noiseReductionOff = !exposure.noiseReductionOff)) },
-                onToggleSharpening = { applyExposure(exposure.copy(edgeSharpeningOff = !exposure.edgeSharpeningOff)) },
+                onUpdateExposure = { next -> applyExposure(next) },
                 onToggleOis = { applyExposure(exposure.copy(oisEnabled = !exposure.oisEnabled)) },
                 onToggleAudio = { applyExposure(exposure.copy(audioEnabled = !exposure.audioEnabled)) },
+                onForceSelectLens = { lens -> switchLensSafely(lens, 1f) },
                 onClose = { showSettings = false }
             )
         }
@@ -1316,10 +1404,8 @@ private fun HorizonLevelOverlay(tiltDeg: Float) {
         val dx = (kotlin.math.cos(rad) * halfSpan).toFloat()
         val dy = (kotlin.math.sin(rad) * halfSpan).toFloat()
 
-        // Fixed outer ticks
         drawLine(color, Offset(cx - halfSpan - 18f, cy), Offset(cx - halfSpan - 6f, cy), 1.5f, StrokeCap.Round)
         drawLine(color, Offset(cx + halfSpan + 6f, cy), Offset(cx + halfSpan + 18f, cy), 1.5f, StrokeCap.Round)
-        // Tilting inner line
         drawLine(color, Offset(cx - dx, cy - dy), Offset(cx + dx, cy + dy), if (isLevel) 2.4f else 1.5f, StrokeCap.Round)
     }
 }
@@ -1343,16 +1429,19 @@ private fun MiniExposureBadge(exposure: ManualExposureState, engine: Camera2Engi
 @Composable
 private fun FocusReticleWithEv(
     point: Offset,
+    locked: Boolean,
     containerSize: IntSize,
     evRatio: Float,
     onDragEvDelta: (Float) -> Unit,
     onTimeout: () -> Unit
 ) {
-    LaunchedEffect(point) {
-        delay(3200)
-        onTimeout()
+    LaunchedEffect(point, locked) {
+        if (!locked) {
+            delay(3200)
+            onTimeout()
+        }
     }
-    val boxSize = 72.dp
+    val boxSize = if (locked) 76.dp else 72.dp
     val leftPx = (point.x - 108f).roundToInt().coerceIn(8, (containerSize.width - 220).coerceAtLeast(8))
     val topPx = (point.y - 108f).roundToInt().coerceIn(8, (containerSize.height - 220).coerceAtLeast(8))
     val latestOnDrag by rememberUpdatedState(onDragEvDelta)
@@ -1372,8 +1461,17 @@ private fun FocusReticleWithEv(
         Box(
             modifier = Modifier
                 .size(boxSize)
-                .border(1.4.dp, ReframeColors.Yellow)
-        )
+                .border(if (locked) 2.2.dp else 1.4.dp, ReframeColors.Yellow),
+            contentAlignment = Alignment.Center
+        ) {
+            if (locked) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .border(1.dp, Color(0xAAFFD60A))
+                )
+            }
+        }
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.height(boxSize)

@@ -131,6 +131,15 @@ export interface CameraSettings {
   audioMeter: boolean;
   noiseReduction: 'OFF' | 'LOW' | 'DAILY';
   sharpening: 'OFF' | 'LOW' | 'NATURAL';
+  processingPreset: 'NATURAL' | 'BALANCED' | 'FILM' | 'CRISP';
+  contrast: number; // -0.4 to +0.5
+  shadowLift: number; // 0.0 to 0.25
+  wysiwygEnabled: boolean;
+  distortionMode: 'OFF' | 'FAST' | 'HQ';
+  shadingMode: 'OFF' | 'FAST' | 'HQ';
+  hotPixelMode: 'OFF' | 'FAST' | 'HQ';
+  aberrationMode: 'OFF' | 'FAST' | 'HQ';
+  jpegQuality: 92 | 95 | 98 | 100;
   oisMode: 'OFF' | 'OPTICAL' | 'LOCKED';
   // Motion & Source
   animationsEnabled: boolean;
