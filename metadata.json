@@ -1,0 +1,6 @@
+{
+  "name": "Reframe",
+  "description": "Precision Camera2-inspired Open Gate cinema and daily photography interface with downscaled 4:3 open gate capture, live exposure scopes, manual controls, and a ready-to-build Android Kotlin Camera2 project.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,149 @@
+export type CaptureMode = 'PHOTO' | 'RAW' | 'VIDEO' | 'MCRAW';
+
+export type OrientationLayout = 'auto' | 'landscape' | 'portrait';
+
+export type DialParameter = 'SHUTTER' | 'ISO' | 'EV' | 'WB' | 'FOCUS';
+
+export type ShutterDisplayMode = 'speed' | 'angle';
+
+export type GuideRatio =
+  | 'NONE'
+  | '2.39:1'
+  | '2.00:1'
+  | '16:9'
+  | '17:9'
+  | '3:2'
+  | '1:1'
+  | '4:5'
+  | '9:16';
+
+export type GridOverlay = 'NONE' | 'THIRDS' | 'GOLDEN' | 'CROSSHAIR' | 'DIAGONAL';
+
+export type CodecFormat =
+  | 'HEVC_10_422'
+  | 'HEVC_10_420'
+  | 'H264_8_420'
+  | 'PRORES_422_LT'
+  | 'MCRAW_3_1'
+  | 'MCRAW_1_1';
+
+export type PhotoFormat = 'DNG_12BIT' | 'HEIF_10BIT' | 'JPEG_SDR';
+
+export type DesqueezeRatio = 1.0 | 1.33 | 1.5 | 1.6 | 1.8 | 2.0;
+
+export type MeteringMode = 'MATRIX' | 'SPOT' | 'HIGHLIGHT' | 'CENTER';
+
+export type ScopeMode = 'OFF' | 'HISTO' | 'WAVEFORM';
+
+export interface OpenGatePreset {
+  id: string;
+  label: string;
+  shortLabel: string;
+  width: number;
+  height: number;
+  megapixels: string;
+  aspect: string;
+  isOpenGate: boolean;
+  downscaledFrom4K: boolean;
+  sensorHeightPct: number;
+  bitRateBaseMbps: number;
+  note: string;
+}
+
+export interface LensOption {
+  id: string;
+  label: string;
+  focalMm: string;
+  cropFactor: number;
+  aperture: string;
+  sensorName: string;
+  dualNativeIso: [number, number];
+  maxOpenGateFps: number;
+}
+
+export interface LutProfile {
+  id: string;
+  name: string;
+  shortName: string;
+  category: 'LOG' | 'NATURAL' | 'FILM';
+  description: string;
+  cssFilter: string;
+  contrastBias: number;
+  satBias: number;
+}
+
+export interface SampleScene {
+  id: string;
+  name: string;
+  shortName: string;
+  src: string;
+  exifHint: string;
+  defaultKelvin: number;
+}
+
+export interface CameraSettings {
+  mode: CaptureMode;
+  orientation: OrientationLayout;
+  lensId: string;
+  openGateId: string;
+  fps: number;
+  codec: CodecFormat;
+  photoFormat: PhotoFormat;
+  lutId: string;
+  guideRatio: GuideRatio;
+  guideOpacity: number;
+  gridOverlay: GridOverlay;
+  desqueeze: DesqueezeRatio;
+  metering: MeteringMode;
+  showCropCompare: boolean;
+  // Exposure & manual controls
+  aeLocked: boolean;
+  afManual: boolean;
+  iso: number;
+  isoAuto: boolean;
+  shutterSpeedDenom: number; // e.g., 48 for 1/48s
+  shutterAngle: number; // e.g., 180°
+  shutterDisplay: ShutterDisplayMode;
+  shutterAuto: boolean;
+  ev: number; // -3.0 to +3.0
+  kelvin: number; // 2500 to 9000
+  tint: number; // -20 to +20
+  wbAuto: boolean;
+  focusDistance: number; // 0.0 (macro) to 1.0 (infinity)
+  // Assist & scopes
+  scopeMode: ScopeMode;
+  falseColor: boolean;
+  zebras: boolean;
+  zebraLevel: 70 | 95 | 100;
+  peaking: boolean;
+  horizonLevel: boolean;
+  audioMeter: boolean;
+  noiseReduction: 'OFF' | 'LOW' | 'DAILY';
+  sharpening: 'OFF' | 'LOW' | 'NATURAL';
+  oisMode: 'OFF' | 'OPTICAL' | 'LOCKED';
+  // Source
+  useLiveCamera: boolean;
+  sampleSceneId: string;
+}
+
+export interface CapturedItem {
+  id: string;
+  type: 'photo' | 'video';
+  dataUrl: string;
+  timestamp: number;
+  mode: CaptureMode;
+  width: number;
+  height: number;
+  resolutionLabel: string;
+  codecOrFormat: string;
+  iso: number;
+  shutterLabel: string;
+  focalMm: string;
+  aperture: string;
+  kelvin: number;
+  lutName: string;
+  guideRatio: GuideRatio;
+  durationSec?: number;
+  fileSizeLabel: string;
+  isOpenGate: boolean;
+}
