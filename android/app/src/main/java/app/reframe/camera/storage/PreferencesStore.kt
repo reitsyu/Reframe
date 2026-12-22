@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import app.reframe.camera.engine.IspLevel
 import app.reframe.camera.engine.ManualExposureState
 import app.reframe.camera.engine.OpenGatePreset
+import app.reframe.camera.engine.PhotoAspect
 import app.reframe.camera.engine.ProcessingPreset
 import app.reframe.camera.engine.ReframeMode
 import app.reframe.camera.engine.VideoProfile
@@ -41,15 +42,16 @@ class PreferencesStore(context: Context) {
             val preset = readEnum("preset", OpenGatePreset.OG_28K)
             val guide = readEnum("frame_guide", FrameGuide.OFF)
             val grid = readEnum("grid_mode", GridMode.THIRDS)
-            val videoProfile = readEnum("video_profile", VideoProfile.DIRECT_LOG)
-            val procPreset = readEnum("processing_preset", ProcessingPreset.BALANCED)
-            val nrMode = readEnum("nr_mode", IspLevel.MINIMAL)
+            val videoProfile = readEnum("video_profile", VideoProfile.STANDARD)
+            val photoAspect = readEnum("photo_aspect", PhotoAspect.RATIO_4_3)
+            val procPreset = readEnum("processing_preset", ProcessingPreset.NATURAL)
+            val nrMode = readEnum("nr_mode", IspLevel.FAST)
             val edgeMode = readEnum("edge_mode", IspLevel.OFF)
             val shadingMode = readEnum("shading_mode", IspLevel.FAST)
             val distortionMode = readEnum("distortion_mode", IspLevel.FAST)
             val hotPixelMode = readEnum("hot_pixel_mode", IspLevel.FAST)
             val aberrationMode = readEnum("aberration_mode", IspLevel.FAST)
-            val colorMode = readEnum("color_mode", IspLevel.HIGH_QUALITY)
+            val colorMode = readEnum("color_mode", IspLevel.FAST)
 
             val exposure = ManualExposureState(
                 fps = prefs.getInt("fps", 30).coerceIn(24, 60),
@@ -58,6 +60,8 @@ class PreferencesStore(context: Context) {
                 audioEnabled = prefs.getBoolean("audio_enabled", true),
                 videoProfile = videoProfile,
                 videoBitrateMbps = prefs.getInt("video_bitrate_mbps", 50).coerceIn(10, 200),
+                photoAspect = photoAspect,
+                selectedPhotoSizeKey = prefs.getString("photo_size_key", null),
                 processingPreset = procPreset,
                 noiseReductionMode = nrMode,
                 edgeMode = edgeMode,
@@ -66,10 +70,7 @@ class PreferencesStore(context: Context) {
                 hotPixelMode = hotPixelMode,
                 aberrationMode = aberrationMode,
                 colorCorrectionMode = colorMode,
-                contrast = prefs.getFloat("contrast", 0f).coerceIn(-1f, 1f),
-                shadowLift = prefs.getFloat("shadow_lift", 0f).coerceIn(0f, 1f),
-                jpegQuality = prefs.getInt("jpeg_quality", 96).coerceIn(85, 100),
-                wysiwygEnabled = prefs.getBoolean("wysiwyg_enabled", true)
+                jpegQuality = prefs.getInt("jpeg_quality", 96).coerceIn(85, 100)
             )
 
             PersistedAppState(
@@ -78,7 +79,7 @@ class PreferencesStore(context: Context) {
                 frameGuide = guide,
                 gridMode = grid,
                 showHistogram = prefs.getBoolean("show_histogram", false),
-                showLevel = prefs.getBoolean("show_level", true),
+                showLevel = prefs.getBoolean("show_level", false),
                 animationsEnabled = prefs.getBoolean("animations_enabled", true),
                 showProBarInPhoto = prefs.getBoolean("show_pro_bar_photo", true),
                 volumeShutterEnabled = prefs.getBoolean("volume_shutter", true),
@@ -94,7 +95,7 @@ class PreferencesStore(context: Context) {
                 frameGuide = FrameGuide.OFF,
                 gridMode = GridMode.THIRDS,
                 showHistogram = false,
-                showLevel = true,
+                showLevel = false,
                 animationsEnabled = true,
                 showProBarInPhoto = true,
                 volumeShutterEnabled = true,
@@ -128,6 +129,8 @@ class PreferencesStore(context: Context) {
                 .putBoolean("audio_enabled", e.audioEnabled)
                 .putString("video_profile", e.videoProfile.name)
                 .putInt("video_bitrate_mbps", e.videoBitrateMbps)
+                .putString("photo_aspect", e.photoAspect.name)
+                .putString("photo_size_key", e.selectedPhotoSizeKey)
                 .putString("processing_preset", e.processingPreset.name)
                 .putString("nr_mode", e.noiseReductionMode.name)
                 .putString("edge_mode", e.edgeMode.name)
@@ -136,10 +139,7 @@ class PreferencesStore(context: Context) {
                 .putString("hot_pixel_mode", e.hotPixelMode.name)
                 .putString("aberration_mode", e.aberrationMode.name)
                 .putString("color_mode", e.colorCorrectionMode.name)
-                .putFloat("contrast", e.contrast)
-                .putFloat("shadow_lift", e.shadowLift)
                 .putInt("jpeg_quality", e.jpegQuality)
-                .putBoolean("wysiwyg_enabled", e.wysiwygEnabled)
                 .apply()
         } catch (_: Throwable) {
             // ignore storage errors

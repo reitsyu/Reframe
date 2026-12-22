@@ -56,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -84,6 +86,8 @@ import app.reframe.camera.engine.Camera2Engine
 import app.reframe.camera.engine.DetectedLens
 import app.reframe.camera.engine.ManualExposureState
 import app.reframe.camera.engine.OpenGatePreset
+import app.reframe.camera.engine.PhotoAspect
+import app.reframe.camera.engine.ProcessingPreset
 import app.reframe.camera.engine.ReframeMode
 import app.reframe.camera.engine.VideoProfile
 import app.reframe.camera.storage.MediaStorage
@@ -576,12 +580,14 @@ private fun ReframeCameraApp(
 
     LaunchedEffect(selectedLens?.key) {
         val lens = selectedLens ?: return@LaunchedEffect
+        var next = Camera2Engine.clampExposureToLens(exposure, lens)
         if (!userPickedProfile) {
-            exposure = exposure.copy(videoProfile = lens.recommendedVideoProfile)
+            next = next.copy(videoProfile = lens.recommendedVideoProfile)
         }
-        if (exposure.fps !in lens.supportedFps) {
-            exposure = exposure.copy(fps = lens.supportedFps.first())
+        if (next.fps !in lens.supportedFps) {
+            next = next.copy(fps = lens.supportedFps.first())
         }
+        exposure = next
     }
 
     LaunchedEffect(noticeText) {
@@ -627,13 +633,19 @@ private fun ReframeCameraApp(
         }
     }
 
-    // Reopen camera when lens, mode, surface, permission, or resumeTrigger changes
-    LaunchedEffect(hasPermissions, selectedLens?.key, mode, previewSurface, resumeTrigger) {
+    val activeAspect = if (mode == ReframeMode.VIDEO) {
+        if (preset.isOpenGate) PhotoAspect.RATIO_4_3 else PhotoAspect.RATIO_16_9
+    } else {
+        exposure.photoAspect
+    }
+
+    // Reopen camera when lens, mode, surface, permission, photo aspect/size, or resumeTrigger changes
+    LaunchedEffect(hasPermissions, selectedLens?.key, mode, previewSurface, resumeTrigger, exposure.photoAspect, exposure.selectedPhotoSizeKey) {
         val lens = selectedLens ?: return@LaunchedEffect
         val surface = previewSurface ?: return@LaunchedEffect
         if (!hasPermissions || !surface.isValid) return@LaunchedEffect
         errorText = null
-        val optimalSize = engine.pickOptimalPreviewSize(lens)
+        val optimalSize = engine.pickOptimalPreviewSize(lens, activeAspect)
         try {
             textureViewRef?.surfaceTexture?.setDefaultBufferSize(optimalSize.width, optimalSize.height)
             previewBufferSize = IntSize(optimalSize.width, optimalSize.height)
@@ -745,10 +757,12 @@ private fun ReframeCameraApp(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // 1. Minimal Top Bar (iOS/HyperOS ergonomic simplicity)
+                // 1. Minimal Top Bar (always stays crisp above viewfinder with solid black backdrop)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .zIndex(2f)
+                        .background(ReframeColors.Black)
                         .height(50.dp)
                         .padding(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -852,7 +866,7 @@ private fun ReframeCameraApp(
                         val badgeLabel = if (mode == ReframeMode.VIDEO) {
                             "${preset.shortLabel.replace(" OG", "")}·${exposure.fps}·${exposure.videoProfile.shortLabel}"
                         } else {
-                            "${preset.shortLabel}·${exposure.processingPreset.shortLabel}"
+                            "${exposure.photoAspect.label}·${exposure.processingPreset.shortLabel}"
                         }
                         Box(
                             modifier = Modifier
@@ -877,19 +891,39 @@ private fun ReframeCameraApp(
                     }
                 }
 
-                // Optional Quick Utility Strip
+                // Optional Quick Utility Strip (solid black backdrop + zIndex so viewfinder never bleeds over it)
                 AnimatedVisibility(
                     visible = drawerExpanded,
+                    modifier = Modifier.zIndex(2f).background(ReframeColors.Black),
                     enter = fadeIn(tween(if (animationsEnabled) 130 else 0)),
                     exit = fadeOut(tween(if (animationsEnabled) 100 else 0))
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .background(ReframeColors.Black)
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 14.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        if (mode != ReframeMode.VIDEO) {
+                            QuickChip(
+                                label = exposure.photoAspect.label,
+                                active = exposure.photoAspect != PhotoAspect.RATIO_4_3
+                            ) {
+                                val all = PhotoAspect.entries
+                                val next = all[(all.indexOf(exposure.photoAspect) + 1) % all.size]
+                                applyExposure(exposure.copy(photoAspect = next, selectedPhotoSizeKey = null))
+                            }
+                            QuickChip(
+                                label = exposure.processingPreset.shortLabel,
+                                active = exposure.processingPreset != ProcessingPreset.NATURAL
+                            ) {
+                                val all = ProcessingPreset.entries
+                                val nextPreset = all[(all.indexOf(exposure.processingPreset) + 1) % all.size]
+                                applyExposure(Camera2Engine.resolvePresetForLens(nextPreset, activeLens, exposure))
+                            }
+                        }
                         QuickChip(
                             label = "GRID ${gridMode.label}",
                             active = gridMode != GridMode.OFF
@@ -912,12 +946,6 @@ private fun ReframeCameraApp(
                             label = "HIST",
                             active = showHistogram
                         ) { showHistogram = !showHistogram }
-                        QuickChip(
-                            label = if (exposure.wysiwygEnabled) "WYSIWYG ON" else "WYSIWYG OFF",
-                            active = exposure.wysiwygEnabled
-                        ) {
-                            applyExposure(exposure.copy(wysiwygEnabled = !exposure.wysiwygEnabled))
-                        }
                         if (mode == ReframeMode.VIDEO) {
                             QuickChip(
                                 label = exposure.videoProfile.shortLabel,
@@ -943,17 +971,31 @@ private fun ReframeCameraApp(
                     }
                 }
 
-                // 2. Centered 3:4 Open Gate Viewfinder (Sacred framing space + long-press AE/AF LOCK)
-                Box(
+                // 2. Centered Viewfinder — BoxWithConstraints guarantees ZERO overflow over top quick strip!
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .clipToBounds()
+                        .padding(vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    val targetRatio = activeAspect.portraitViewRatio
+                    val frameModifier = if (targetRatio == null) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        val availW = maxWidth
+                        val availH = maxHeight
+                        val fitsByWidthH = availW / targetRatio
+                        if (fitsByWidthH <= availH) {
+                            Modifier.width(availW).height(fitsByWidthH)
+                        } else {
+                            Modifier.width(availH * targetRatio).height(availH)
+                        }
+                    }
+
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(3f / 4f)
+                        modifier = frameModifier
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color(0xFF0A0A0C))
                             .onSizeChanged { viewfinderSize = it }
@@ -1138,7 +1180,13 @@ private fun ReframeCameraApp(
                                     }
                                 },
                                 onTimeout = {
-                                    if (!focusLocked) focusPoint = null
+                                    if (!focusLocked) {
+                                        focusPoint = null
+                                        // Smoothly return to full-frame continuous auto-metering
+                                        activeLens?.let { lens ->
+                                            engine.unlockFocusAndExposure(exposure, mode, lens)
+                                        }
+                                    }
                                 }
                             )
                         }

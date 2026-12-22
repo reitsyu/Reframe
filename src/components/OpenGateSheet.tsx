@@ -5,6 +5,7 @@ import {
   DesqueezeRatio,
   GridOverlay,
   GuideRatio,
+  PhotoAspect,
   PhotoFormat,
 } from '../types/camera';
 import {
@@ -285,86 +286,128 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
 
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-[15px] font-medium text-white">Open Gate video size</h3>
+                    <h3 className="text-[15px] font-medium text-white">Video resolution</h3>
                     <span className="font-mono text-[11px] text-white/55">
                       {activePreset.shortLabel}
                     </span>
                   </div>
-                  <div className="space-y-1.5">
-                    {OPEN_GATE_PRESETS.map((preset) => {
-                      const selected = preset.id === settings.openGateId;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => onUpdate({ openGateId: preset.id })}
-                          className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left transition-colors ${
-                            selected
-                              ? 'bg-[#ffd60a]/14 text-[#ffd60a]'
-                              : 'bg-white/[0.04] text-white hover:bg-white/[0.08]'
-                          }`}
-                        >
-                          <div>
-                            <div className="text-[13px] font-medium">{preset.shortLabel}</div>
-                            <div className="font-mono text-[10px] text-white/50">
-                              {preset.width}×{preset.height}
-                              {preset.downscaledFrom4K ? ' · 4K downscaled OG' : ''}
-                            </div>
-                          </div>
-                          <span className="font-mono text-[10px] text-white/60">
-                            {preset.sensorHeightPct}%
-                          </span>
-                        </button>
-                      );
-                    })}
+                  <div className="space-y-3">
+                    <div>
+                      <div className="mb-1.5 font-mono text-[10px] tracking-[0.06em] text-white/45">
+                        OPEN GATE (4:3)
+                      </div>
+                      <div className="space-y-1.5">
+                        {OPEN_GATE_PRESETS.filter((p) => p.isOpenGate).map((preset) => {
+                          const selected = preset.id === settings.openGateId;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => onUpdate({ openGateId: preset.id })}
+                              className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left transition-colors ${
+                                selected
+                                  ? 'bg-[#ffd60a]/14 text-[#ffd60a]'
+                                  : 'bg-white/[0.04] text-white hover:bg-white/[0.08]'
+                              }`}
+                            >
+                              <div>
+                                <div className="text-[13px] font-medium">{preset.shortLabel}</div>
+                                <div className="font-mono text-[10px] text-white/50">
+                                  {preset.width}×{preset.height}
+                                  {preset.downscaledFrom4K ? ' · 4K downscaled OG' : ''}
+                                </div>
+                              </div>
+                              <span className="font-mono text-[10px] text-white/60">
+                                {preset.sensorHeightPct}%
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="mb-1.5 font-mono text-[10px] tracking-[0.06em] text-white/45">
+                        STANDARD (16:9)
+                      </div>
+                      <div className="space-y-1.5">
+                        {OPEN_GATE_PRESETS.filter((p) => !p.isOpenGate).map((preset) => {
+                          const selected = preset.id === settings.openGateId;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => onUpdate({ openGateId: preset.id })}
+                              className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left transition-colors ${
+                                selected
+                                  ? 'bg-[#ffd60a]/14 text-[#ffd60a]'
+                                  : 'bg-white/[0.04] text-white hover:bg-white/[0.08]'
+                              }`}
+                            >
+                              <div>
+                                <div className="text-[13px] font-medium">{preset.shortLabel}</div>
+                                <div className="font-mono text-[10px] text-white/50">
+                                  {preset.width}×{preset.height}
+                                </div>
+                              </div>
+                              <span className="font-mono text-[10px] text-white/60">
+                                16:9
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 </div>
               </section>
             </>
           ) : activeTab === 'photo' ? (
             <>
-              {/* Photo Resolution & Format Card */}
+              {/* Photo Aspect & Resolution Card */}
               <section className="rounded-[18px] bg-[#17171a] p-4 space-y-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-[15px] font-medium text-white">Open Gate resolution</h3>
+                  <div>
+                    <h3 className="text-[15px] font-medium text-white">Photo aspect & size</h3>
+                    <p className="text-[11px] text-white/50">
+                      Matches your device&apos;s supported JPEG capture ratios
+                    </p>
+                  </div>
+                  <span className="font-mono text-[11px] text-[#ffd60a]">
+                    {settings.photoAspect}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(['4:3', '16:9', '1:1', 'Full'] as PhotoAspect[]).map((aspect) => {
+                    const active = settings.photoAspect === aspect;
+                    return (
+                      <button
+                        key={aspect}
+                        type="button"
+                        onClick={() => onUpdate({ photoAspect: aspect })}
+                        className={`h-9 rounded-[9px] font-mono text-[11px] transition-colors ${
+                          active
+                            ? 'bg-[#ffd60a] text-black font-semibold'
+                            : 'bg-white/10 text-white/85 hover:bg-white/16'
+                        }`}
+                      >
+                        {aspect}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-between rounded-[10px] bg-white/[0.04] px-3 py-2">
+                  <span className="text-[12px] text-white/80">Compare 16:9 crop in frame</span>
                   <button
                     type="button"
                     onClick={() => onUpdate({ showCropCompare: !settings.showCropCompare })}
-                    className={`rounded-[7px] px-2 py-0.5 font-mono text-[10px] transition-colors ${
+                    className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] transition-colors ${
                       settings.showCropCompare
                         ? 'bg-[#ffd60a]/20 text-[#ffd60a]'
                         : 'bg-white/10 text-white/70'
                     }`}
                   >
-                    {settings.showCropCompare ? '16:9 compare on' : 'Compare 16:9'}
+                    {settings.showCropCompare ? 'ON' : 'OFF'}
                   </button>
-                </div>
-                <div className="space-y-1.5">
-                  {OPEN_GATE_PRESETS.map((preset) => {
-                    const selected = preset.id === settings.openGateId;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => onUpdate({ openGateId: preset.id })}
-                        className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left transition-colors ${
-                          selected
-                            ? 'bg-[#ffd60a]/14 text-[#ffd60a]'
-                            : 'bg-white/[0.04] text-white hover:bg-white/[0.08]'
-                        }`}
-                      >
-                        <div>
-                          <div className="text-[13px] font-medium">{preset.shortLabel}</div>
-                          <div className="font-mono text-[10px] text-white/50">
-                            {preset.width}×{preset.height} · {preset.note}
-                          </div>
-                        </div>
-                        <span className="font-mono text-[10px] text-white/60">
-                          {preset.megapixels}
-                        </span>
-                      </button>
-                    );
-                  })}
                 </div>
                 <div className="h-px bg-white/8" />
                 <div>
@@ -418,17 +461,17 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 </div>
               </section>
 
-              {/* Full Camera2 Processing (WYSIWYG) Card */}
+              {/* Native Camera2 Processing Card */}
               <section className="rounded-[18px] bg-[#17171a] p-4 space-y-3.5">
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="text-[15px] font-medium text-white">Processing (Camera2 ISP)</h3>
                     <p className="text-[11px] text-white/50">
-                      Same tone curve & ISP settings apply to preview, stills & video
+                      Uses your sensor&apos;s native tone curve — only supported modes are enabled
                     </p>
                   </div>
                   <span className="font-mono text-[10px] text-[#ffd60a]">
-                    {settings.wysiwygEnabled ? 'WYSIWYG' : 'RAW VIEW'}
+                    {PROCESSING_PRESETS.find((p) => p.id === settings.processingPreset)?.label}
                   </span>
                 </div>
 
@@ -443,8 +486,6 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                         onClick={() =>
                           onUpdate({
                             processingPreset: preset.id,
-                            contrast: preset.contrast,
-                            shadowLift: preset.shadowLift,
                             noiseReduction: preset.noiseReduction,
                             sharpening: preset.sharpening,
                             distortionMode: preset.distortionMode,
@@ -465,58 +506,9 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                   })}
                 </div>
 
-                {/* Live Tone Curve Preview */}
-                <ToneCurvePreview
-                  contrast={settings.contrast}
-                  shadowLift={settings.shadowLift}
-                />
-
-                {/* Contrast & Shadow Lift sliders */}
-                <div className="space-y-2.5">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-[12px] text-white/80">Contrast curve</span>
-                      <span className="font-mono text-[11px] text-[#ffd60a] tabular-nums">
-                        {settings.contrast >= 0 ? `+${Math.round(settings.contrast * 100)}` : Math.round(settings.contrast * 100)}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-0.35}
-                      max={0.45}
-                      step={0.01}
-                      value={settings.contrast}
-                      onChange={(e) => onUpdate({ contrast: Number(e.target.value) })}
-                      className="w-full accent-[#ffd60a] h-1 bg-white/15 appearance-none rounded-full cursor-pointer"
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-[12px] text-white/80">Shadow lift</span>
-                      <span className="font-mono text-[11px] text-[#ffd60a] tabular-nums">
-                        +{Math.round(settings.shadowLift * 100)}
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={0.22}
-                      step={0.01}
-                      value={settings.shadowLift}
-                      onChange={(e) => onUpdate({ shadowLift: Number(e.target.value) })}
-                      className="w-full accent-[#ffd60a] h-1 bg-white/15 appearance-none rounded-full cursor-pointer"
-                    />
-                  </div>
-                </div>
-
-                <div className="h-px bg-white/8" />
-
-                <ToggleRow
-                  title="WYSIWYG tone preview"
-                  subtitle="Preview exact contrast & shadow curve before capture"
-                  checked={settings.wysiwygEnabled}
-                  onToggle={() => onUpdate({ wysiwygEnabled: !settings.wysiwygEnabled })}
-                />
+                <p className="text-[11px] text-white/55 leading-snug">
+                  {PROCESSING_PRESETS.find((p) => p.id === settings.processingPreset)?.description}
+                </p>
 
                 <div className="h-px bg-white/8" />
 
@@ -710,6 +702,21 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                   </div>
                 </div>
               </section>
+
+              {/* Simple Changelog Card */}
+              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[15px] font-medium text-white">What&apos;s new</h3>
+                  <span className="font-mono text-[11px] text-[#ffd60a]">v0.3.0</span>
+                </div>
+                <ul className="space-y-1.5 text-[12px] text-white/65 leading-snug">
+                  <li>Removed manual contrast &amp; shadow lift curves so photos keep native shadows and highlights.</li>
+                  <li>New Natural (Open Camera-style) default processing with strict hardware mode checks.</li>
+                  <li>Added 4:3, 16:9, 1:1, and Full photo ratios plus 1440p, 1080p, and 720p 16:9 video sizes.</li>
+                  <li>Fixed top quick-utility strip overlap when manual controls are open.</li>
+                  <li>Horizon level now defaults to off for a cleaner viewfinder.</li>
+                </ul>
+              </section>
             </>
           )}
           <div className="h-6" />
@@ -781,42 +788,6 @@ function IspLevelRow<T extends string>({
           </button>
         ))}
       </div>
-    </div>
-  );
-}
-
-function ToneCurvePreview({
-  contrast,
-  shadowLift,
-}: {
-  contrast: number;
-  shadowLift: number;
-}) {
-  const pts: string[] = [];
-  const samples = 24;
-  for (let i = 0; i <= samples; i++) {
-    const x = i / samples;
-    const sCurve = x - contrast * Math.sin(x * Math.PI * 2) * 0.16;
-    const lifted = sCurve + shadowLift * Math.pow(1 - x, 2.2);
-    const y = Math.max(0, Math.min(1, lifted));
-    pts.push(`${(x * 260).toFixed(1)},${((1 - y) * 62 + 4).toFixed(1)}`);
-  }
-  return (
-    <div className="rounded-[12px] bg-[#0e0e11] p-2.5 border border-white/6">
-      <svg viewBox="0 0 260 70" className="w-full h-[64px]">
-        <line x1="0" y1="66" x2="260" y2="4" stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" strokeWidth="1" />
-        <line x1="65" y1="0" x2="65" y2="70" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
-        <line x1="130" y1="0" x2="130" y2="70" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
-        <line x1="195" y1="0" x2="195" y2="70" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
-        <polyline
-          points={pts.join(' ')}
-          fill="none"
-          stroke="#ffd60a"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
     </div>
   );
 }

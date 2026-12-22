@@ -30,14 +30,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.reframe.camera.engine.Camera2Engine
 import app.reframe.camera.engine.DetectedLens
 import app.reframe.camera.engine.IspLevel
 import app.reframe.camera.engine.ManualExposureState
 import app.reframe.camera.engine.OpenGatePreset
+import app.reframe.camera.engine.PhotoAspect
 import app.reframe.camera.engine.ProcessingPreset
 import app.reframe.camera.engine.VideoProfile
 import kotlin.math.abs
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 enum class FrameGuide(val label: String, val ratio: Float?) {
@@ -232,16 +233,91 @@ fun SettingsSheet(
             } else {
                 when (activeTab) {
                     SettingsTab.PHOTO -> {
-                        // Full Camera2 Processing & WYSIWYG Section
+                        // Photo Aspect Ratio & Real Resolution Card (supports more than 4:3 Open Gate!)
+                        SettingsCard {
+                            val activeAspect = exposure.photoAspect
+                            val aspectSizes = remember(activeLens?.key, activeAspect) {
+                                activeLens?.let { Camera2Engine.companionPhotoSizesForAspect(it, activeAspect) }
+                                    ?.take(8)
+                                    ?: emptyList()
+                            }
+                            val currentSizeLabel = remember(activeLens?.key, activeAspect, exposure.selectedPhotoSizeKey) {
+                                val chosen = exposure.selectedPhotoSizeKey?.let { key ->
+                                    aspectSizes.firstOrNull { "${it.width}x${it.height}" == key }
+                                } ?: aspectSizes.firstOrNull()
+                                if (chosen != null) {
+                                    val mp = (chosen.width.toLong() * chosen.height.toLong()) / 1_000_000f
+                                    "${chosen.width}×${chosen.height} · ${String.format("%.1f", mp)}MP"
+                                } else {
+                                    activeAspect.label
+                                }
+                            }
+
+                            CardHeaderRow("Photo aspect & size", activeAspect.label)
+                            BasicText(
+                                text = currentSizeLabel,
+                                style = TextStyle(color = SettingsColors.Muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PhotoAspect.entries.forEach { aspect ->
+                                    ChipOption(
+                                        label = aspect.label,
+                                        active = activeAspect == aspect,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        onUpdateExposure(
+                                            exposure.copy(
+                                                photoAspect = aspect,
+                                                selectedPhotoSizeKey = null
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (aspectSizes.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                CardDivider()
+                                Spacer(modifier = Modifier.height(6.dp))
+                                BasicText(
+                                    text = if (activeAspect == PhotoAspect.RATIO_4_3) {
+                                        "Full sensor 4:3 resolutions reported by this lens"
+                                    } else {
+                                        "Supported ${activeAspect.label} JPEG resolutions on this lens"
+                                    },
+                                    style = TextStyle(color = SettingsColors.Subtle, fontSize = 10.sp)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                aspectSizes.forEachIndexed { idx, sz ->
+                                    val key = "${sz.width}x${sz.height}"
+                                    val mp = (sz.width.toLong() * sz.height.toLong()) / 1_000_000f
+                                    val isSelected = if (exposure.selectedPhotoSizeKey == null) idx == 0 else exposure.selectedPhotoSizeKey == key
+                                    OptionSelectRow(
+                                        title = "${sz.width}×${sz.height}",
+                                        subtitle = if (idx == 0) "Max available for ${activeAspect.label}" else "Downscaled native output",
+                                        trailing = String.format("%.1f MP", mp),
+                                        selected = isSelected,
+                                        enabled = true
+                                    ) {
+                                        onUpdateExposure(exposure.copy(selectedPhotoSizeKey = key))
+                                    }
+                                }
+                            }
+                        }
+
+                        // Clean Open Camera–style Processing Card (NO manual darkening tone curve!)
                         SettingsCard {
                             CardHeaderRow("Processing (Camera2 ISP)", exposure.processingPreset.shortLabel)
                             BasicText(
-                                text = "Applies identically to live viewfinder, stills, and video.",
+                                text = "Keeps the phone's natural tone curve intact. Unavailable modes are automatically skipped.",
                                 style = TextStyle(color = SettingsColors.Muted, fontSize = 11.sp)
                             )
                             Spacer(modifier = Modifier.height(10.dp))
 
-                            // Style Preset Pills
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -253,18 +329,7 @@ fun SettingsSheet(
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         onUpdateExposure(
-                                            exposure.copy(
-                                                processingPreset = pp,
-                                                noiseReductionMode = pp.nr,
-                                                edgeMode = pp.edge,
-                                                shadingMode = pp.shading,
-                                                distortionMode = pp.distortion,
-                                                hotPixelMode = pp.hotPixel,
-                                                aberrationMode = pp.aberration,
-                                                colorCorrectionMode = pp.color,
-                                                contrast = pp.contrast,
-                                                shadowLift = pp.shadowLift
-                                            )
+                                            Camera2Engine.resolvePresetForLens(pp, activeLens, exposure)
                                         )
                                     }
                                 }
@@ -275,45 +340,7 @@ fun SettingsSheet(
                                 style = TextStyle(color = SettingsColors.Subtle, fontSize = 10.sp)
                             )
 
-                            Spacer(modifier = Modifier.height(12.dp))
-                            // Mini live WYSIWYG Tone Curve visualization
-                            ToneCurvePreview(
-                                contrast = exposure.contrast,
-                                shadowLift = exposure.shadowLift
-                            )
-
                             Spacer(modifier = Modifier.height(10.dp))
-                            FloatTrackSlider(
-                                title = "Contrast curve",
-                                valueLabel = String.format("%+.2f", exposure.contrast),
-                                norm = (exposure.contrast + 1f) / 2f,
-                                onNormChange = { n ->
-                                    val c = ((n * 2f - 1f) * 20f).roundToInt() / 20f
-                                    onUpdateExposure(exposure.copy(contrast = c.coerceIn(-1f, 1f)))
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            FloatTrackSlider(
-                                title = "Shadow lift",
-                                valueLabel = "${(exposure.shadowLift * 100f).roundToInt()}%",
-                                norm = exposure.shadowLift,
-                                onNormChange = { n ->
-                                    val s = (n * 20f).roundToInt() / 20f
-                                    onUpdateExposure(exposure.copy(shadowLift = s.coerceIn(0f, 1f)))
-                                }
-                            )
-
-                            Spacer(modifier = Modifier.height(10.dp))
-                            CardDivider()
-
-                            SwitchRow(
-                                title = "WYSIWYG tone preview",
-                                subtitle = "Show exact Camera2 tone curve live in the viewfinder",
-                                checked = exposure.wysiwygEnabled,
-                                onToggle = {
-                                    onUpdateExposure(exposure.copy(wysiwygEnabled = !exposure.wysiwygEnabled))
-                                }
-                            )
                             CardDivider()
 
                             IspModeRow(
@@ -415,26 +442,6 @@ fun SettingsSheet(
                                         onUpdateExposure(exposure.copy(jpegQuality = q))
                                     }
                                 }
-                            }
-                        }
-
-                        // Open Gate Resolution Group
-                        SettingsCard {
-                            CardHeaderRow("Open Gate resolution", preset.shortLabel)
-                            Spacer(modifier = Modifier.height(8.dp))
-                            OpenGatePreset.entries.forEach { p ->
-                                val supported = p.outputWidth <= maxW + 160
-                                OptionSelectRow(
-                                    title = p.shortLabel,
-                                    subtitle = if (p.isDownscaledFrom4K) {
-                                        "${p.outputWidth}×${p.outputHeight} · Full 4:3 downscaled"
-                                    } else {
-                                        "${p.outputWidth}×${p.outputHeight}"
-                                    },
-                                    trailing = if (supported) "${p.outputHeight}p" else "N/A",
-                                    selected = p == preset,
-                                    enabled = supported
-                                ) { onSelectPreset(p) }
                             }
                         }
 
@@ -616,14 +623,50 @@ fun SettingsSheet(
                             Spacer(modifier = Modifier.height(12.dp))
                             CardDivider()
                             Spacer(modifier = Modifier.height(10.dp))
-                            CardHeaderRow("Open Gate video size", preset.shortLabel)
+                            CardHeaderRow("Video resolution", preset.shortLabel)
                             Spacer(modifier = Modifier.height(6.dp))
-                            OpenGatePreset.entries.forEach { p ->
-                                val supported = p.outputWidth <= maxW + 160
+                            BasicText(
+                                text = "OPEN GATE (4:3)",
+                                style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val videoSizes = activeLens?.availableVideoSizes ?: emptyList()
+                            OpenGatePreset.entries.filter { it.isOpenGate }.forEach { p ->
+                                val supported = if (videoSizes.isEmpty()) {
+                                    p.outputWidth <= maxW + 160
+                                } else {
+                                    videoSizes.any {
+                                        abs((it.width.toDouble() / it.height.toDouble()) - (4.0 / 3.0)) < 0.08 &&
+                                            it.width >= p.outputWidth - 120
+                                    }
+                                }
+                                OptionSelectRow(
+                                    title = p.shortLabel,
+                                    subtitle = if (p.isDownscaledFrom4K) "${p.outputWidth}×${p.outputHeight} · 4:3 downscaled" else "${p.outputWidth}×${p.outputHeight}",
+                                    trailing = if (supported) "4:3 OG" else "N/A",
+                                    selected = p == preset,
+                                    enabled = supported
+                                ) { onSelectPreset(p) }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            BasicText(
+                                text = "STANDARD (16:9)",
+                                style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            OpenGatePreset.entries.filter { !it.isOpenGate }.forEach { p ->
+                                val supported = if (videoSizes.isEmpty()) {
+                                    p.outputWidth <= maxW + 160
+                                } else {
+                                    videoSizes.any {
+                                        abs((it.width.toDouble() / it.height.toDouble()) - (16.0 / 9.0)) < 0.08 &&
+                                            it.width >= p.outputWidth - 120
+                                    }
+                                }
                                 OptionSelectRow(
                                     title = p.shortLabel,
                                     subtitle = "${p.outputWidth}×${p.outputHeight}",
-                                    trailing = if (p.isDownscaledFrom4K) "4:3 OG" else p.shortLabel,
+                                    trailing = if (supported) "16:9" else "N/A",
                                     selected = p == preset,
                                     enabled = supported
                                 ) { onSelectPreset(p) }
@@ -727,6 +770,37 @@ fun SettingsSheet(
                                     )
                                 }
                                 ChevronRightIcon(modifier = Modifier.size(16.dp), color = SettingsColors.Muted)
+                            }
+                        }
+
+                        // Simple Changelog Card
+                        SettingsCard {
+                            CardHeaderRow("What's new", "v0.3.0")
+                            Spacer(modifier = Modifier.height(8.dp))
+                            listOf(
+                                "Removed manual photo tone curve that darkened shots",
+                                "Added Natural (Open Camera style) default ISP tuning",
+                                "Presets now strictly skip unsupported lens modes",
+                                "Added 4:3, 16:9, 1:1 & Full photo and video sizes",
+                                "Fixed quick strip overlap when manual bar is open",
+                                "Horizon level is now off by default"
+                            ).forEach { note ->
+                                Row(
+                                    modifier = Modifier.padding(vertical = 2.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(4.dp)
+                                            .clip(CircleShape)
+                                            .background(SettingsColors.Accent)
+                                    )
+                                    BasicText(
+                                        text = note,
+                                        style = TextStyle(color = SettingsColors.Muted, fontSize = 11.sp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -836,109 +910,41 @@ private fun IspModeRow(
     onSelect: (IspLevel) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        BasicText(
-            text = title,
-            style = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        )
-        Spacer(modifier = Modifier.height(6.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            options.forEach { lvl ->
-                val isSupported = supported.isEmpty() || mapToInt(lvl) in supported
-                ChipOption(
-                    label = lvl.shortLabel,
-                    active = selected == lvl,
-                    modifier = Modifier.weight(1f),
-                    enabled = isSupported
-                ) { onSelect(lvl) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ToneCurvePreview(contrast: Float, shadowLift: Float) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF0E0E10))
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            drawLine(Color(0x22FFFFFF), Offset(0f, h), Offset(w, 0f), 1f)
-            val path = Path()
-            val lift = shadowLift.coerceIn(0f, 1f) * 0.14f
-            val c = contrast.coerceIn(-1f, 1f)
-            val steps = 24
-            for (i in 0..steps) {
-                val x = i.toFloat() / steps.toFloat()
-                val sCurve = if (c >= 0f) {
-                    val p = 1f + c * 1.1f
-                    if (x < 0.5f) 0.5f * (2f * x).pow(p)
-                    else 1f - 0.5f * (2f * (1f - x)).pow(p)
-                } else {
-                    x * (1f + c * 0.45f) + 0.5f * (-c * 0.45f)
-                }
-                val y = (sCurve + lift * (1f - x).pow(2.2f)).coerceIn(0f, 1f)
-                val px = x * w
-                val py = h - y * h
-                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
-            }
-            drawPath(path, SettingsColors.Accent, style = Stroke(width = 2.6f, cap = StrokeCap.Round))
-        }
-    }
-}
-
-@Composable
-private fun FloatTrackSlider(
-    title: String,
-    valueLabel: String,
-    norm: Float,
-    onNormChange: (Float) -> Unit
-) {
-    val latestOnChange by rememberUpdatedState(onNormChange)
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            BasicText(text = title, style = TextStyle(color = Color.White, fontSize = 13.sp))
             BasicText(
-                text = valueLabel,
-                style = TextStyle(color = SettingsColors.Accent, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                text = title,
+                style = TextStyle(
+                    color = if (supported.isEmpty()) SettingsColors.Subtle else Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
             )
+            if (supported.isEmpty()) {
+                BasicText(
+                    text = "Unavailable",
+                    style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                )
+            }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(30.dp)
-                .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        latestOnChange((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
-                    }
+        if (supported.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                options.forEach { lvl ->
+                    val isSupported = mapToInt(lvl) in supported
+                    ChipOption(
+                        label = lvl.shortLabel,
+                        active = selected == lvl && isSupported,
+                        modifier = Modifier.weight(1f),
+                        enabled = isSupported
+                    ) { onSelect(lvl) }
                 }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        latestOnChange((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
-                    }
-                }
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val cy = size.height / 2f
-                val pad = 10f
-                val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
-                val tx = pad + norm.coerceIn(0f, 1f) * trackW
-                drawLine(Color(0x32FFFFFF), Offset(pad, cy), Offset(size.width - pad, cy), 5f, StrokeCap.Round)
-                drawLine(SettingsColors.Accent, Offset(pad, cy), Offset(tx, cy), 5f, StrokeCap.Round)
-                drawCircle(Color.White, 13f, Offset(tx, cy))
-                drawCircle(SettingsColors.Accent, 5f, Offset(tx, cy))
             }
         }
     }

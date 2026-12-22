@@ -38,6 +38,8 @@ export type CodecFormat =
 
 export type PhotoFormat = 'DNG_12BIT' | 'HEIF_10BIT' | 'JPEG_SDR';
 
+export type PhotoAspect = '4:3' | '16:9' | '1:1' | 'Full';
+
 export type DesqueezeRatio = 1.0 | 1.33 | 1.5 | 1.6 | 1.8 | 2.0;
 
 export type MeteringMode = 'MATRIX' | 'SPOT' | 'HIGHLIGHT' | 'CENTER';
@@ -100,6 +102,7 @@ export interface CameraSettings {
   videoProfile: VideoProfileId;
   videoBitrateMbps: number;
   photoFormat: PhotoFormat;
+  photoAspect: PhotoAspect;
   lutId: string;
   guideRatio: GuideRatio;
   guideOpacity: number;
@@ -131,10 +134,7 @@ export interface CameraSettings {
   audioMeter: boolean;
   noiseReduction: 'OFF' | 'LOW' | 'DAILY';
   sharpening: 'OFF' | 'LOW' | 'NATURAL';
-  processingPreset: 'NATURAL' | 'BALANCED' | 'FILM' | 'CRISP';
-  contrast: number; // -0.4 to +0.5
-  shadowLift: number; // 0.0 to 0.25
-  wysiwygEnabled: boolean;
+  processingPreset: 'NATURAL' | 'BALANCED' | 'RAW_LOOK' | 'CRISP';
   distortionMode: 'OFF' | 'FAST' | 'HQ';
   shadingMode: 'OFF' | 'FAST' | 'HQ';
   hotPixelMode: 'OFF' | 'FAST' | 'HQ';

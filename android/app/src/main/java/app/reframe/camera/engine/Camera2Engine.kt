@@ -35,20 +35,35 @@ import kotlin.math.sqrt
 
 enum class ReframeMode { PHOTO, RAW, VIDEO }
 
+enum class PhotoAspect(val label: String, val landscapeRatio: Float?) {
+    RATIO_4_3("4:3", 4f / 3f),
+    RATIO_16_9("16:9", 16f / 9f),
+    RATIO_1_1("1:1", 1f),
+    RATIO_FULL("Full", null);
+
+    /** Portrait-mode container ratio (width / height) for vertical viewfinder framing. */
+    val portraitViewRatio: Float?
+        get() = landscapeRatio?.let { 1f / it }
+}
+
 enum class OpenGatePreset(
     val shortLabel: String,
     val outputWidth: Int,
     val outputHeight: Int,
     val baseBitrateMbps: Int,
-    val isDownscaledFrom4K: Boolean
+    val isDownscaledFrom4K: Boolean,
+    val isOpenGate: Boolean = true
 ) {
-    OG_4K("4K OG", 3840, 2880, 145, false),
-    OG_32K("3.2K OG", 3200, 2400, 105, true),
-    OG_28K("2.8K OG", 2816, 2112, 82, true),
-    OG_2K("2K OG", 2048, 1536, 54, true),
-    OG_1440("1440 OG", 1920, 1440, 42, true),
-    OG_1080("1080 OG", 1440, 1080, 26, true),
-    CROP_4K_169("4K 16:9", 3840, 2160, 112, false)
+    OG_4K("4K OG", 3840, 2880, 145, false, true),
+    OG_32K("3.2K OG", 3200, 2400, 105, true, true),
+    OG_28K("2.8K OG", 2816, 2112, 82, true, true),
+    OG_2K("2K OG", 2048, 1536, 54, true, true),
+    OG_1440("1440 OG", 1920, 1440, 42, true, true),
+    OG_1080("1080 OG", 1440, 1080, 26, true, true),
+    CROP_4K_169("4K 16:9", 3840, 2160, 112, false, false),
+    VID_1440_169("1440p 16:9", 2560, 1440, 68, false, false),
+    VID_1080_169("1080p 16:9", 1920, 1080, 38, false, false),
+    VID_720_169("720p 16:9", 1280, 720, 18, false, false)
 }
 
 enum class VideoProfile(
@@ -81,65 +96,55 @@ enum class ProcessingPreset(
     val distortion: IspLevel,
     val hotPixel: IspLevel,
     val aberration: IspLevel,
-    val color: IspLevel,
-    val contrast: Float,
-    val shadowLift: Float
+    val color: IspLevel
 ) {
     NATURAL(
-        label = "Zero-ISP Raw Look",
-        shortLabel = "RAW LOOK",
-        description = "Disables sharpening & noise smoothing for organic sensor texture.",
-        nr = IspLevel.OFF,
-        edge = IspLevel.OFF,
-        shading = IspLevel.OFF,
-        distortion = IspLevel.OFF,
-        hotPixel = IspLevel.FAST,
-        aberration = IspLevel.OFF,
-        color = IspLevel.HIGH_QUALITY,
-        contrast = 0f,
-        shadowLift = 0.08f
-    ),
-    BALANCED(
-        label = "Balanced Daily",
-        shortLabel = "DAILY",
-        description = "Minimal grain cleanup, zero halos, optical shading & distortion on.",
-        nr = IspLevel.MINIMAL,
+        label = "Natural (Open Camera)",
+        shortLabel = "NATURAL",
+        description = "Clean native ISP tones without forced HD sharpening or manual tone darkening.",
+        nr = IspLevel.FAST,
         edge = IspLevel.OFF,
         shading = IspLevel.FAST,
         distortion = IspLevel.FAST,
         hotPixel = IspLevel.FAST,
         aberration = IspLevel.FAST,
-        color = IspLevel.HIGH_QUALITY,
-        contrast = 0.08f,
-        shadowLift = 0.06f
+        color = IspLevel.FAST
     ),
-    FILM(
-        label = "Film Curve",
-        shortLabel = "FILM",
-        description = "Soft highlight rolloff, lifted shadows, gentle micro-contrast.",
+    BALANCED(
+        label = "Balanced Daily",
+        shortLabel = "DAILY",
+        description = "Gentle noise reduction and light sharpness for everyday photos.",
+        nr = IspLevel.FAST,
+        edge = IspLevel.FAST,
+        shading = IspLevel.FAST,
+        distortion = IspLevel.FAST,
+        hotPixel = IspLevel.FAST,
+        aberration = IspLevel.FAST,
+        color = IspLevel.FAST
+    ),
+    RAW_LOOK(
+        label = "Low Processing",
+        shortLabel = "RAW LOOK",
+        description = "Minimal noise smoothing with sharpening off for organic sensor grain.",
         nr = IspLevel.MINIMAL,
         edge = IspLevel.OFF,
-        shading = IspLevel.HIGH_QUALITY,
-        distortion = IspLevel.FAST,
-        hotPixel = IspLevel.HIGH_QUALITY,
-        aberration = IspLevel.HIGH_QUALITY,
-        color = IspLevel.HIGH_QUALITY,
-        contrast = -0.15f,
-        shadowLift = 0.24f
+        shading = IspLevel.FAST,
+        distortion = IspLevel.OFF,
+        hotPixel = IspLevel.FAST,
+        aberration = IspLevel.OFF,
+        color = IspLevel.FAST
     ),
     CRISP(
-        label = "Crisp Detail",
+        label = "Crisp HQ",
         shortLabel = "CRISP",
-        description = "Maximum Camera2 HQ noise reduction, lens correction, and contrast.",
+        description = "Uses High Quality only where supported by this lens; unavailable modes fall back.",
         nr = IspLevel.HIGH_QUALITY,
         edge = IspLevel.HIGH_QUALITY,
         shading = IspLevel.HIGH_QUALITY,
         distortion = IspLevel.HIGH_QUALITY,
         hotPixel = IspLevel.HIGH_QUALITY,
         aberration = IspLevel.HIGH_QUALITY,
-        color = IspLevel.HIGH_QUALITY,
-        contrast = 0.28f,
-        shadowLift = 0f
+        color = IspLevel.HIGH_QUALITY
     )
 }
 
@@ -176,6 +181,8 @@ data class DetectedLens(
     val recommendedVideoProfile: VideoProfile,
     val maxOpenGateSize: Size,
     val maxStillSize: Size,
+    val availablePhotoSizes: List<Size>,
+    val availableVideoSizes: List<Size>,
     val activeArraySize: Size,
     val hardwareLevelLabel: String,
     val isProbed: Boolean,
@@ -205,21 +212,21 @@ data class ManualExposureState(
     val zoomRatio: Float = 1f,
     val oisEnabled: Boolean = true,
     val audioEnabled: Boolean = true,
-    val videoProfile: VideoProfile = VideoProfile.DIRECT_LOG,
+    val videoProfile: VideoProfile = VideoProfile.STANDARD,
     val videoBitrateMbps: Int = 50,
-    // Full Camera2 ISP & WYSIWYG Processing
-    val processingPreset: ProcessingPreset = ProcessingPreset.BALANCED,
-    val noiseReductionMode: IspLevel = IspLevel.MINIMAL,
+    // Photo aspect ratio & chosen resolution ("WxH", null = largest supported for aspect)
+    val photoAspect: PhotoAspect = PhotoAspect.RATIO_4_3,
+    val selectedPhotoSizeKey: String? = null,
+    // Natural Open Camera–style Camera2 ISP processing (strictly capability-gated)
+    val processingPreset: ProcessingPreset = ProcessingPreset.NATURAL,
+    val noiseReductionMode: IspLevel = IspLevel.FAST,
     val edgeMode: IspLevel = IspLevel.OFF,
     val shadingMode: IspLevel = IspLevel.FAST,
     val distortionMode: IspLevel = IspLevel.FAST,
     val hotPixelMode: IspLevel = IspLevel.FAST,
     val aberrationMode: IspLevel = IspLevel.FAST,
-    val colorCorrectionMode: IspLevel = IspLevel.HIGH_QUALITY,
-    val contrast: Float = 0.08f,
-    val shadowLift: Float = 0.06f,
-    val jpegQuality: Int = 96,
-    val wysiwygEnabled: Boolean = true
+    val colorCorrectionMode: IspLevel = IspLevel.FAST,
+    val jpegQuality: Int = 96
 )
 
 /**
@@ -589,18 +596,32 @@ class Camera2Engine(private val context: Context) {
             .maxByOrNull { it.width * it.height } ?: Size(1920, 1440)
 
         val jpegSizes = try {
-            map?.getOutputSizes(ImageFormat.JPEG)?.filter { it.width > 0 && it.height > 0 }?.toTypedArray()
+            map?.getOutputSizes(ImageFormat.JPEG)
+                ?.filter { it.width >= 640 && it.height >= 480 }
+                ?.distinctBy { "${it.width}x${it.height}" }
+                ?.sortedByDescending { it.width.toLong() * it.height.toLong() }
+                ?.toTypedArray()
                 ?: emptyArray()
         } catch (_: Throwable) {
             emptyArray()
+        }
+        val videoSizes = try {
+            map?.getOutputSizes(MediaRecorder::class.java)
+                ?.filter { it.width >= 640 && it.height >= 480 }
+                ?.distinctBy { "${it.width}x${it.height}" }
+                ?.sortedByDescending { it.width.toLong() * it.height.toLong() }
+                ?.toList()
+                ?: emptyList()
+        } catch (_: Throwable) {
+            emptyList()
         }
         val jpeg43 = jpegSizes.filter { s ->
             val ratio = s.width.toDouble() / s.height.toDouble()
             abs(ratio - (4.0 / 3.0)) < 0.05
         }
         val maxStill = (jpeg43.ifEmpty { jpegSizes.toList() })
-            .filter { it.width <= 4096 && it.height <= 3072 }
-            .maxByOrNull { it.width * it.height }
+            .filter { it.width <= 4608 && it.height <= 3456 }
+            .maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?: jpeg43.ifEmpty { jpegSizes.toList() }.minByOrNull { abs(it.width - 4000) }
             ?: maxOg
 
@@ -644,6 +665,8 @@ class Camera2Engine(private val context: Context) {
             recommendedVideoProfile = recommendedProfile,
             maxOpenGateSize = maxOg,
             maxStillSize = maxStill,
+            availablePhotoSizes = jpegSizes.toList(),
+            availableVideoSizes = videoSizes,
             activeArraySize = activeSize,
             hardwareLevelLabel = hwLevel,
             isProbed = isProbed,
@@ -652,8 +675,8 @@ class Camera2Engine(private val context: Context) {
         )
     }
 
-    /** Picks a crisp 4:3 preview buffer size around 1440-1920px wide for smooth 60fps viewfinder. */
-    fun pickOptimalPreviewSize(lens: DetectedLens): Size {
+    /** Picks an optimal preview buffer size matching the selected aspect ratio for smooth framing. */
+    fun pickOptimalPreviewSize(lens: DetectedLens, aspect: PhotoAspect = PhotoAspect.RATIO_4_3): Size {
         return try {
             val activeId = lens.physicalCameraId ?: lens.cameraId
             val chars = try {
@@ -666,14 +689,41 @@ class Camera2Engine(private val context: Context) {
             val sizes = map.getOutputSizes(SurfaceTexture::class.java)
                 ?.filter { it.width > 0 && it.height > 0 }
                 ?: return Size(1440, 1080)
-            val ratio43 = sizes.filter { abs((it.width.toDouble() / it.height.toDouble()) - (4.0 / 3.0)) < 0.04 }
-            val pool = ratio43.ifEmpty { sizes }
+            val targetAspect = aspect.landscapeRatio?.toDouble() ?: (16.0 / 9.0)
+            val matched = sizes.filter { abs((it.width.toDouble() / it.height.toDouble()) - targetAspect) < 0.06 }
+            val pool = matched.ifEmpty { sizes }
             pool.filter { it.width in 1080..1920 }.maxByOrNull { it.width * it.height }
                 ?: pool.minByOrNull { abs(it.width - 1440) }
                 ?: Size(1440, 1080)
         } catch (_: Throwable) {
             Size(1440, 1080)
         }
+    }
+
+    /** Returns actual JPEG resolutions supported by this lens matching the chosen aspect ratio. */
+    fun photoSizesForAspect(lens: DetectedLens, aspect: PhotoAspect): List<Size> =
+        companionPhotoSizesForAspect(lens, aspect)
+
+    /** Picks the active JPEG capture size from user preference or highest supported size for aspect. */
+    fun pickPhotoCaptureSize(lens: DetectedLens, aspect: PhotoAspect, preferredKey: String?): Size {
+        val pool = companionPhotoSizesForAspect(lens, aspect)
+        if (preferredKey != null) {
+            pool.firstOrNull { "${it.width}x${it.height}" == preferredKey }?.let { return it }
+        }
+        return pool.firstOrNull() ?: lens.maxStillSize
+    }
+
+    /** Checks if a Video preset size is genuinely supported by this lens's MediaRecorder outputs. */
+    fun isVideoPresetSupported(lens: DetectedLens, preset: OpenGatePreset): Boolean {
+        val sizes = lens.availableVideoSizes
+        if (sizes.isEmpty()) return preset.outputWidth <= lens.maxOpenGateSize.width + 160
+        val targetAspect = if (preset.isOpenGate) 4.0 / 3.0 else 16.0 / 9.0
+        val matching = sizes.filter {
+            it.width > 0 && it.height > 0 &&
+                abs((it.width.toDouble() / it.height.toDouble()) - targetAspect) < 0.08
+        }
+        if (matching.isEmpty()) return false
+        return matching.any { it.width >= preset.outputWidth - 120 }
     }
 
     @SuppressLint("MissingPermission")
@@ -714,7 +764,7 @@ class Camera2Engine(private val context: Context) {
         evStep = safeCharGet(chars, CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 3f)
         minFocusDistance = safeCharGet(chars, CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
 
-        val optimalPreview = pickOptimalPreviewSize(lens)
+        val optimalPreview = pickOptimalPreviewSize(lens, exposure.photoAspect)
 
         try {
             cameraManager.openCamera(
@@ -812,9 +862,10 @@ class Camera2Engine(private val context: Context) {
 
             if (recorderSurface == null) {
                 jpegReader?.close()
+                val captureSize = pickPhotoCaptureSize(lens, exposure.photoAspect, exposure.selectedPhotoSizeKey)
                 jpegReader = ImageReader.newInstance(
-                    lens.maxStillSize.width.coerceAtLeast(640),
-                    lens.maxStillSize.height.coerceAtLeast(480),
+                    captureSize.width.coerceAtLeast(640),
+                    captureSize.height.coerceAtLeast(480),
                     ImageFormat.JPEG,
                     2
                 ).apply {
@@ -1063,7 +1114,7 @@ class Camera2Engine(private val context: Context) {
                 lens = lens,
                 mode = ReframeMode.VIDEO,
                 previewSurface = previewSurface,
-                previewSize = pickOptimalPreviewSize(lens),
+                previewSize = pickOptimalPreviewSize(lens, if (preset.isOpenGate) PhotoAspect.RATIO_4_3 else PhotoAspect.RATIO_16_9),
                 exposure = exposure,
                 recorderSurface = recorder.surface,
                 onReady = {
@@ -1117,7 +1168,7 @@ class Camera2Engine(private val context: Context) {
             lens = lens,
             mode = mode,
             previewSurface = previewSurface,
-            previewSize = pickOptimalPreviewSize(lens),
+            previewSize = pickOptimalPreviewSize(lens, exposure.photoAspect),
             exposure = exposure,
             recorderSurface = null,
             onReady = {},
@@ -1126,14 +1177,16 @@ class Camera2Engine(private val context: Context) {
     }
 
     private fun pickSupportedVideoSize(lens: DetectedLens, preset: OpenGatePreset): Size {
-        val map = characteristics?.let { safeCharGet(it, CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) }
-        val sizes = try {
-            map?.getOutputSizes(MediaRecorder::class.java) ?: emptyArray()
-        } catch (_: Throwable) {
-            emptyArray()
+        val sizes = lens.availableVideoSizes.ifEmpty {
+            val map = characteristics?.let { safeCharGet(it, CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) }
+            try {
+                map?.getOutputSizes(MediaRecorder::class.java)?.toList() ?: emptyList()
+            } catch (_: Throwable) {
+                emptyList()
+            }
         }
-        if (sizes.isEmpty()) return Size(1920, 1440)
-        val targetAspect = if (preset == OpenGatePreset.CROP_4K_169) 16.0 / 9.0 else 4.0 / 3.0
+        if (sizes.isEmpty()) return Size(preset.outputWidth, preset.outputHeight)
+        val targetAspect = if (preset.isOpenGate) 4.0 / 3.0 else 16.0 / 9.0
         val matchingAspect = sizes.filter { s ->
             s.width > 0 && s.height > 0 &&
                 abs((s.width.toDouble() / s.height.toDouble()) - targetAspect) < 0.08
@@ -1141,7 +1194,7 @@ class Camera2Engine(private val context: Context) {
 
         return matchingAspect
             .filter { it.width <= preset.outputWidth + 64 }
-            .maxByOrNull { it.width * it.height }
+            .maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?: matchingAspect.minByOrNull { abs(it.width - preset.outputWidth) }
             ?: Size(1920, 1440)
     }
@@ -1175,7 +1228,8 @@ class Camera2Engine(private val context: Context) {
 
         val cx = (normX.coerceIn(0.06f, 0.94f) * rect.width()).toInt()
         val cy = (normY.coerceIn(0.06f, 0.94f) * rect.height()).toInt()
-        val half = (minOf(rect.width(), rect.height()) * 0.075f).toInt().coerceAtLeast(1)
+        // Balanced 10% metering box avoids wild exposure jumps from tiny highlights/shadows
+        val half = (minOf(rect.width(), rect.height()) * 0.10f).toInt().coerceAtLeast(1)
         val meterRect = Rect(
             (cx - half).coerceAtLeast(0),
             (cy - half).coerceAtLeast(0),
@@ -1420,76 +1474,43 @@ class Camera2Engine(private val context: Context) {
             }
         }
 
-        // TRUE WYSIWYG Tone Mapping Curve: identical on preview, still capture, AND video recording!
-        val hasCustomCurve = abs(state.contrast) > 0.02f || state.shadowLift > 0.02f
+        // Clean Open Camera–style tone handling:
+        // NEVER override the phone ISP's adaptive tone curve in Photo/RAW or Rec.709 Video
+        // (manual linear curves make photos darker and lift shadows into noisy gray).
         val useVideoLogCurve = mode == ReframeMode.VIDEO &&
+            lens.supportsToneMapCurve &&
             (state.videoProfile == VideoProfile.FLAT ||
                 state.videoProfile == VideoProfile.DIRECT_LOG ||
                 state.videoProfile == VideoProfile.S_LOG_STYLE)
-        val shouldApplyCurve = lens.supportsToneMapCurve && state.wysiwygEnabled && (useVideoLogCurve || hasCustomCurve)
 
-        if (shouldApplyCurve) {
-            val curve = buildToneMapCurve(
-                profile = if (mode == ReframeMode.VIDEO) state.videoProfile else VideoProfile.STANDARD,
-                contrast = state.contrast,
-                shadowLift = state.shadowLift
-            )
+        if (useVideoLogCurve) {
+            val curve = buildToneMapCurve(profile = state.videoProfile)
             if (curve != null) {
                 try {
                     builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
                     builder.set(CaptureRequest.TONEMAP_CURVE, curve)
                 } catch (_: Throwable) {
-                    safeSet(builder, CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
+                    // Fall back silently to native ISP tone mapping
                 }
             }
-        } else {
-            safeSet(
-                builder,
-                CaptureRequest.TONEMAP_MODE,
-                if (state.wysiwygEnabled) CaptureRequest.TONEMAP_MODE_HIGH_QUALITY
-                else CaptureRequest.TONEMAP_MODE_FAST
-            )
         }
 
-        // Full Camera2 ISP Pipeline Controls (strictly gated by hardware capability)
-        applyIfSupported(
-            builder,
-            CaptureRequest.NOISE_REDUCTION_MODE,
-            mapNrMode(state.noiseReductionMode),
-            lens.supportedNrModes
-        )
-        applyIfSupported(
-            builder,
-            CaptureRequest.EDGE_MODE,
-            mapEdgeMode(state.edgeMode),
-            lens.supportedEdgeModes
-        )
-        applyIfSupported(
-            builder,
-            CaptureRequest.SHADING_MODE,
-            mapShadingMode(state.shadingMode),
-            lens.supportedShadingModes
-        )
+        // Strict hardware-gated Camera2 ISP pipeline controls (resolve against supported modes)
+        val nrInt = mapNrMode(resolveSupportedIspLevel(state.noiseReductionMode, lens.supportedNrModes, ::mapNrMode))
+        val edgeInt = mapEdgeMode(resolveSupportedIspLevel(state.edgeMode, lens.supportedEdgeModes, ::mapEdgeMode))
+        val shadingInt = mapShadingMode(resolveSupportedIspLevel(state.shadingMode, lens.supportedShadingModes, ::mapShadingMode))
+        val hotPixelInt = mapHotPixelMode(resolveSupportedIspLevel(state.hotPixelMode, lens.supportedHotPixelModes, ::mapHotPixelMode))
+        val aberrationInt = mapAberrationMode(resolveSupportedIspLevel(state.aberrationMode, lens.supportedAberrationModes, ::mapAberrationMode))
+
+        applyIfSupported(builder, CaptureRequest.NOISE_REDUCTION_MODE, nrInt, lens.supportedNrModes)
+        applyIfSupported(builder, CaptureRequest.EDGE_MODE, edgeInt, lens.supportedEdgeModes)
+        applyIfSupported(builder, CaptureRequest.SHADING_MODE, shadingInt, lens.supportedShadingModes)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            applyIfSupported(
-                builder,
-                CaptureRequest.DISTORTION_CORRECTION_MODE,
-                mapDistortionMode(state.distortionMode),
-                lens.supportedDistortionModes
-            )
+            val distInt = mapDistortionMode(resolveSupportedIspLevel(state.distortionMode, lens.supportedDistortionModes, ::mapDistortionMode))
+            applyIfSupported(builder, CaptureRequest.DISTORTION_CORRECTION_MODE, distInt, lens.supportedDistortionModes)
         }
-        applyIfSupported(
-            builder,
-            CaptureRequest.HOT_PIXEL_MODE,
-            mapHotPixelMode(state.hotPixelMode),
-            lens.supportedHotPixelModes
-        )
-        applyIfSupported(
-            builder,
-            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
-            mapAberrationMode(state.aberrationMode),
-            lens.supportedAberrationModes
-        )
+        applyIfSupported(builder, CaptureRequest.HOT_PIXEL_MODE, hotPixelInt, lens.supportedHotPixelModes)
+        applyIfSupported(builder, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, aberrationInt, lens.supportedAberrationModes)
 
         if (lens.supportsOis) {
             safeSet(
@@ -1501,36 +1522,19 @@ class Camera2Engine(private val context: Context) {
         }
     }
 
-    private fun buildToneMapCurve(
-        profile: VideoProfile,
-        contrast: Float,
-        shadowLift: Float
-    ): TonemapCurve? {
+    private fun buildToneMapCurve(profile: VideoProfile): TonemapCurve? {
         val steps = 16
         val points = FloatArray((steps + 1) * 2)
-        val lift = shadowLift.coerceIn(0f, 1f) * 0.14f
-        val c = contrast.coerceIn(-1f, 1f)
         for (i in 0..steps) {
             val x = i.toFloat() / steps.toFloat()
-            val base = when (profile) {
+            val y = when (profile) {
                 VideoProfile.FLAT -> (0.04f + 0.90f * x.pow(0.76f))
                 VideoProfile.DIRECT_LOG -> (0.06f + 0.88f * (ln(1f + x * 9f) / ln(10f)))
                 VideoProfile.S_LOG_STYLE -> (0.08f + 0.84f * (ln(1f + x * 18f) / ln(19f)))
                 else -> x
             }
-            // Apply smooth S-curve contrast around mid-gray (0.5)
-            val sCurve = if (c >= 0f) {
-                val p = 1f + c * 1.1f
-                if (base < 0.5f) 0.5f * (2f * base).pow(p)
-                else 1f - 0.5f * (2f * (1f - base)).pow(p)
-            } else {
-                // Negative contrast softens toward mid-gray
-                base * (1f + c * 0.45f) + 0.5f * (-c * 0.45f)
-            }
-            // Gentle shadow toe lift
-            val lifted = sCurve + lift * (1f - base).pow(2.2f)
             points[i * 2] = x
-            points[i * 2 + 1] = lifted.coerceIn(0f, 1f)
+            points[i * 2 + 1] = y.coerceIn(0f, 1f)
         }
         return try {
             TonemapCurve(points, points, points)
@@ -1545,5 +1549,148 @@ class Camera2Engine(private val context: Context) {
         val bGain = (1.65f * 2f.pow(-k * 0.55f)).coerceIn(0.8f, 3.2f)
         val gShift = 1.0f - (tint / 200f)
         return RggbChannelVector(rGain, gShift, gShift, bGain)
+    }
+
+    companion object {
+        fun companionPhotoSizesForAspect(lens: DetectedLens, aspect: PhotoAspect): List<Size> {
+            val all = lens.availablePhotoSizes.ifEmpty { listOf(lens.maxStillSize) }
+            val filtered = when (aspect) {
+                PhotoAspect.RATIO_FULL -> all
+                PhotoAspect.RATIO_4_3 -> all.filter { abs((it.width.toDouble() / it.height.toDouble()) - (4.0 / 3.0)) < 0.06 }
+                PhotoAspect.RATIO_16_9 -> all.filter { abs((it.width.toDouble() / it.height.toDouble()) - (16.0 / 9.0)) < 0.06 }
+                PhotoAspect.RATIO_1_1 -> all.filter { abs((it.width.toDouble() / it.height.toDouble()) - 1.0) < 0.06 }
+            }
+            return filtered.ifEmpty { all }
+        }
+
+        fun resolveSupportedIspLevel(
+            desired: IspLevel,
+            supported: IntArray,
+            mapToInt: (IspLevel) -> Int
+        ): IspLevel {
+            if (supported.isEmpty()) return IspLevel.OFF
+            if (mapToInt(desired) in supported) return desired
+            val fallbackOrder = when (desired) {
+                IspLevel.HIGH_QUALITY -> listOf(IspLevel.FAST, IspLevel.MINIMAL, IspLevel.OFF)
+                IspLevel.FAST -> listOf(IspLevel.HIGH_QUALITY, IspLevel.MINIMAL, IspLevel.OFF)
+                IspLevel.MINIMAL -> listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY)
+                IspLevel.OFF -> listOf(IspLevel.MINIMAL, IspLevel.FAST, IspLevel.HIGH_QUALITY)
+            }
+            return fallbackOrder.firstOrNull { mapToInt(it) in supported } ?: desired
+        }
+
+        fun resolvePresetForLens(
+            preset: ProcessingPreset,
+            lens: DetectedLens?,
+            current: ManualExposureState
+        ): ManualExposureState {
+            if (lens == null) {
+                return current.copy(
+                    processingPreset = preset,
+                    noiseReductionMode = preset.nr,
+                    edgeMode = preset.edge,
+                    shadingMode = preset.shading,
+                    distortionMode = preset.distortion,
+                    hotPixelMode = preset.hotPixel,
+                    aberrationMode = preset.aberration,
+                    colorCorrectionMode = preset.color
+                )
+            }
+            return current.copy(
+                processingPreset = preset,
+                noiseReductionMode = resolveSupportedIspLevel(preset.nr, lens.supportedNrModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.NOISE_REDUCTION_MODE_OFF
+                        IspLevel.MINIMAL -> CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL
+                        IspLevel.FAST -> CameraMetadata.NOISE_REDUCTION_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                    }
+                },
+                edgeMode = resolveSupportedIspLevel(preset.edge, lens.supportedEdgeModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.EDGE_MODE_OFF
+                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.EDGE_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.EDGE_MODE_HIGH_QUALITY
+                    }
+                },
+                shadingMode = resolveSupportedIspLevel(preset.shading, lens.supportedShadingModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.SHADING_MODE_OFF
+                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.SHADING_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.SHADING_MODE_HIGH_QUALITY
+                    }
+                },
+                distortionMode = resolveSupportedIspLevel(preset.distortion, lens.supportedDistortionModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.DISTORTION_CORRECTION_MODE_OFF
+                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.DISTORTION_CORRECTION_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
+                    }
+                },
+                hotPixelMode = resolveSupportedIspLevel(preset.hotPixel, lens.supportedHotPixelModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.HOT_PIXEL_MODE_OFF
+                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.HOT_PIXEL_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.HOT_PIXEL_MODE_HIGH_QUALITY
+                    }
+                },
+                aberrationMode = resolveSupportedIspLevel(preset.aberration, lens.supportedAberrationModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_OFF
+                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                    }
+                },
+                colorCorrectionMode = preset.color
+            )
+        }
+
+        fun clampExposureToLens(current: ManualExposureState, lens: DetectedLens): ManualExposureState {
+            return current.copy(
+                noiseReductionMode = resolveSupportedIspLevel(current.noiseReductionMode, lens.supportedNrModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.NOISE_REDUCTION_MODE_OFF
+                        IspLevel.MINIMAL -> CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL
+                        IspLevel.FAST -> CameraMetadata.NOISE_REDUCTION_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                    }
+                },
+                edgeMode = resolveSupportedIspLevel(current.edgeMode, lens.supportedEdgeModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.EDGE_MODE_OFF
+                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.EDGE_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.EDGE_MODE_HIGH_QUALITY
+                    }
+                },
+                shadingMode = resolveSupportedIspLevel(current.shadingMode, lens.supportedShadingModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.SHADING_MODE_OFF
+                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.SHADING_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.SHADING_MODE_HIGH_QUALITY
+                    }
+                },
+                distortionMode = resolveSupportedIspLevel(current.distortionMode, lens.supportedDistortionModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.DISTORTION_CORRECTION_MODE_OFF
+                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.DISTORTION_CORRECTION_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
+                    }
+                },
+                hotPixelMode = resolveSupportedIspLevel(current.hotPixelMode, lens.supportedHotPixelModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.HOT_PIXEL_MODE_OFF
+                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.HOT_PIXEL_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.HOT_PIXEL_MODE_HIGH_QUALITY
+                    }
+                },
+                aberrationMode = resolveSupportedIspLevel(current.aberrationMode, lens.supportedAberrationModes) {
+                    when (it) {
+                        IspLevel.OFF -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_OFF
+                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_FAST
+                        IspLevel.HIGH_QUALITY -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                    }
+                }
+            )
+        }
     }
 }
