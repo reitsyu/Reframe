@@ -192,3 +192,61 @@ fun CloseIcon(modifier: Modifier, color: Color) {
         drawLine(color, Offset(w * 0.76f, h * 0.24f), Offset(w * 0.24f, h * 0.76f), s, StrokeCap.Round)
     }
 }
+
+@Composable
+fun BackArrowIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.085f
+        val path = Path().apply {
+            moveTo(w * 0.50f, h * 0.22f)
+            lineTo(w * 0.20f, h * 0.50f)
+            lineTo(w * 0.50f, h * 0.78f)
+        }
+        drawPath(path, color, style = Stroke(width = s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawLine(color, Offset(w * 0.22f, h * 0.50f), Offset(w * 0.82f, h * 0.50f), s, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun InfoCircleIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.075f
+        drawCircle(color, radius = w * 0.40f, center = Offset(w / 2f, h / 2f), style = Stroke(width = s))
+        drawCircle(color, radius = w * 0.05f, center = Offset(w / 2f, h * 0.33f))
+        drawLine(color, Offset(w / 2f, h * 0.47f), Offset(w / 2f, h * 0.69f), s, StrokeCap.Round)
+    }
+}
+
+@Composable
+fun ChevronRightIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.36f, h * 0.22f)
+            lineTo(w * 0.66f, h * 0.50f)
+            lineTo(w * 0.36f, h * 0.78f)
+        }
+        drawPath(path, color, style = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun SlidersIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.08f
+        drawLine(color, Offset(w * 0.16f, h * 0.28f), Offset(w * 0.84f, h * 0.28f), s, StrokeCap.Round)
+        drawCircle(color, radius = w * 0.10f, center = Offset(w * 0.36f, h * 0.28f))
+        drawLine(color, Offset(w * 0.16f, h * 0.50f), Offset(w * 0.84f, h * 0.50f), s, StrokeCap.Round)
+        drawCircle(color, radius = w * 0.10f, center = Offset(w * 0.66f, h * 0.50f))
+        drawLine(color, Offset(w * 0.16f, h * 0.72f), Offset(w * 0.84f, h * 0.72f), s, StrokeCap.Round)
+        drawCircle(color, radius = w * 0.10f, center = Offset(w * 0.44f, h * 0.72f))
+    }
+}
+

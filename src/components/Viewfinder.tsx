@@ -546,86 +546,89 @@ export function Viewfinder({
           className="absolute bottom-2.5 left-1/2 z-20 -translate-x-1/2 flex flex-col items-center gap-1.5"
         >
           {showZoomSlider && (
-            <div className="animate-dial-reveal w-[276px] rounded-[20px] bg-black/78 backdrop-blur-md border border-white/15 px-3.5 py-2">
-              <div className="flex items-center justify-between mb-1">
-                <span className="font-mono text-[12px] font-semibold tabular-nums text-[#ffd60a]">
-                  {customZoom.toFixed(1)}×
-                </span>
-                <span className="text-[10px] text-white/40">Drag dial</span>
-                <button
-                  type="button"
-                  onClick={() => setShowZoomSlider(false)}
-                  className="text-[10px] font-medium text-white/80 hover:text-white"
-                >
-                  Done
-                </button>
-              </div>
-              <div
-                onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  zoomDragRef.current = { startX: e.clientX, startZoom: customZoom, moved: false };
+            <div
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                zoomDragRef.current = { startX: e.clientX, startZoom: customZoom, moved: false };
+              }}
+              onPointerMove={(e) => {
+                if (!zoomDragRef.current) return;
+                const dx = e.clientX - zoomDragRef.current.startX;
+                const logCurr = Math.log(Math.max(MIN_ZOOM, zoomDragRef.current.startZoom));
+                const logMin = Math.log(MIN_ZOOM);
+                const logMax = Math.log(MAX_ZOOM);
+                const nextLog = Math.max(logMin, Math.min(logMax, logCurr - (dx / 240) * (logMax - logMin)));
+                setCustomZoom(clampZoom(Math.exp(nextLog)));
+                zoomDragRef.current.moved = true;
+              }}
+              onPointerUp={() => {
+                zoomDragRef.current = null;
+              }}
+              className="animate-dial-reveal relative h-[106px] w-[264px] cursor-ew-resize touch-none select-none overflow-hidden"
+            >
+              <svg viewBox="0 0 264 106" className="h-full w-full">
+                <defs>
+                  <linearGradient id="arcDomeFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="rgba(16,16,18,0.68)" />
+                    <stop offset="100%" stopColor="rgba(6,6,8,0.88)" />
+                  </linearGradient>
+                </defs>
+                {/* Smoked glass semicircle dome */}
+                <circle
+                  cx="132"
+                  cy="158"
+                  r="146"
+                  fill="url(#arcDomeFill)"
+                  stroke="rgba(255,255,255,0.22)"
+                  strokeWidth="1"
+                />
+                {/* Logarithmic rotating ticks */}
+                {Array.from({ length: 45 }).map((_, i) => {
+                  const tNorm = i / 44;
+                  const logMin = Math.log(MIN_ZOOM);
+                  const logMax = Math.log(MAX_ZOOM);
+                  const currNorm = (Math.log(Math.max(MIN_ZOOM, customZoom)) - logMin) / (logMax - logMin);
+                  const angleDeg = -90 + (tNorm - currNorm) * 124;
+                  if (angleDeg < -160 || angleDeg > -20) return null;
+                  const rad = (angleDeg * Math.PI) / 180;
+                  const major = i % 4 === 0;
+                  const innerR = 146 - (major ? 22 : 12);
+                  const outerR = 143;
+                  const alpha = Math.max(0.16, 1 - Math.abs(angleDeg + 90) / 72);
+                  return (
+                    <line
+                      key={i}
+                      x1={132 + Math.cos(rad) * innerR}
+                      y1={158 + Math.sin(rad) * innerR}
+                      x2={132 + Math.cos(rad) * outerR}
+                      y2={158 + Math.sin(rad) * outerR}
+                      stroke={major ? `rgba(255,255,255,${(0.9 * alpha).toFixed(2)})` : `rgba(255,255,255,${(0.42 * alpha).toFixed(2)})`}
+                      strokeWidth={major ? 1.8 : 1.0}
+                      strokeLinecap="round"
+                    />
+                  );
+                })}
+                {/* Fixed yellow top needle */}
+                <line
+                  x1="132"
+                  y1="10"
+                  x2="132"
+                  y2="38"
+                  stroke="#ffd60a"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowZoomSlider(false);
                 }}
-                onPointerMove={(e) => {
-                  if (!zoomDragRef.current) return;
-                  const dx = e.clientX - zoomDragRef.current.startX;
-                  const next = clampZoom(zoomDragRef.current.startZoom - (dx / 210) * (MAX_ZOOM - MIN_ZOOM) * 0.75);
-                  setCustomZoom(next);
-                  zoomDragRef.current.moved = true;
-                }}
-                onPointerUp={(e) => {
-                  if (!zoomDragRef.current) return;
-                  if (!zoomDragRef.current.moved) {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    const norm = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                    setCustomZoom(clampZoom(MIN_ZOOM + norm * (MAX_ZOOM - MIN_ZOOM)));
-                  }
-                  zoomDragRef.current = null;
-                }}
-                className="relative h-10 w-full cursor-ew-resize touch-none select-none"
+                className="absolute bottom-2 left-1/2 -translate-x-1/2 font-mono text-[15px] font-semibold tabular-nums text-white hover:text-[#ffd60a] transition-colors"
               >
-                <svg viewBox="0 0 248 40" className="h-full w-full overflow-visible">
-                  <path
-                    d="M 4 34 Q 124 4 244 34"
-                    fill="none"
-                    stroke="rgba(255,255,255,0.2)"
-                    strokeWidth="1.2"
-                  />
-                  {Array.from({ length: 33 }).map((_, i) => {
-                    const tNorm = i / 32;
-                    const currNorm = (customZoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM);
-                    const delta = tNorm - currNorm;
-                    if (Math.abs(delta) > 0.56) return null;
-                    const u = delta / 0.56;
-                    const x = 124 + u * 118;
-                    const drop = u * u * 17;
-                    const major = i % 4 === 0;
-                    const y1 = 10 + drop;
-                    const y2 = y1 + (major ? 16 : 9);
-                    const alpha = Math.max(0.16, 1 - Math.abs(u));
-                    return (
-                      <line
-                        key={i}
-                        x1={x}
-                        y1={y1}
-                        x2={x}
-                        y2={y2}
-                        stroke={major ? `rgba(255,255,255,${(0.9 * alpha).toFixed(2)})` : `rgba(255,255,255,${(0.45 * alpha).toFixed(2)})`}
-                        strokeWidth={major ? 1.8 : 1}
-                        strokeLinecap="round"
-                      />
-                    );
-                  })}
-                  <line
-                    x1="124"
-                    y1="2"
-                    x2="124"
-                    y2="32"
-                    stroke="#ffd60a"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </div>
+                {customZoom.toFixed(1)}×
+              </button>
             </div>
           )}
 

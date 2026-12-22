@@ -4,8 +4,11 @@ import camera2Raw from '../../android/app/src/main/java/app/reframe/camera/engin
 import openGateRaw from '../../android/app/src/main/java/app/reframe/camera/engine/OpenGatePipeline.kt?raw';
 import mainActivityRaw from '../../android/app/src/main/java/app/reframe/camera/MainActivity.kt?raw';
 import settingsSheetRaw from '../../android/app/src/main/java/app/reframe/camera/ui/SettingsSheet.kt?raw';
+import zoomArcRaw from '../../android/app/src/main/java/app/reframe/camera/ui/ZoomArcControl.kt?raw';
+import proBarRaw from '../../android/app/src/main/java/app/reframe/camera/ui/ProControlsBar.kt?raw';
 import cameraIconsRaw from '../../android/app/src/main/java/app/reframe/camera/ui/CameraIcons.kt?raw';
 import mediaStorageRaw from '../../android/app/src/main/java/app/reframe/camera/storage/MediaStorage.kt?raw';
+import iconFgRaw from '../../android/app/src/main/res/drawable/ic_launcher_foreground.xml?raw';
 import manifestRaw from '../../android/app/src/main/AndroidManifest.xml?raw';
 import gradleRaw from '../../android/app/build.gradle.kts?raw';
 import gradlePropsRaw from '../../android/gradle.properties?raw';
@@ -25,21 +28,35 @@ const SOURCE_TABS: SourceTab[] = [
     label: 'MainActivity.kt',
     path: 'android/app/src/main/java/app/reframe/camera/MainActivity.kt',
     content: mainActivityRaw,
-    note: 'Native iOS-styled Camera2 Compose UI with safe cutout/status bar insets, upright TextureView transform, pinch/slider zoom, tap-to-focus EV drag, ruler dials, real capture, and gallery viewer.',
+    note: 'Portrait-locked Compose Camera2 UI with lifecycle ON_PAUSE/ON_RESUME recovery, OrientationEventListener icon rotation, volume shutter, and native phone Gallery intent.',
   },
   {
     id: 'camera2',
     label: 'Camera2Engine.kt',
     path: 'android/app/src/main/java/app/reframe/camera/engine/Camera2Engine.kt',
     content: camera2Raw,
-    note: 'Full multi-lens detection, CONTROL_ZOOM_RATIO / SCALER_CROP_REGION zoom, real JPEG + 12-bit DNG RAW capture, and Open Gate MP4 MediaRecorder recording.',
+    note: 'Standalone-first multi-lens discovery (fixes 0.6× ultra-wide), session generation guards + resume retry backoff, DirectLog/HLG10 profiles, and 10–200 Mbps HEVC recording.',
+  },
+  {
+    id: 'zoom-arc',
+    label: 'ZoomArcControl.kt',
+    path: 'android/app/src/main/java/app/reframe/camera/ui/ZoomArcControl.kt',
+    content: zoomArcRaw,
+    note: 'Half-circle translucent rotary arc zoom dial with logarithmic ticks, stop dots, and guaranteed 0.6× ultra-wide switching in Photo, RAW, and Video.',
+  },
+  {
+    id: 'pro-bar',
+    label: 'ProControlsBar.kt',
+    path: 'android/app/src/main/java/app/reframe/camera/ui/ProControlsBar.kt',
+    content: proBarRaw,
+    note: 'Balanced 5-column stacked Pro parameter bar (EV | S/ANG | ISO | WB | AF/MF) positioned right between the viewfinder and mode strip.',
   },
   {
     id: 'settings',
     label: 'SettingsSheet.kt',
     path: 'android/app/src/main/java/app/reframe/camera/ui/SettingsSheet.kt',
     content: settingsSheetRaw,
-    note: 'Open Gate downscale ladder, framing guides, grid modes, ISP tuning, and per-lens Camera2 hardware capability report.',
+    note: 'Full-screen tabbed Photo | Video | General settings with dedicated Video Profile section (all unlocked, BEST flagged) and 10–200 Mbps bitrate slider.',
   },
   {
     id: 'storage',
@@ -54,6 +71,13 @@ const SOURCE_TABS: SourceTab[] = [
     path: 'android/app/src/main/java/app/reframe/camera/ui/CameraIcons.kt',
     content: cameraIconsRaw,
     note: 'Custom crisp Compose Canvas vector icons with zero Material icon dependency.',
+  },
+  {
+    id: 'launcher-icon',
+    label: 'ic_launcher_fg.xml',
+    path: 'android/app/src/main/res/drawable/ic_launcher_foreground.xml',
+    content: iconFgRaw,
+    note: 'Minimalist geometric 4:3 Open Gate adaptive launcher icon vector.',
   },
   {
     id: 'opengate',

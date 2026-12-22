@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   CameraSettings,
   CodecFormat,
@@ -22,7 +23,7 @@ import {
   formatRecordTimeRemaining,
   getOpenGatePreset,
 } from '../utils/imagePipeline';
-import { X } from 'lucide-react';
+import { ArrowLeft, Info } from 'lucide-react';
 
 interface OpenGateSheetProps {
   settings: CameraSettings;
@@ -30,134 +31,230 @@ interface OpenGateSheetProps {
   onClose: () => void;
 }
 
+type SettingsTab = 'photo' | 'video' | 'general';
+
 export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(
+    settings.mode === 'VIDEO' ? 'video' : 'photo',
+  );
+  const [showInfo, setShowInfo] = useState(false);
+
   const activePreset = getOpenGatePreset(settings.openGateId);
   const bitrate = estimateBitrateMbps(activePreset, settings);
   const recordTime = formatRecordTimeRemaining(bitrate, 128);
-  const isPhoto = settings.mode === 'PHOTO' || settings.mode === 'RAW';
+  const mbPerMin = Math.round((bitrate * 60) / 8);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-end bg-black/68 backdrop-blur-xs">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black text-white">
       <div
-        className="flex h-full w-full max-w-[460px] flex-col border-l border-white/12 bg-[#0d0d10] text-[#f2f2f3]"
+        className="flex h-full w-full max-w-[520px] flex-col bg-black"
         role="dialog"
-        aria-label="Open Gate and Format Settings"
+        aria-label="Camera settings"
       >
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-3.5">
-          <div>
-            <h2 className="font-display text-xl font-semibold tracking-wide text-[#f2f2f3]">
-              Open Gate & Format
-            </h2>
-            <p className="font-mono text-[10px] text-[#8a8a94] tracking-[0.04em]">
-              {activePreset.width}×{activePreset.height} · {activePreset.aspect} · {bitrate} Mb/s · ~{recordTime} on 128GB
-            </p>
-          </div>
+        {/* Native Header: Back arrow · Camera settings · Info */}
+        <header className="flex items-center justify-between px-4 py-3">
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close format settings"
-            className="flex h-9 w-9 items-center justify-center border border-white/12 text-[#a8a8b2] hover:border-white/30 hover:text-white transition-colors"
+            aria-label="Close camera settings"
+            className="flex h-10 w-10 items-center justify-center rounded-full text-white hover:bg-white/10 transition-colors"
           >
-            <X className="h-4 w-4" />
+            <ArrowLeft className="h-5 w-5" />
           </button>
-        </div>
+          <h2 className="text-[19px] font-medium tracking-[-0.01em] text-white">
+            Camera settings
+          </h2>
+          <button
+            type="button"
+            onClick={() => setShowInfo((v) => !v)}
+            aria-label="Hardware info"
+            className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+              showInfo ? 'text-[#ffd60a] bg-white/10' : 'text-white hover:bg-white/10'
+            }`}
+          >
+            <Info className="h-5 w-5" />
+          </button>
+        </header>
 
-        {/* Scrollable Config Deck */}
-        <div className="flex-1 overflow-y-auto reframe-scroll divide-y divide-white/8">
-          {/* Open Gate Downscale Ladder */}
-          <section className="px-5 py-4">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-xs font-medium tracking-[0.02em] text-[#d4d4dc]">
-                Sensor gate & downscale
-              </h3>
+        {/* Segmented 3-tab bar: Photo | Video | General */}
+        <div className="grid grid-cols-3 gap-2 px-4 py-1.5">
+          {(['photo', 'video', 'general'] as SettingsTab[]).map((tab) => {
+            const active = activeTab === tab && !showInfo;
+            const label = tab.charAt(0).toUpperCase() + tab.slice(1);
+            return (
               <button
+                key={tab}
                 type="button"
-                onClick={() => onUpdate({ showCropCompare: !settings.showCropCompare })}
-                className={`px-2 py-0.5 font-mono text-[10px] border transition-colors ${
-                  settings.showCropCompare
-                    ? 'border-[#e5a93c] text-[#e5a93c] bg-[#e5a93c]/12'
-                    : 'border-white/14 text-[#9a9aa4] hover:text-white'
+                onClick={() => {
+                  setShowInfo(false);
+                  setActiveTab(tab);
+                }}
+                className={`h-10 rounded-[12px] text-[14px] transition-colors ${
+                  active
+                    ? 'bg-[#28282d] text-white font-semibold'
+                    : 'border border-white/12 text-white/60 hover:text-white'
                 }`}
               >
-                {settings.showCropCompare ? 'Compare on' : 'Compare 16:9'}
+                {label}
               </button>
-            </div>
+            );
+          })}
+        </div>
 
-            <div className="grid grid-cols-1 gap-1.5">
-              {OPEN_GATE_PRESETS.map((preset) => {
-                const selected = preset.id === settings.openGateId;
-                const estMbps = estimateBitrateMbps(preset, settings);
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => onUpdate({ openGateId: preset.id })}
-                    className={`flex items-center justify-between px-3 py-2.5 text-left border transition-colors ${
-                      selected
-                        ? 'border-[#e5a93c] bg-[#e5a93c]/10'
-                        : 'border-white/8 bg-[#121216] hover:border-white/22'
-                    }`}
-                  >
-                    <div className="min-w-0 pr-3">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-medium text-[#f2f2f3]">
-                          {preset.shortLabel}
-                        </span>
-                        <span className="font-mono text-[10px] text-[#8a8a94] tabular-nums">
-                          {preset.width}×{preset.height}
-                        </span>
-                        {preset.downscaledFrom4K && (
-                          <span className="font-mono text-[9px] text-[#e5a93c]">
-                            4K→OG
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-[11px] text-[#8a8a94] truncate">
-                        {preset.note}
-                      </p>
-                    </div>
-                    <div className="shrink-0 text-right font-mono tabular-nums">
-                      <div className="text-[11px] text-[#d4d4dc]">{estMbps} Mb/s</div>
-                      <div className="text-[9px] text-[#787882]">
-                        {preset.sensorHeightPct}% height
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
+        {/* Grouped Dark Rounded Cards */}
+        <div className="flex-1 overflow-y-auto reframe-scroll px-4 py-3 space-y-3.5">
+          {showInfo ? (
+            <div className="rounded-[18px] bg-[#17171a] p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[15px] font-medium text-white">Reframe Engine</span>
+                <span className="font-mono text-[11px] text-[#ffd60a]">Camera2 · API 35</span>
+              </div>
+              <p className="text-[12px] text-white/60 leading-relaxed">
+                This interactive preview mirrors the native Kotlin/Compose Android APK inside{' '}
+                <span className="font-mono text-white/80">/android</span>. Full multi-lens
+                discovery, DirectLog tone curves, HLG10 detection, and 10–200 Mbps HEVC recording
+                run natively on Android hardware.
+              </p>
+              <div className="pt-2 border-t border-white/8 grid grid-cols-2 gap-2 font-mono text-[11px]">
+                <div className="text-white/50">Active preset</div>
+                <div className="text-right text-white">
+                  {activePreset.width}×{activePreset.height}
+                </div>
+                <div className="text-white/50">Target bitrate</div>
+                <div className="text-right text-white">{bitrate} Mbps</div>
+                <div className="text-white/50">128GB record time</div>
+                <div className="text-right text-white">~{recordTime}</div>
+              </div>
             </div>
-          </section>
-
-          {/* Frame Rate & Codec (or Photo Format) */}
-          <section className="px-5 py-4 space-y-4">
-            {!isPhoto ? (
-              <>
-                <div>
-                  <h3 className="mb-2 text-xs font-medium text-[#d4d4dc]">Frame rate</h3>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {FPS_OPTIONS.map((fps) => {
-                      const active = settings.fps === fps;
-                      return (
-                        <button
-                          key={fps}
-                          type="button"
-                          onClick={() => onUpdate({ fps })}
-                          className={`h-9 font-mono text-[11px] tabular-nums border transition-colors ${
-                            active
-                              ? 'border-[#e5a93c] bg-[#e5a93c]/12 text-[#f2f2f3]'
-                              : 'border-white/10 text-[#9a9aa4] hover:border-white/25 hover:text-white'
+          ) : activeTab === 'video' ? (
+            <>
+              {/* Dedicated Video Profile Card */}
+              <section className="rounded-[18px] bg-[#17171a] p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[15px] font-medium text-white">Video profile</h3>
+                  <span className="font-mono text-[11px] text-[#ffd60a]">
+                    {VIDEO_PROFILES.find((p) => p.id === settings.videoProfile)?.shortLabel}
+                  </span>
+                </div>
+                <p className="mt-0.5 mb-3 text-[11px] text-white/50">
+                  Best profile for your sensor is marked BEST. All profiles stay unlocked.
+                </p>
+                <div className="space-y-1.5">
+                  {VIDEO_PROFILES.map((profile) => {
+                    const active = settings.videoProfile === profile.id;
+                    return (
+                      <button
+                        key={profile.id}
+                        type="button"
+                        onClick={() => onUpdate({ videoProfile: profile.id })}
+                        className={`flex w-full items-center justify-between rounded-[12px] px-3 py-2.5 text-left transition-colors ${
+                          active
+                            ? 'bg-[#ffd60a]/14 ring-1 ring-[#ffd60a]'
+                            : 'bg-white/[0.05] hover:bg-white/[0.09]'
+                        }`}
+                      >
+                        <div className="min-w-0 pr-3">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`text-[14px] font-medium ${
+                                active ? 'text-[#ffd60a]' : 'text-white'
+                              }`}
+                            >
+                              {profile.label}
+                            </span>
+                            {profile.recommended && (
+                              <span className="rounded-[5px] bg-[#30d158]/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[#30d158]">
+                                BEST
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-white/55 truncate">
+                            {profile.description}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 font-mono text-[11px] font-semibold ${
+                            active ? 'text-[#ffd60a]' : 'text-white/55'
                           }`}
                         >
-                          {fps}
-                        </button>
-                      );
-                    })}
+                          {profile.shortLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Video Bitrate Card (10–200 Mbps) */}
+              <section className="rounded-[18px] bg-[#17171a] p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[15px] font-medium text-white">Video bitrate (HEVC)</h3>
+                  <span className="font-mono text-[12px] text-[#ffd60a] tabular-nums">
+                    {bitrate} Mbps
+                  </span>
+                </div>
+                <p className="mt-0.5 mb-3 font-mono text-[11px] text-white/50">
+                  {mbPerMin} MB/min · ~{recordTime} continuous on 128GB
+                </p>
+                <input
+                  type="range"
+                  min={10}
+                  max={200}
+                  step={5}
+                  value={bitrate}
+                  onChange={(e) => onUpdate({ videoBitrateMbps: Number(e.target.value) })}
+                  className="w-full accent-[#ffd60a] h-1.5 bg-white/15 appearance-none rounded-full cursor-pointer"
+                />
+                <div className="mt-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {BITRATE_QUICK_STOPS.map((stop) => {
+                    const active = bitrate === stop;
+                    return (
+                      <button
+                        key={stop}
+                        type="button"
+                        onClick={() => onUpdate({ videoBitrateMbps: stop })}
+                        className={`shrink-0 h-8 min-w-[46px] rounded-[9px] font-mono text-[11px] tabular-nums transition-colors ${
+                          active
+                            ? 'bg-[#ffd60a] text-black font-semibold'
+                            : 'bg-white/10 text-white/80 hover:bg-white/16'
+                        }`}
+                      >
+                        {stop}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* Frame rate, Codec & Open Gate Video Size Card */}
+              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-4">
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-[15px] font-medium text-white">Frame rate</h3>
+                    <span className="font-mono text-[11px] text-white/55">{settings.fps} fps</span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {FPS_OPTIONS.map((fps) => (
+                      <button
+                        key={fps}
+                        type="button"
+                        onClick={() => onUpdate({ fps })}
+                        className={`h-9 rounded-[9px] font-mono text-[11px] tabular-nums transition-colors ${
+                          settings.fps === fps
+                            ? 'bg-[#ffd60a] text-black font-semibold'
+                            : 'bg-white/10 text-white/85 hover:bg-white/16'
+                        }`}
+                      >
+                        {fps}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
+                <div className="h-px bg-white/8" />
+
                 <div>
-                  <h3 className="mb-2 text-xs font-medium text-[#d4d4dc]">Codec & pipeline</h3>
+                  <h3 className="text-[15px] font-medium text-white mb-2">Video encoder</h3>
                   <div className="grid grid-cols-2 gap-1.5">
                     {(Object.keys(CODEC_META) as CodecFormat[]).map((c) => {
                       const active = settings.codec === c;
@@ -167,346 +264,382 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                           key={c}
                           type="button"
                           onClick={() => onUpdate({ codec: c })}
-                          className={`px-2.5 py-2 text-left border transition-colors ${
+                          className={`rounded-[10px] px-3 py-2 text-left transition-colors ${
                             active
-                              ? 'border-[#e5a93c] bg-[#e5a93c]/12'
-                              : 'border-white/10 hover:border-white/25'
+                              ? 'bg-[#ffd60a]/14 ring-1 ring-[#ffd60a]'
+                              : 'bg-white/[0.05] hover:bg-white/[0.09]'
                           }`}
                         >
-                          <div className="font-mono text-[11px] text-[#f2f2f3]">{meta.short}</div>
-                          <div className="text-[10px] text-[#8a8a94]">{meta.depth}</div>
+                          <div className={`font-mono text-[11px] ${active ? 'text-[#ffd60a]' : 'text-white'}`}>
+                            {meta.short}
+                          </div>
+                          <div className="text-[10px] text-white/50">{meta.depth}</div>
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
+                <div className="h-px bg-white/8" />
+
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-xs font-medium text-[#d4d4dc]">Video profile (Log / Flat)</h3>
-                    <span className="font-mono text-[10px] text-[#8a8a94]">All unlocked</span>
+                    <h3 className="text-[15px] font-medium text-white">Open Gate video size</h3>
+                    <span className="font-mono text-[11px] text-white/55">
+                      {activePreset.shortLabel}
+                    </span>
                   </div>
-                  <div className="grid grid-cols-1 gap-1.5">
-                    {VIDEO_PROFILES.map((profile) => {
-                      const active = settings.videoProfile === profile.id;
+                  <div className="space-y-1.5">
+                    {OPEN_GATE_PRESETS.map((preset) => {
+                      const selected = preset.id === settings.openGateId;
                       return (
                         <button
-                          key={profile.id}
+                          key={preset.id}
                           type="button"
-                          onClick={() => onUpdate({ videoProfile: profile.id })}
-                          className={`flex items-center justify-between px-3 py-2 text-left border transition-colors ${
-                            active
-                              ? 'border-[#ffd60a] bg-[#ffd60a]/12'
-                              : 'border-white/10 bg-[#121216] hover:border-white/25'
+                          onClick={() => onUpdate({ openGateId: preset.id })}
+                          className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left transition-colors ${
+                            selected
+                              ? 'bg-[#ffd60a]/14 text-[#ffd60a]'
+                              : 'bg-white/[0.04] text-white hover:bg-white/[0.08]'
                           }`}
                         >
-                          <div className="min-w-0 pr-3">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`text-[12px] font-medium ${
-                                  active ? 'text-[#ffd60a]' : 'text-[#f2f2f3]'
-                                }`}
-                              >
-                                {profile.label}
-                              </span>
-                              {profile.recommended && (
-                                <span className="px-1.5 py-0.5 font-mono text-[9px] font-semibold bg-[#30d158]/20 text-[#30d158]">
-                                  BEST
-                                </span>
-                              )}
+                          <div>
+                            <div className="text-[13px] font-medium">{preset.shortLabel}</div>
+                            <div className="font-mono text-[10px] text-white/50">
+                              {preset.width}×{preset.height}
+                              {preset.downscaledFrom4K ? ' · 4K downscaled OG' : ''}
                             </div>
-                            <p className="mt-0.5 text-[10px] text-[#8a8a94] line-clamp-1">
-                              {profile.description}
-                            </p>
                           </div>
-                          <span
-                            className={`shrink-0 font-mono text-[10px] font-semibold ${
-                              active ? 'text-[#ffd60a]' : 'text-white/60'
-                            }`}
-                          >
-                            {profile.shortLabel}
+                          <span className="font-mono text-[10px] text-white/60">
+                            {preset.sensorHeightPct}%
                           </span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-xs font-medium text-[#d4d4dc]">Video bitrate</h3>
-                    <span className="font-mono text-[10px] text-[#ffd60a] tabular-nums">
-                      {bitrate} Mbps · {Math.round((bitrate * 60) / 8)} MB/min
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={10}
-                    max={200}
-                    step={5}
-                    value={bitrate}
-                    onChange={(e) => onUpdate({ videoBitrateMbps: Number(e.target.value) })}
-                    className="w-full accent-[#ffd60a] h-1.5 bg-white/15 appearance-none cursor-pointer"
-                  />
-                  <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                    {BITRATE_QUICK_STOPS.map((stop) => {
-                      const active = bitrate === stop;
-                      return (
-                        <button
-                          key={stop}
-                          type="button"
-                          onClick={() => onUpdate({ videoBitrateMbps: stop })}
-                          className={`shrink-0 h-7 px-2.5 font-mono text-[10px] tabular-nums border transition-colors ${
-                            active
-                              ? 'border-[#ffd60a] bg-[#ffd60a] text-black font-semibold'
-                              : 'border-white/12 text-[#a8a8b2] hover:text-white'
-                          }`}
-                        >
-                          {stop}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="mt-1.5 font-mono text-[10px] text-[#787882]">
-                    ~{recordTime} continuous recording on 128GB storage
-                  </p>
+              </section>
+            </>
+          ) : activeTab === 'photo' ? (
+            <>
+              {/* Photo Resolution & Format Card */}
+              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[15px] font-medium text-white">Open Gate resolution</h3>
+                  <button
+                    type="button"
+                    onClick={() => onUpdate({ showCropCompare: !settings.showCropCompare })}
+                    className={`rounded-[7px] px-2 py-0.5 font-mono text-[10px] transition-colors ${
+                      settings.showCropCompare
+                        ? 'bg-[#ffd60a]/20 text-[#ffd60a]'
+                        : 'bg-white/10 text-white/70'
+                    }`}
+                  >
+                    {settings.showCropCompare ? '16:9 compare on' : 'Compare 16:9'}
+                  </button>
                 </div>
-              </>
-            ) : (
-              <div>
-                <h3 className="mb-2 text-xs font-medium text-[#d4d4dc]">Still format</h3>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(Object.keys(PHOTO_FORMAT_META) as PhotoFormat[]).map((pf) => {
-                    const active = settings.photoFormat === pf;
+                <div className="space-y-1.5">
+                  {OPEN_GATE_PRESETS.map((preset) => {
+                    const selected = preset.id === settings.openGateId;
                     return (
                       <button
-                        key={pf}
+                        key={preset.id}
                         type="button"
-                        onClick={() => onUpdate({ photoFormat: pf })}
-                        className={`py-2.5 px-2 border font-mono text-[11px] transition-colors ${
-                          active
-                            ? 'border-[#e5a93c] bg-[#e5a93c]/12 text-[#f2f2f3]'
-                            : 'border-white/10 text-[#9a9aa4] hover:border-white/25'
+                        onClick={() => onUpdate({ openGateId: preset.id })}
+                        className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left transition-colors ${
+                          selected
+                            ? 'bg-[#ffd60a]/14 text-[#ffd60a]'
+                            : 'bg-white/[0.04] text-white hover:bg-white/[0.08]'
                         }`}
                       >
-                        {PHOTO_FORMAT_META[pf].short}
+                        <div>
+                          <div className="text-[13px] font-medium">{preset.shortLabel}</div>
+                          <div className="font-mono text-[10px] text-white/50">
+                            {preset.width}×{preset.height} · {preset.note}
+                          </div>
+                        </div>
+                        <span className="font-mono text-[10px] text-white/60">
+                          {preset.megapixels}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
-              </div>
-            )}
-          </section>
-
-          {/* Framing Guides & Anamorphic Desqueeze */}
-          <section className="px-5 py-4 space-y-4">
-            <div>
-              <h3 className="mb-2 text-xs font-medium text-[#d4d4dc]">
-                Framing guide overlay
-              </h3>
-              <div className="grid grid-cols-5 gap-1">
-                {GUIDE_RATIOS.map((g) => {
-                  const active = settings.guideRatio === g.id;
-                  return (
-                    <button
-                      key={g.id}
-                      type="button"
-                      onClick={() =>
-                        onUpdate({ guideRatio: g.id as GuideRatio, showCropCompare: false })
-                      }
-                      className={`h-8 font-mono text-[10px] border transition-colors ${
-                        active
-                          ? 'border-[#e5a93c] bg-[#e5a93c]/12 text-[#f2f2f3]'
-                          : 'border-white/10 text-[#9a9aa4] hover:border-white/25'
-                      }`}
-                    >
-                      {g.label}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="mt-2.5 flex items-center gap-3">
-                <span className="font-mono text-[10px] text-[#8a8a94]">Mask</span>
-                <input
-                  type="range"
-                  min={0.15}
-                  max={0.92}
-                  step={0.05}
-                  value={settings.guideOpacity}
-                  onChange={(e) => onUpdate({ guideOpacity: Number(e.target.value) })}
-                  className="flex-1 accent-[#e5a93c] h-1 bg-white/15 appearance-none"
-                />
-                <span className="font-mono text-[10px] tabular-nums text-[#d4d4dc] w-8 text-right">
-                  {Math.round(settings.guideOpacity * 100)}%
-                </span>
-              </div>
-            </div>
-
-            <div>
-              <h3 className="mb-2 text-xs font-medium text-[#d4d4dc]">Anamorphic desqueeze</h3>
-              <div className="grid grid-cols-6 gap-1">
-                {DESQUEEZE_OPTIONS.map((d) => {
-                  const active = settings.desqueeze === d;
-                  return (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => onUpdate({ desqueeze: d as DesqueezeRatio })}
-                      className={`h-8 font-mono text-[10px] tabular-nums border transition-colors ${
-                        active
-                          ? 'border-[#e5a93c] bg-[#e5a93c]/12 text-[#f2f2f3]'
-                          : 'border-white/10 text-[#9a9aa4] hover:border-white/25'
-                      }`}
-                    >
-                      {d.toFixed(d % 1 === 0 ? 0 : 2)}×
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <h3 className="mb-2 text-xs font-medium text-[#d4d4dc]">Grid</h3>
-              <div className="grid grid-cols-5 gap-1">
-                {(['NONE', 'THIRDS', 'GOLDEN', 'CROSSHAIR', 'DIAGONAL'] as GridOverlay[]).map(
-                  (grid) => {
-                    const active = settings.gridOverlay === grid;
-                    return (
+                <div className="h-px bg-white/8" />
+                <div>
+                  <h3 className="text-[14px] font-medium text-white mb-2">Still format</h3>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(Object.keys(PHOTO_FORMAT_META) as PhotoFormat[]).map((pf) => (
                       <button
-                        key={grid}
+                        key={pf}
                         type="button"
-                        onClick={() => onUpdate({ gridOverlay: grid })}
-                        className={`h-8 font-mono text-[9px] border transition-colors ${
-                          active
-                            ? 'border-[#e5a93c] bg-[#e5a93c]/12 text-[#f2f2f3]'
-                            : 'border-white/10 text-[#9a9aa4] hover:border-white/25'
+                        onClick={() => onUpdate({ photoFormat: pf })}
+                        className={`h-9 rounded-[9px] font-mono text-[11px] transition-colors ${
+                          settings.photoFormat === pf
+                            ? 'bg-[#ffd60a] text-black font-semibold'
+                            : 'bg-white/10 text-white/80'
                         }`}
                       >
-                        {grid === 'CROSSHAIR' ? 'CROSS' : grid === 'DIAGONAL' ? 'DIAG' : grid}
+                        {PHOTO_FORMAT_META[pf].short}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              {/* Color LUT Card */}
+              <section className="rounded-[18px] bg-[#17171a] p-4">
+                <h3 className="text-[15px] font-medium text-white mb-2.5">Color science & LUT</h3>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {LUT_PROFILES.map((lut) => {
+                    const active = settings.lutId === lut.id;
+                    return (
+                      <button
+                        key={lut.id}
+                        type="button"
+                        onClick={() => onUpdate({ lutId: lut.id })}
+                        className={`rounded-[10px] px-3 py-2 text-left transition-colors ${
+                          active
+                            ? 'bg-[#ffd60a]/14 ring-1 ring-[#ffd60a]'
+                            : 'bg-white/[0.05] hover:bg-white/[0.09]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className={`text-[12px] font-medium ${active ? 'text-[#ffd60a]' : 'text-white'}`}>
+                            {lut.name}
+                          </span>
+                          <span className="font-mono text-[9px] text-white/45">{lut.category}</span>
+                        </div>
+                        <p className="mt-0.5 text-[10px] text-white/50 truncate">{lut.description}</p>
                       </button>
                     );
-                  },
-                )}
-              </div>
-            </div>
-          </section>
+                  })}
+                </div>
+              </section>
 
-          {/* Color Science / LUT Preview */}
-          <section className="px-5 py-4">
-            <h3 className="mb-2 text-xs font-medium text-[#d4d4dc]">Color science & LUT</h3>
-            <div className="grid grid-cols-2 gap-1.5">
-              {LUT_PROFILES.map((lut) => {
-                const active = settings.lutId === lut.id;
-                return (
-                  <button
-                    key={lut.id}
-                    type="button"
-                    onClick={() => onUpdate({ lutId: lut.id })}
-                    className={`px-2.5 py-2 text-left border transition-colors ${
-                      active
-                        ? 'border-[#e5a93c] bg-[#e5a93c]/12'
-                        : 'border-white/10 hover:border-white/25'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-medium text-[#f2f2f3]">{lut.name}</span>
-                      <span className="font-mono text-[9px] text-[#8a8a94]">{lut.category}</span>
-                    </div>
-                    <p className="mt-0.5 text-[10px] text-[#8a8a94] line-clamp-1">
-                      {lut.description}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+              {/* ISP Tuning Card */}
+              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-3">
+                <h3 className="text-[15px] font-medium text-white">ISP tuning</h3>
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] text-white/80">Noise reduction</span>
+                  <div className="flex gap-1">
+                    {(['OFF', 'LOW', 'DAILY'] as const).map((nr) => (
+                      <button
+                        key={nr}
+                        type="button"
+                        onClick={() => onUpdate({ noiseReduction: nr })}
+                        className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] ${
+                          settings.noiseReduction === nr
+                            ? 'bg-[#ffd60a] text-black font-semibold'
+                            : 'bg-white/10 text-white/75'
+                        }`}
+                      >
+                        {nr}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] text-white/80">Edge sharpening</span>
+                  <div className="flex gap-1">
+                    {(['OFF', 'LOW', 'NATURAL'] as const).map((sh) => (
+                      <button
+                        key={sh}
+                        type="button"
+                        onClick={() => onUpdate({ sharpening: sh })}
+                        className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] ${
+                          settings.sharpening === sh
+                            ? 'bg-[#ffd60a] text-black font-semibold'
+                            : 'bg-white/10 text-white/75'
+                        }`}
+                      >
+                        {sh}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] text-white/80">Stabilization</span>
+                  <div className="flex gap-1">
+                    {(['OFF', 'OPTICAL', 'LOCKED'] as const).map((ois) => (
+                      <button
+                        key={ois}
+                        type="button"
+                        onClick={() => onUpdate({ oisMode: ois })}
+                        className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] ${
+                          settings.oisMode === ois
+                            ? 'bg-[#ffd60a] text-black font-semibold'
+                            : 'bg-white/10 text-white/75'
+                        }`}
+                      >
+                        {ois}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            </>
+          ) : (
+            <>
+              {/* Framing Guides & Grid Card */}
+              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-4">
+                <div>
+                  <h3 className="text-[15px] font-medium text-white mb-2">Framing guide</h3>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {GUIDE_RATIOS.map((g) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdate({ guideRatio: g.id as GuideRatio, showCropCompare: false })
+                        }
+                        className={`h-8 rounded-[8px] font-mono text-[10px] transition-colors ${
+                          settings.guideRatio === g.id
+                            ? 'bg-[#ffd60a] text-black font-semibold'
+                            : 'bg-white/10 text-white/80'
+                        }`}
+                      >
+                        {g.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-2.5 flex items-center gap-3">
+                    <span className="font-mono text-[10px] text-white/50">Mask</span>
+                    <input
+                      type="range"
+                      min={0.15}
+                      max={0.92}
+                      step={0.05}
+                      value={settings.guideOpacity}
+                      onChange={(e) => onUpdate({ guideOpacity: Number(e.target.value) })}
+                      className="flex-1 accent-[#ffd60a] h-1 bg-white/15 appearance-none rounded-full"
+                    />
+                    <span className="font-mono text-[10px] tabular-nums text-white w-8 text-right">
+                      {Math.round(settings.guideOpacity * 100)}%
+                    </span>
+                  </div>
+                </div>
 
-          {/* Camera2 ISP Controls */}
-          <section className="px-5 py-4 space-y-3">
-            <h3 className="text-xs font-medium text-[#d4d4dc]">ISP tuning (Camera2)</h3>
+                <div className="h-px bg-white/8" />
 
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#9a9aa4]">Noise reduction</span>
-              <div className="flex gap-1">
-                {(['OFF', 'LOW', 'DAILY'] as const).map((nr) => (
-                  <button
-                    key={nr}
-                    type="button"
-                    onClick={() => onUpdate({ noiseReduction: nr })}
-                    className={`px-2.5 py-1 font-mono text-[10px] border transition-colors ${
-                      settings.noiseReduction === nr
-                        ? 'border-[#e5a93c] text-[#e5a93c] bg-[#e5a93c]/10'
-                        : 'border-white/10 text-[#9a9aa4]'
-                    }`}
-                  >
-                    {nr}
-                  </button>
-                ))}
-              </div>
-            </div>
+                <div>
+                  <h3 className="text-[15px] font-medium text-white mb-2">Gridlines</h3>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {(['NONE', 'THIRDS', 'GOLDEN', 'CROSSHAIR', 'DIAGONAL'] as GridOverlay[]).map(
+                      (grid) => (
+                        <button
+                          key={grid}
+                          type="button"
+                          onClick={() => onUpdate({ gridOverlay: grid })}
+                          className={`h-8 rounded-[8px] font-mono text-[9px] transition-colors ${
+                            settings.gridOverlay === grid
+                              ? 'bg-[#ffd60a] text-black font-semibold'
+                              : 'bg-white/10 text-white/80'
+                          }`}
+                        >
+                          {grid === 'CROSSHAIR' ? 'CROSS' : grid === 'DIAGONAL' ? 'DIAG' : grid}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                </div>
 
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#9a9aa4]">Edge sharpening</span>
-              <div className="flex gap-1">
-                {(['OFF', 'LOW', 'NATURAL'] as const).map((sh) => (
-                  <button
-                    key={sh}
-                    type="button"
-                    onClick={() => onUpdate({ sharpening: sh })}
-                    className={`px-2.5 py-1 font-mono text-[10px] border transition-colors ${
-                      settings.sharpening === sh
-                        ? 'border-[#e5a93c] text-[#e5a93c] bg-[#e5a93c]/10'
-                        : 'border-white/10 text-[#9a9aa4]'
-                    }`}
-                  >
-                    {sh}
-                  </button>
-                ))}
-              </div>
-            </div>
+                <div className="h-px bg-white/8" />
 
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#9a9aa4]">Optical stabilization</span>
-              <div className="flex gap-1">
-                {(['OFF', 'OPTICAL', 'LOCKED'] as const).map((ois) => (
-                  <button
-                    key={ois}
-                    type="button"
-                    onClick={() => onUpdate({ oisMode: ois })}
-                    className={`px-2.5 py-1 font-mono text-[10px] border transition-colors ${
-                      settings.oisMode === ois
-                        ? 'border-[#e5a93c] text-[#e5a93c] bg-[#e5a93c]/10'
-                        : 'border-white/10 text-[#9a9aa4]'
-                    }`}
-                  >
-                    {ois}
-                  </button>
-                ))}
-              </div>
-            </div>
+                <div>
+                  <h3 className="text-[15px] font-medium text-white mb-2">Anamorphic desqueeze</h3>
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {DESQUEEZE_OPTIONS.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => onUpdate({ desqueeze: d as DesqueezeRatio })}
+                        className={`h-8 rounded-[8px] font-mono text-[10px] tabular-nums transition-colors ${
+                          settings.desqueeze === d
+                            ? 'bg-[#ffd60a] text-black font-semibold'
+                            : 'bg-white/10 text-white/80'
+                        }`}
+                      >
+                        {d.toFixed(d % 1 === 0 ? 0 : 2)}×
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
 
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#9a9aa4]">Zebra threshold</span>
-              <div className="flex gap-1">
-                {([70, 95, 100] as const).map((z) => (
-                  <button
-                    key={z}
-                    type="button"
-                    onClick={() => onUpdate({ zebraLevel: z, zebras: true })}
-                    className={`px-2.5 py-1 font-mono text-[10px] tabular-nums border transition-colors ${
-                      settings.zebraLevel === z
-                        ? 'border-[#e5a93c] text-[#e5a93c] bg-[#e5a93c]/10'
-                        : 'border-white/10 text-[#9a9aa4]'
-                    }`}
-                  >
-                    {z}%
-                  </button>
-                ))}
-              </div>
-            </div>
-          </section>
+              {/* Assists & Motion Card */}
+              <section className="rounded-[18px] bg-[#17171a] p-4 space-y-3">
+                <ToggleRow
+                  title="Horizon level"
+                  subtitle="Electronic balance line in the viewfinder"
+                  checked={settings.horizonLevel}
+                  onToggle={() => onUpdate({ horizonLevel: !settings.horizonLevel })}
+                />
+                <div className="h-px bg-white/8" />
+                <ToggleRow
+                  title="Smooth animations"
+                  subtitle="Lightweight GPU transitions (turn off for instant cuts)"
+                  checked={settings.animationsEnabled}
+                  onToggle={() => onUpdate({ animationsEnabled: !settings.animationsEnabled })}
+                />
+                <div className="h-px bg-white/8" />
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[13px] text-white/80">Zebra threshold</span>
+                  <div className="flex gap-1">
+                    {([70, 95, 100] as const).map((z) => (
+                      <button
+                        key={z}
+                        type="button"
+                        onClick={() => onUpdate({ zebraLevel: z, zebras: true })}
+                        className={`rounded-[7px] px-2.5 py-1 font-mono text-[10px] tabular-nums ${
+                          settings.zebraLevel === z
+                            ? 'bg-[#ffd60a] text-black font-semibold'
+                            : 'bg-white/10 text-white/75'
+                        }`}
+                      >
+                        {z}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            </>
+          )}
+          <div className="h-6" />
         </div>
       </div>
     </div>
+  );
+}
+
+function ToggleRow({
+  title,
+  subtitle,
+  checked,
+  onToggle,
+}: {
+  title: string;
+  subtitle: string;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      className="flex w-full items-center justify-between text-left"
+    >
+      <div className="pr-4">
+        <div className="text-[15px] text-white">{title}</div>
+        <div className="text-[11px] text-white/50">{subtitle}</div>
+      </div>
+      <span
+        className={`flex h-[26px] w-[46px] shrink-0 items-center rounded-full p-[3px] transition-colors ${
+          checked ? 'bg-[#2e7dff] justify-end' : 'bg-white/22 justify-start'
+        }`}
+      >
+        <span className="h-5 w-5 rounded-full bg-white" />
+      </span>
+    </button>
   );
 }

@@ -1,0 +1,401 @@
+package app.reframe.camera.ui
+
+import android.hardware.camera2.CameraCharacteristics
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.reframe.camera.engine.DetectedLens
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+data class ZoomStop(
+    val label: String,
+    val effectiveZoom: Float,
+    val targetLens: DetectedLens,
+    val localZoomRatio: Float
+)
+
+/**
+ * Builds zoom stops combining EVERY detected physical/standalone back lens (so 0.6x ultra-wide
+ * ALWAYS appears even when the main camera reports minZoom=1.0) plus convenient digital crops.
+ */
+fun buildZoomStops(backLenses: List<DetectedLens>, activeLens: DetectedLens): List<ZoomStop> {
+    if (activeLens.facing == CameraCharacteristics.LENS_FACING_FRONT || backLenses.isEmpty()) {
+        return listOf(ZoomStop("1×", 1f, activeLens, 1f))
+    }
+
+    val stops = mutableListOf<ZoomStop>()
+    val mainLens = backLenses.firstOrNull { it.opticalMult in 0.88f..1.16f } ?: backLenses.first()
+    val ultraWide = backLenses.firstOrNull { it.opticalMult < 0.78f }
+
+    // Always include Ultra-Wide stop if detected as standalone/physical OR via logical minZoom
+    if (ultraWide != null) {
+        val local = if (ultraWide.key == mainLens.key && mainLens.minZoom < 0.8f) mainLens.minZoom else 1f
+        stops.add(
+            ZoomStop(
+                label = formatStopLabel(ultraWide.opticalMult),
+                effectiveZoom = ultraWide.opticalMult,
+                targetLens = ultraWide,
+                localZoomRatio = local
+            )
+        )
+    } else if (mainLens.minZoom < 0.8f) {
+        stops.add(
+            ZoomStop(
+                label = formatStopLabel(mainLens.minZoom),
+                effectiveZoom = mainLens.minZoom,
+                targetLens = mainLens,
+                localZoomRatio = mainLens.minZoom
+            )
+        )
+    }
+
+    // Main 1x lens
+    stops.add(
+        ZoomStop(
+            label = "1",
+            effectiveZoom = 1.0f,
+            targetLens = mainLens,
+            localZoomRatio = 1.0f
+        )
+    )
+
+    // Any detected telephoto lenses + useful 2x / 5x crop stops
+    val teleLenses = backLenses.filter { it.opticalMult >= 1.7f }
+    val maxEffective = maxOf(
+        mainLens.maxZoom,
+        teleLenses.maxOfOrNull { it.opticalMult * it.maxZoom } ?: 1f
+    ).coerceAtMost(10f)
+
+    if (teleLenses.none { abs(it.opticalMult - 2f) < 0.35f } && maxEffective >= 2f) {
+        stops.add(ZoomStop("2", 2f, mainLens, 2f.coerceAtMost(mainLens.maxZoom)))
+    }
+    teleLenses.forEach { tele ->
+        stops.add(
+            ZoomStop(
+                label = formatStopLabel(tele.opticalMult),
+                effectiveZoom = tele.opticalMult,
+                targetLens = tele,
+                localZoomRatio = 1f
+            )
+        )
+    }
+    if (teleLenses.none { abs(it.opticalMult - 5f) < 0.6f } && maxEffective >= 5f) {
+        val host = teleLenses.lastOrNull() ?: mainLens
+        val local = (5f / host.opticalMult).coerceIn(host.minZoom, host.maxZoom)
+        stops.add(ZoomStop("5", 5f, host, local))
+    }
+
+    return stops.distinctBy { it.label }.sortedBy { it.effectiveZoom }
+}
+
+private fun formatStopLabel(z: Float): String {
+    return when {
+        abs(z - z.roundToInt()) < 0.08f -> "${z.roundToInt()}"
+        else -> String.format("%.1f", z)
+    }
+}
+
+fun formatZoomReadout(z: Float): String {
+    return if (z >= 9.95f) "${z.roundToInt()}×"
+    else String.format("%.1f×", z)
+}
+
+@Composable
+fun ZoomControlDeck(
+    backLenses: List<DetectedLens>,
+    activeLens: DetectedLens,
+    localZoomRatio: Float,
+    showArc: Boolean,
+    animationsEnabled: Boolean,
+    iconRotationDeg: Float,
+    onSelectStop: (ZoomStop) -> Unit,
+    onScrubEffectiveZoom: (Float, DetectedLens, Float) -> Unit,
+    onToggleArc: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val stops = remember(backLenses, activeLens.key) { buildZoomStops(backLenses, activeLens) }
+    val minEff = (stops.firstOrNull()?.effectiveZoom ?: activeLens.minZoom).coerceAtLeast(0.5f)
+    val maxEff = maxOf(
+        stops.lastOrNull()?.effectiveZoom ?: 1f,
+        activeLens.opticalMult * activeLens.maxZoom
+    ).coerceIn(1f, 10f)
+
+    val effectiveZoom = (activeLens.opticalMult * localZoomRatio).coerceIn(minEff, maxEff)
+
+    val latestEff by rememberUpdatedState(effectiveZoom)
+    val latestOnScrub by rememberUpdatedState(onScrubEffectiveZoom)
+    val latestStops by rememberUpdatedState(stops)
+    val latestBack by rememberUpdatedState(backLenses)
+
+    val dispatchEffective: (Float) -> Unit = { desiredEff ->
+        val clamped = desiredEff.coerceIn(minEff, maxEff)
+        val back = latestBack
+        val uw = back.firstOrNull { it.opticalMult < 0.78f }
+        val main = back.firstOrNull { it.opticalMult in 0.88f..1.16f } ?: activeLens
+        val tele = back.filter { it.opticalMult >= 1.7f }.maxByOrNull {
+            if (clamped >= it.opticalMult * 0.98f) it.opticalMult else 0f
+        }?.takeIf { clamped >= it.opticalMult * 0.98f }
+
+        val chosenLens = when {
+            uw != null && clamped < 0.92f -> uw
+            tele != null -> tele
+            else -> main
+        }
+        val local = (clamped / chosenLens.opticalMult).coerceIn(chosenLens.minZoom, chosenLens.maxZoom)
+        latestOnScrub(clamped, chosenLens, local)
+    }
+
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        // Half-circle translucent rotary arc zoom dial (inspired by native pro cameras)
+        AnimatedVisibility(
+            visible = showArc && activeLens.facing == CameraCharacteristics.LENS_FACING_BACK,
+            enter = fadeIn(tween(if (animationsEnabled) 150 else 0)),
+            exit = fadeOut(tween(if (animationsEnabled) 120 else 0))
+        ) {
+            RotaryArcDial(
+                effectiveZoom = effectiveZoom,
+                minZoom = minEff,
+                maxZoom = maxEff,
+                stops = stops,
+                iconRotationDeg = iconRotationDeg,
+                onScrubZoom = dispatchEffective,
+                onClose = { onToggleArc(false) }
+            )
+        }
+
+        // Compact floating lens pill (tap to jump OR drag horizontally to open & scrub the rotary arc)
+        Row(
+            modifier = Modifier
+                .padding(bottom = 12.dp)
+                .clip(CircleShape)
+                .background(Color(0x8A000000))
+                .border(0.5.dp, Color(0x30FFFFFF), CircleShape)
+                .pointerInput(minEff, maxEff, activeLens.facing) {
+                    if (activeLens.facing != CameraCharacteristics.LENS_FACING_BACK) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { onToggleArc(true) },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            val logCurr = ln(latestEff.coerceAtLeast(0.5f))
+                            val logMin = ln(minEff)
+                            val logMax = ln(maxEff.coerceAtLeast(minEff + 0.1f))
+                            val nextLog = (logCurr + (dragAmount / 240f) * (logMax - logMin)).coerceIn(logMin, logMax)
+                            dispatchEffective(kotlin.math.exp(nextLog.toDouble()).toFloat())
+                        }
+                    )
+                }
+                .padding(horizontal = 5.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            stops.forEach { stop ->
+                val active = abs(effectiveZoom - stop.effectiveZoom) < when {
+                    stop.effectiveZoom < 0.9f -> 0.18f
+                    stop.effectiveZoom < 1.5f -> 0.35f
+                    else -> 0.65f
+                }
+                val scale by animateFloatAsState(
+                    targetValue = if (active) 1.06f else 0.94f,
+                    animationSpec = tween(if (animationsEnabled) 140 else 0),
+                    label = "zoomScale"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(if (active) 36.dp else 30.dp)
+                        .scale(scale)
+                        .clip(CircleShape)
+                        .background(if (active) Color(0x3EFFFFFF) else Color.Transparent)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (active && activeLens.facing == CameraCharacteristics.LENS_FACING_BACK) {
+                                onToggleArc(!showArc)
+                            } else {
+                                onSelectStop(stop)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = if (active) formatZoomReadout(effectiveZoom) else stop.label,
+                        modifier = Modifier.graphicsLayer { rotationZ = iconRotationDeg },
+                        style = TextStyle(
+                            color = if (active) Color(0xFFFFD60A) else Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RotaryArcDial(
+    effectiveZoom: Float,
+    minZoom: Float,
+    maxZoom: Float,
+    stops: List<ZoomStop>,
+    iconRotationDeg: Float,
+    onScrubZoom: (Float) -> Unit,
+    onClose: () -> Unit
+) {
+    val logMin = ln(minZoom.coerceAtLeast(0.4f))
+    val logMax = ln(maxZoom.coerceAtLeast(minZoom + 0.2f))
+    val logSpan = (logMax - logMin).coerceAtLeast(0.1f)
+    val currNorm = ((ln(effectiveZoom.coerceIn(minZoom, maxZoom)) - logMin) / logSpan).coerceIn(0f, 1f)
+
+    val latestNorm by rememberUpdatedState(currNorm)
+    val latestOnScrub by rememberUpdatedState(onScrubZoom)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(148.dp)
+            .padding(bottom = 52.dp)
+            .pointerInput(logMin, logMax) {
+                detectHorizontalDragGestures { change, dragAmount ->
+                    change.consume()
+                    val deltaNorm = -(dragAmount / (size.width.toFloat() * 0.85f))
+                    val nextNorm = (latestNorm + deltaNorm).coerceIn(0f, 1f)
+                    val nextZoom = (minZoom * (maxZoom / minZoom).pow(nextNorm)).coerceIn(minZoom, maxZoom)
+                    latestOnScrub(nextZoom)
+                }
+            },
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val cx = w / 2f
+            val radius = w * 0.42f
+            val cy = h + radius * 0.44f
+
+            // Translucent smoked glass semicircle dome
+            drawCircle(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0x9E101012), Color(0xCC060608)),
+                    startY = cy - radius,
+                    endY = h
+                ),
+                radius = radius,
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                color = Color(0x38FFFFFF),
+                radius = radius,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.2f)
+            )
+
+            // Rotary logarithmic ticks rotating around the center top needle (-90 deg)
+            val totalTicks = 44
+            val spreadDeg = 128f
+            for (i in 0..totalTicks) {
+                val tNorm = i.toFloat() / totalTicks.toFloat()
+                val angleDeg = -90f + (tNorm - currNorm) * spreadDeg
+                if (angleDeg < -165f || angleDeg > -15f) continue
+                val rad = angleDeg * (PI / 180.0)
+                val major = i % 4 == 0
+                val innerR = radius - if (major) 24f else 13f
+                val outerR = radius - 3f
+                val alpha = (1f - abs(angleDeg + 90f) / 76f).coerceIn(0.15f, 1f)
+                drawLine(
+                    color = if (major) Color.White.copy(alpha = 0.86f * alpha)
+                    else Color.White.copy(alpha = 0.36f * alpha),
+                    start = Offset(cx + (cos(rad) * innerR).toFloat(), cy + (sin(rad) * innerR).toFloat()),
+                    end = Offset(cx + (cos(rad) * outerR).toFloat(), cy + (sin(rad) * outerR).toFloat()),
+                    strokeWidth = if (major) 2.2f else 1.2f,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // Highlighted yellow/white stop ticks along the arc
+            stops.forEach { stop ->
+                val sNorm = ((ln(stop.effectiveZoom.coerceIn(minZoom, maxZoom)) - logMin) / logSpan).coerceIn(0f, 1f)
+                val angleDeg = -90f + (sNorm - currNorm) * spreadDeg
+                if (angleDeg in -160f..-20f) {
+                    val rad = angleDeg * (PI / 180.0)
+                    val dotR = radius - 34f
+                    drawCircle(
+                        color = Color(0xCCFFFFFF),
+                        radius = 3.2f,
+                        center = Offset(cx + (cos(rad) * dotR).toFloat(), cy + (sin(rad) * dotR).toFloat())
+                    )
+                }
+            }
+
+            // Fixed center top indicator needle
+            drawLine(
+                color = Color(0xFFFFD60A),
+                start = Offset(cx, cy - radius - 2f),
+                end = Offset(cx, cy - radius + 30f),
+                strokeWidth = 3.2f,
+                cap = StrokeCap.Round
+            )
+        }
+
+        // Crisp center readout inside arc dome
+        BasicText(
+            text = formatZoomReadout(effectiveZoom),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 14.dp)
+                .graphicsLayer { rotationZ = iconRotationDeg }
+                .clickable(onClick = onClose),
+            style = TextStyle(
+                color = Color.White,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        )
+    }
+}

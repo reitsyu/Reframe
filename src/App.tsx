@@ -5,14 +5,12 @@ import {
   ChevronUp,
   Code2,
   Columns2,
-  Focus,
   Grid3X3,
   Lock,
   Monitor,
   RefreshCw,
   Smartphone,
   Sparkles,
-  SunMedium,
   Zap,
 } from 'lucide-react';
 import {
@@ -759,61 +757,84 @@ export default function App() {
     </header>
   );
 
-  // Iconic iOS Camera expandable quick-controls strip (hides/grays unsupported controls)
+  // Stacked 5-column Pro parameter bar (EV | S/ANG | ISO | WB | AF/MF)
+  const ProBar = (
+    <div className="grid grid-cols-5 bg-[#0a0a0c] border-t border-white/8 px-2 py-2">
+      {[
+        {
+          dial: 'EV' as DialParameter,
+          label: 'EV',
+          value: settings.ev === 0 ? '0.0' : `${settings.ev > 0 ? '+' : ''}${settings.ev.toFixed(1)}`,
+          supported: caps.ev,
+          active: activeDial === 'EV' || settings.ev !== 0,
+        },
+        {
+          dial: 'SHUTTER' as DialParameter,
+          label: settings.mode === 'VIDEO' ? 'ANG' : 'S',
+          value: formatShutter(settings),
+          supported: caps.shutter,
+          active: activeDial === 'SHUTTER' || !settings.shutterAuto,
+        },
+        {
+          dial: 'ISO' as DialParameter,
+          label: 'ISO',
+          value: settings.isoAuto ? 'AUTO' : String(settings.iso),
+          supported: caps.iso,
+          active: activeDial === 'ISO' || !settings.isoAuto,
+        },
+        {
+          dial: 'WB' as DialParameter,
+          label: 'WB',
+          value: settings.wbAuto ? 'AWB' : `${settings.kelvin}K`,
+          supported: caps.whiteBalance,
+          active: activeDial === 'WB' || !settings.wbAuto,
+        },
+        {
+          dial: 'FOCUS' as DialParameter,
+          label: settings.afManual ? 'MF' : 'AF',
+          value: settings.afManual ? getFocusLabel(settings.focusDistance) : 'AF',
+          supported: caps.manualFocus,
+          active: activeDial === 'FOCUS' || settings.afManual,
+        },
+      ].map((slot) => {
+        const selected = activeDial === slot.dial;
+        return (
+          <button
+            key={slot.dial}
+            type="button"
+            disabled={!slot.supported}
+            onClick={() => toggleDial(slot.dial, slot.supported)}
+            className={`flex flex-col items-center justify-center rounded-[8px] py-1.5 transition-colors ${
+              !slot.supported
+                ? 'opacity-28 cursor-not-allowed'
+                : selected
+                  ? 'bg-[#ffd60a]/14'
+                  : 'hover:bg-white/[0.06]'
+            }`}
+          >
+            <span
+              className={`font-mono text-[11px] tabular-nums ${
+                slot.active && slot.supported ? 'text-[#ffd60a] font-semibold' : 'text-white font-medium'
+              }`}
+            >
+              {slot.supported ? slot.value : '—'}
+            </span>
+            <span
+              className={`mt-0.5 text-[9px] tracking-[0.06em] font-medium ${
+                selected && slot.supported ? 'text-[#ffd60a]' : 'text-white/50'
+              }`}
+            >
+              {slot.label}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  // Secondary tools drawer (collapsed behind top chevron)
   const QuickDrawer = drawerOpen && (
     <div className="animate-dial-reveal flex items-center gap-4 overflow-x-auto no-scrollbar bg-black/92 px-4 py-3 border-t border-white/8">
-      <DrawerIcon
-        label="EV"
-        value={settings.ev === 0 ? '0' : `${settings.ev > 0 ? '+' : ''}${settings.ev.toFixed(1)}`}
-        supported={caps.ev}
-        active={activeDial === 'EV' || settings.ev !== 0}
-        onClick={() => toggleDial('EV', caps.ev)}
-      >
-        <SunMedium className="h-4 w-4" />
-      </DrawerIcon>
-
-      <DrawerIcon
-        label="SHUT"
-        value={formatShutter(settings)}
-        supported={caps.shutter}
-        active={activeDial === 'SHUTTER' || !settings.shutterAuto}
-        onClick={() => toggleDial('SHUTTER', caps.shutter)}
-      >
-        <span className="font-mono text-[9px] font-semibold">S</span>
-      </DrawerIcon>
-
-      <DrawerIcon
-        label="ISO"
-        value={settings.isoAuto ? 'A' : String(settings.iso)}
-        supported={caps.iso}
-        active={activeDial === 'ISO' || !settings.isoAuto}
-        onClick={() => toggleDial('ISO', caps.iso)}
-      >
-        <span className="font-mono text-[9px] font-semibold">ISO</span>
-      </DrawerIcon>
-
-      <DrawerIcon
-        label="WB"
-        value={settings.wbAuto ? 'A' : `${settings.kelvin}`}
-        supported={caps.whiteBalance}
-        active={activeDial === 'WB' || !settings.wbAuto}
-        onClick={() => toggleDial('WB', caps.whiteBalance)}
-      >
-        <span className="font-mono text-[9px] font-semibold">WB</span>
-      </DrawerIcon>
-
-      <DrawerIcon
-        label="FOCUS"
-        value={settings.afManual ? getFocusLabel(settings.focusDistance) : 'AF'}
-        supported={caps.manualFocus}
-        active={activeDial === 'FOCUS' || settings.afManual}
-        onClick={() => toggleDial('FOCUS', caps.manualFocus)}
-      >
-        <Focus className="h-4 w-4" />
-      </DrawerIcon>
-
-      <div className="h-7 w-px shrink-0 bg-white/12" />
-
       <DrawerIcon
         label="PRO"
         value={activeVideoProfile.shortLabel}
@@ -1049,6 +1070,7 @@ export default function App() {
                 onClose={() => setActiveDial(null)}
               />
             )}
+            {ProBar}
             {QuickDrawer}
           </div>
 
@@ -1130,7 +1152,7 @@ export default function App() {
                 onClose={() => setActiveDial(null)}
               />
             )}
-
+            {ProBar}
             {QuickDrawer}
 
             {/* Iconic Bottom iOS Camera Deck */}
