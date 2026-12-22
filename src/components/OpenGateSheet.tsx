@@ -7,6 +7,7 @@ import {
   PhotoFormat,
 } from '../types/camera';
 import {
+  BITRATE_QUICK_STOPS,
   CODEC_META,
   DESQUEEZE_OPTIONS,
   FPS_OPTIONS,
@@ -14,6 +15,7 @@ import {
   LUT_PROFILES,
   OPEN_GATE_PRESETS,
   PHOTO_FORMAT_META,
+  VIDEO_PROFILES,
 } from '../data/presets';
 import {
   estimateBitrateMbps,
@@ -177,6 +179,97 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                       );
                     })}
                   </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-xs font-medium text-[#d4d4dc]">Video profile (Log / Flat)</h3>
+                    <span className="font-mono text-[10px] text-[#8a8a94]">All unlocked</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {VIDEO_PROFILES.map((profile) => {
+                      const active = settings.videoProfile === profile.id;
+                      return (
+                        <button
+                          key={profile.id}
+                          type="button"
+                          onClick={() => onUpdate({ videoProfile: profile.id })}
+                          className={`flex items-center justify-between px-3 py-2 text-left border transition-colors ${
+                            active
+                              ? 'border-[#ffd60a] bg-[#ffd60a]/12'
+                              : 'border-white/10 bg-[#121216] hover:border-white/25'
+                          }`}
+                        >
+                          <div className="min-w-0 pr-3">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`text-[12px] font-medium ${
+                                  active ? 'text-[#ffd60a]' : 'text-[#f2f2f3]'
+                                }`}
+                              >
+                                {profile.label}
+                              </span>
+                              {profile.recommended && (
+                                <span className="px-1.5 py-0.5 font-mono text-[9px] font-semibold bg-[#30d158]/20 text-[#30d158]">
+                                  BEST
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-[10px] text-[#8a8a94] line-clamp-1">
+                              {profile.description}
+                            </p>
+                          </div>
+                          <span
+                            className={`shrink-0 font-mono text-[10px] font-semibold ${
+                              active ? 'text-[#ffd60a]' : 'text-white/60'
+                            }`}
+                          >
+                            {profile.shortLabel}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <h3 className="text-xs font-medium text-[#d4d4dc]">Video bitrate</h3>
+                    <span className="font-mono text-[10px] text-[#ffd60a] tabular-nums">
+                      {bitrate} Mbps · {Math.round((bitrate * 60) / 8)} MB/min
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={200}
+                    step={5}
+                    value={bitrate}
+                    onChange={(e) => onUpdate({ videoBitrateMbps: Number(e.target.value) })}
+                    className="w-full accent-[#ffd60a] h-1.5 bg-white/15 appearance-none cursor-pointer"
+                  />
+                  <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    {BITRATE_QUICK_STOPS.map((stop) => {
+                      const active = bitrate === stop;
+                      return (
+                        <button
+                          key={stop}
+                          type="button"
+                          onClick={() => onUpdate({ videoBitrateMbps: stop })}
+                          className={`shrink-0 h-7 px-2.5 font-mono text-[10px] tabular-nums border transition-colors ${
+                            active
+                              ? 'border-[#ffd60a] bg-[#ffd60a] text-black font-semibold'
+                              : 'border-white/12 text-[#a8a8b2] hover:text-white'
+                          }`}
+                        >
+                          {stop}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-1.5 font-mono text-[10px] text-[#787882]">
+                    ~{recordTime} continuous recording on 128GB storage
+                  </p>
                 </div>
               </>
             ) : (

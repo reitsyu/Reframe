@@ -1,18 +1,27 @@
 package app.reframe.camera.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -21,6 +30,8 @@ import androidx.compose.ui.unit.sp
 import app.reframe.camera.engine.DetectedLens
 import app.reframe.camera.engine.ManualExposureState
 import app.reframe.camera.engine.OpenGatePreset
+import app.reframe.camera.engine.VideoProfile
+import kotlin.math.roundToInt
 
 enum class FrameGuide(val label: String, val ratio: Float?) {
     OFF("Off", null),
@@ -51,6 +62,8 @@ fun SettingsSheet(
     animationsEnabled: Boolean,
     exposure: ManualExposureState,
     onSelectPreset: (OpenGatePreset) -> Unit,
+    onSelectVideoProfile: (VideoProfile) -> Unit,
+    onSelectBitrateMbps: (Int) -> Unit,
     onSelectGuide: (FrameGuide) -> Unit,
     onSelectGrid: (GridMode) -> Unit,
     onToggleHistogram: () -> Unit,
@@ -173,7 +186,7 @@ fun SettingsSheet(
                                 )
                             }
                             BasicText(
-                                text = if (supported) "${p.baseBitrateMbps} Mbps" else "N/A",
+                                text = if (supported) "${p.outputHeight}p" else "N/A",
                                 style = TextStyle(
                                     color = if (supported) Color(0xAAFFFFFF) else Color(0x38FFFFFF),
                                     fontFamily = FontFamily.Monospace,
@@ -182,6 +195,163 @@ fun SettingsSheet(
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+
+                // Video Color Profile (DirectLog / Flat / HLG10 — recommended highlighted, all unlocked)
+                SheetSection("Video Profile (Log / Flat)") {
+                    val rec = activeLens?.recommendedVideoProfile ?: VideoProfile.DIRECT_LOG
+                    VideoProfile.entries.forEach { profile ->
+                        val selected = profile == exposure.videoProfile
+                        val isRecommended = profile == rec
+                        val hwNote = when (profile) {
+                            VideoProfile.HLG10 -> if (activeLens?.supportsHlg10 == true) "Native 10-bit HLG" else "Device uses SDR curve fallback"
+                            VideoProfile.STANDARD -> "Rec.709 pipeline"
+                            else -> if (activeLens?.supportsToneMapCurve == true) "Direct Camera2 curve" else "Best-effort curve"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Color(0x24FFD60A) else Color(0x10FFFFFF))
+                                .border(
+                                    width = if (selected) 1.dp else 0.dp,
+                                    color = if (selected) Color(0xFFFFD60A) else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onSelectVideoProfile(profile) }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    BasicText(
+                                        text = profile.label,
+                                        style = TextStyle(
+                                            color = if (selected) Color(0xFFFFD60A) else Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    )
+                                    if (isRecommended) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color(0x2E30D158))
+                                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        ) {
+                                            BasicText(
+                                                text = "BEST",
+                                                style = TextStyle(
+                                                    color = Color(0xFF30D158),
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                                BasicText(
+                                    text = "${profile.description} · $hwNote",
+                                    style = TextStyle(
+                                        color = Color(0x88FFFFFF),
+                                        fontSize = 10.sp
+                                    )
+                                )
+                            }
+                            BasicText(
+                                text = profile.shortLabel,
+                                style = TextStyle(
+                                    color = if (selected) Color(0xFFFFD60A) else Color(0x99FFFFFF),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
+
+                // Custom Video Bitrate (10–200 Mbps)
+                SheetSection("Video Bitrate (HEVC)") {
+                    val mbps = exposure.videoBitrateMbps.coerceIn(10, 200)
+                    val mbPerMin = ((mbps * 60f) / 8f).roundToInt()
+                    val totalMin = ((128f * 1024f) / (mbps / 8f) / 60f).roundToInt()
+                    val timeLabel = if (totalMin >= 60) {
+                        "${totalMin / 60}h ${String.format("%02d", totalMin % 60)}m"
+                    } else {
+                        "${totalMin}m"
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicText(
+                            text = "$mbps Mbps",
+                            style = TextStyle(
+                                color = Color(0xFFFFD60A),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                        BasicText(
+                            text = "$mbPerMin MB/min · ~$timeLabel on 128GB",
+                            style = TextStyle(
+                                color = Color(0x99FFFFFF),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    BitrateTrackSlider(
+                        bitrateMbps = mbps,
+                        minMbps = 10,
+                        maxMbps = 200,
+                        onChange = onSelectBitrateMbps
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(10, 25, 50, 75, 100, 150, 200).forEach { stop ->
+                            val active = mbps == stop
+                            Box(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (active) Color(0xFFFFD60A) else Color(0x18FFFFFF))
+                                    .clickable { onSelectBitrateMbps(stop) }
+                                    .padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(
+                                    text = "$stop",
+                                    style = TextStyle(
+                                        color = if (active) Color.Black else Color.White,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -253,6 +423,8 @@ fun SettingsSheet(
                             add("${lens.eq35mm}mm f/${String.format("%.1f", lens.aperture)}")
                             add(lens.hardwareLevelLabel)
                             if (lens.supportsRaw) add("RAW")
+                            if (lens.supportsHlg10) add("HLG10")
+                            if (lens.supportsToneMapCurve) add("LOG-CURVE")
                             if (lens.supportsManualSensor) add("MANUAL")
                             if (lens.supportsManualFocus) add("MF")
                             if (lens.supportsOis) add("OIS")
@@ -386,6 +558,72 @@ private fun ToggleRow(
                     .size(20.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (supported) Color.White else Color(0x55FFFFFF))
+            )
+        }
+    }
+}
+
+@Composable
+private fun BitrateTrackSlider(
+    bitrateMbps: Int,
+    minMbps: Int,
+    maxMbps: Int,
+    onChange: (Int) -> Unit
+) {
+    val span = (maxMbps - minMbps).toFloat().coerceAtLeast(1f)
+    val latestOnChange by rememberUpdatedState(onChange)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .pointerInput(minMbps, maxMbps) {
+                detectTapGestures { offset ->
+                    val ratio = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    val snapped = ((minMbps + ratio * span) / 5f).roundToInt() * 5
+                    latestOnChange(snapped.coerceIn(minMbps, maxMbps))
+                }
+            }
+            .pointerInput(minMbps, maxMbps) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val ratio = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    val snapped = ((minMbps + ratio * span) / 5f).roundToInt() * 5
+                    latestOnChange(snapped.coerceIn(minMbps, maxMbps))
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cy = size.height / 2f
+            val pad = 12f
+            val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
+            val norm = ((bitrateMbps - minMbps) / span).coerceIn(0f, 1f)
+            val thumbX = pad + norm * trackW
+
+            drawLine(
+                color = Color(0x30FFFFFF),
+                start = Offset(pad, cy),
+                end = Offset(size.width - pad, cy),
+                strokeWidth = 6f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0xFFFFD60A),
+                start = Offset(pad, cy),
+                end = Offset(thumbX, cy),
+                strokeWidth = 6f,
+                cap = StrokeCap.Round
+            )
+            drawCircle(
+                color = Color.White,
+                radius = 16f,
+                center = Offset(thumbX, cy)
+            )
+            drawCircle(
+                color = Color(0xFFFFD60A),
+                radius = 6f,
+                center = Offset(thumbX, cy)
             )
         }
     }

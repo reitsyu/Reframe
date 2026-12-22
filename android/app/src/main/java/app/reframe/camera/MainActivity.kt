@@ -29,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -46,7 +47,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -69,6 +73,7 @@ import app.reframe.camera.engine.DetectedLens
 import app.reframe.camera.engine.ManualExposureState
 import app.reframe.camera.engine.OpenGatePreset
 import app.reframe.camera.engine.ReframeMode
+import app.reframe.camera.engine.VideoProfile
 import app.reframe.camera.storage.MediaStorage
 import app.reframe.camera.storage.SavedMediaItem
 import app.reframe.camera.ui.ChevronIcon
@@ -233,6 +238,7 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
     var mode by remember { mutableStateOf(ReframeMode.PHOTO) }
     var preset by remember { mutableStateOf(OpenGatePreset.OG_28K) }
     var exposure by remember { mutableStateOf(ManualExposureState()) }
+    var userPickedProfile by remember { mutableStateOf(false) }
     var frameGuide by remember { mutableStateOf(FrameGuide.OFF) }
     var gridMode by remember { mutableStateOf(GridMode.THIRDS) }
     var showHistogram by remember { mutableStateOf(false) }
@@ -299,15 +305,18 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
         }
     }
 
-    // Open / switch active Camera2 lens
-    LaunchedEffect(selectedLens, previewSurface, mode, hasPermissions) {
+    // Open / switch active Camera2 lens (re-configures session if HLG10 HDR toggled)
+    val useHlg10Session = exposure.videoProfile == VideoProfile.HLG10
+    LaunchedEffect(selectedLens, previewSurface, mode, hasPermissions, useHlg10Session) {
         val lens = selectedLens ?: return@LaunchedEffect
         val surface = previewSurface ?: return@LaunchedEffect
         if (!hasPermissions || isRecording) return@LaunchedEffect
         errorText = null
+        val autoProfile = if (!userPickedProfile) lens.recommendedVideoProfile else exposure.videoProfile
         val resetZoom = exposure.copy(
             zoomRatio = exposure.zoomRatio.coerceIn(lens.minZoom, lens.maxZoom),
-            fps = if (exposure.fps in lens.supportedFps) exposure.fps else lens.supportedFps.first()
+            fps = if (exposure.fps in lens.supportedFps) exposure.fps else lens.supportedFps.first(),
+            videoProfile = autoProfile
         )
         exposure = resetZoom
         engine.openLens(
@@ -345,13 +354,13 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
         label = "shutter"
     )
 
-    val applyExposure = { next: ManualExposureState ->
+    val applyExposure: (ManualExposureState) -> Unit = { next ->
         exposure = next
         selectedLens?.let { engine.updateExposure(next, mode, it) }
     }
 
     val scope = rememberCoroutineScope()
-    val refreshMedia = {
+    val refreshMedia: () -> Unit = {
         scope.launch {
             val items = withContext(Dispatchers.IO) { MediaStorage.loadRecentReframeMedia(context, 16) }
             recentMedia = items
@@ -362,7 +371,7 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
         }
     }
 
-    val isVideo = mode == ReframeMode.VIDEO || mode == ReframeMode.MCRAW
+    val isVideo = mode == ReframeMode.VIDEO
 
     // Main Root Column with REAL safe-area insets (fixes status bar / punch-hole / gesture overlap!)
     Column(
@@ -467,12 +476,16 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     BasicText(
-                        text = if (isVideo) "${preset.shortLabel} · ${exposure.fps}" else preset.shortLabel,
+                        text = if (isVideo) {
+                            "${preset.shortLabel} · ${exposure.fps} · ${exposure.videoProfile.shortLabel}"
+                        } else {
+                            preset.shortLabel
+                        },
                         modifier = Modifier.clickable { showSettings = true },
                         style = TextStyle(
                             color = Color.White,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     )
@@ -722,8 +735,11 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
                     Box(modifier = Modifier.fillMaxSize().alpha(flashAlpha).background(Color.Black))
                 }
 
-                // ---- ICONIC iOS ZOOM PILL & EXPANDABLE ZOOM SLIDER ----
+                // ---- ICONIC iOS ZOOM PILL (TAP TO JUMP OR DRAG TO SCRUB ARC SLIDER) ----
                 selectedLens?.let { activeLens ->
+                    val latestExposure by rememberUpdatedState(exposure)
+                    val latestApply by rememberUpdatedState(applyExposure)
+                    val zoomSpan = (activeLens.maxZoom - activeLens.minZoom).coerceAtLeast(0.5f)
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -739,7 +755,7 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
                                 currentZoom = exposure.zoomRatio,
                                 minZoom = activeLens.minZoom,
                                 maxZoom = activeLens.maxZoom,
-                                onZoomChange = { z -> applyExposure(exposure.copy(zoomRatio = z)) },
+                                onZoomChange = { z -> latestApply(latestExposure.copy(zoomRatio = z)) },
                                 onDismiss = { showZoomSlider = false }
                             )
                         }
@@ -750,6 +766,19 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(IosColors.Glass)
+                                .border(0.5.dp, Color(0x28FFFFFF), CircleShape)
+                                .pointerInput(activeLens.key, activeLens.minZoom, activeLens.maxZoom) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { showZoomSlider = true },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            val deltaRatio = (dragAmount / 170f) * zoomSpan * 0.45f
+                                            val nextZ = (latestExposure.zoomRatio + deltaRatio)
+                                                .coerceIn(activeLens.minZoom, activeLens.maxZoom)
+                                            latestApply(latestExposure.copy(zoomRatio = nextZ))
+                                        }
+                                    )
+                                }
                                 .padding(horizontal = 5.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -767,7 +796,7 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
                                         .size(if (isActive) 36.dp else 30.dp)
                                         .scale(scale)
                                         .clip(CircleShape)
-                                        .background(if (isActive) Color(0x36FFFFFF) else Color.Transparent)
+                                        .background(if (isActive) Color(0x38FFFFFF) else Color.Transparent)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null
@@ -787,7 +816,7 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
                                         text = if (isActive) "${formatZoomNumber(exposure.zoomRatio)}×" else stop.label,
                                         style = TextStyle(
                                             color = if (isActive) IosColors.Yellow else Color.White,
-                                            fontSize = if (isActive) 10.sp else 10.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
                                         )
                                     )
@@ -865,6 +894,19 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
                     supported = selectedLens?.supportsManualFocus == true,
                     active = activeDial == ActiveControlDial.MF || exposure.manualFocus
                 ) { activeDial = if (activeDial == ActiveControlDial.MF) null else ActiveControlDial.MF }
+
+                QuickDrawerItem(
+                    label = "PRO",
+                    value = exposure.videoProfile.shortLabel,
+                    supported = true,
+                    active = exposure.videoProfile != VideoProfile.STANDARD
+                ) {
+                    val list = VideoProfile.entries
+                    val next = list[(list.indexOf(exposure.videoProfile) + 1) % list.size]
+                    userPickedProfile = true
+                    applyExposure(exposure.copy(videoProfile = next))
+                    toastText = "${next.label}"
+                }
 
                 QuickDrawerItem(
                     label = "GRID",
@@ -1051,6 +1093,14 @@ private fun ReframeIosCameraApp(engine: Camera2Engine) {
             animationsEnabled = animationsEnabled,
             exposure = exposure,
             onSelectPreset = { preset = it },
+            onSelectVideoProfile = { p ->
+                userPickedProfile = true
+                applyExposure(exposure.copy(videoProfile = p))
+                toastText = p.label
+            },
+            onSelectBitrateMbps = { mbps ->
+                applyExposure(exposure.copy(videoBitrateMbps = mbps.coerceIn(10, 200)))
+            },
             onSelectGuide = { frameGuide = it },
             onSelectGrid = { gridMode = it },
             onToggleHistogram = { showHistogram = !showHistogram },
@@ -1102,12 +1152,16 @@ private fun IosZoomRulerSlider(
     onDismiss: () -> Unit
 ) {
     val span = (maxZoom - minZoom).coerceAtLeast(0.5f)
+    val latestZoom by rememberUpdatedState(currentZoom)
+    val latestOnChange by rememberUpdatedState(onZoomChange)
+
     Column(
         modifier = Modifier
-            .width(260.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xB0000000))
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .width(292.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xC2000000))
+            .border(0.5.dp, Color(0x28FFFFFF), RoundedCornerShape(22.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(
@@ -1117,48 +1171,91 @@ private fun IosZoomRulerSlider(
         ) {
             BasicText(
                 text = "${formatZoomNumber(currentZoom)}×",
-                style = TextStyle(color = IosColors.Yellow, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                style = TextStyle(
+                    color = IosColors.Yellow,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
+            BasicText(
+                text = "Drag dial",
+                style = TextStyle(color = Color(0x66FFFFFF), fontSize = 10.sp)
             )
             BasicText(
                 text = "Done",
                 modifier = Modifier.clickable(onClick = onDismiss),
-                style = TextStyle(color = Color(0xBBFFFFFF), fontSize = 11.sp)
+                style = TextStyle(color = Color(0xDDFFFFFF), fontSize = 11.sp, fontWeight = FontWeight.Medium)
             )
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(28.dp)
+                .height(44.dp)
                 .pointerInput(minZoom, maxZoom) {
-                    detectDragGestures { _, drag ->
-                        val next = (currentZoom - (drag.x / size.width.toFloat()) * span * 0.9f)
+                    detectHorizontalDragGestures { change, dragAmount ->
+                        change.consume()
+                        val next = (latestZoom - (dragAmount / size.width.toFloat()) * span * 0.9f)
                             .coerceIn(minZoom, maxZoom)
-                        onZoomChange(next)
+                        latestOnChange(next)
+                    }
+                }
+                .pointerInput(minZoom, maxZoom) {
+                    detectTapGestures { offset ->
+                        val norm = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        latestOnChange((minZoom + norm * span).coerceIn(minZoom, maxZoom))
                     }
                 },
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val ticks = 28
-                val step = size.width / ticks
+                val w = size.width
+                val h = size.height
+                val centerX = w / 2f
                 val norm = ((currentZoom - minZoom) / span).coerceIn(0f, 1f)
-                for (i in 0..ticks) {
-                    val x = i * step
-                    val major = i % 7 == 0
+
+                // Subtle curved iOS arc guide path
+                val arcPath = Path().apply {
+                    moveTo(0f, h * 0.86f)
+                    quadraticTo(centerX, h * 0.14f, w, h * 0.86f)
+                }
+                drawPath(
+                    path = arcPath,
+                    color = Color(0x28FFFFFF),
+                    style = Stroke(width = 1.5f, cap = StrokeCap.Round)
+                )
+
+                // Sliding tick marks anchored relative to current zoom along the arc
+                val totalTicks = 32
+                for (i in 0..totalTicks) {
+                    val tNorm = i.toFloat() / totalTicks.toFloat()
+                    val delta = tNorm - norm
+                    if (abs(delta) > 0.56f) continue
+                    val u = (delta / 0.56f) // -1..1 from center
+                    val x = centerX + u * (w * 0.48f)
+                    val arcDrop = (u * u) * (h * 0.42f)
+                    val major = i % 4 == 0
+                    val tickTop = h * 0.24f + arcDrop
+                    val tickBot = tickTop + if (major) h * 0.44f else h * 0.24f
+                    val edgeAlpha = (1f - abs(u)).coerceIn(0.18f, 1f)
                     drawLine(
-                        color = if (major) Color(0xDDFFFFFF) else Color(0x55FFFFFF),
-                        start = Offset(x, if (major) 4f else 10f),
-                        end = Offset(x, size.height - 4f),
-                        strokeWidth = if (major) 2f else 1f
+                        color = if (major) Color.White.copy(alpha = 0.88f * edgeAlpha)
+                        else Color.White.copy(alpha = 0.42f * edgeAlpha),
+                        start = Offset(x, tickTop),
+                        end = Offset(x, tickBot),
+                        strokeWidth = if (major) 2.2f else 1.2f,
+                        cap = StrokeCap.Round
                     )
                 }
-                val markerX = norm * size.width
+
+                // Fixed center yellow iOS indicator needle
                 drawLine(
                     color = IosColors.Yellow,
-                    start = Offset(markerX, 0f),
-                    end = Offset(markerX, size.height),
-                    strokeWidth = 3f
+                    start = Offset(centerX, 2f),
+                    end = Offset(centerX, h * 0.82f),
+                    strokeWidth = 3f,
+                    cap = StrokeCap.Round
                 )
             }
         }

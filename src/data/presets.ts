@@ -7,6 +7,7 @@ import {
   LutProfile,
   OpenGatePreset,
   SampleScene,
+  VideoProfileOption,
 } from '../types/camera';
 
 export const OPEN_GATE_PRESETS: OpenGatePreset[] = [
@@ -270,6 +271,47 @@ export const GUIDE_RATIOS: { id: GuideRatio; label: string; ratio: number | null
 
 export const DESQUEEZE_OPTIONS: DesqueezeRatio[] = [1.0, 1.33, 1.5, 1.6, 1.8, 2.0];
 
+export const VIDEO_PROFILES: VideoProfileOption[] = [
+  {
+    id: 'standard',
+    label: 'Standard 709',
+    shortLabel: '709',
+    description: 'Natural Rec.709 contrast ready to share straight away.',
+    cssFilter: '',
+  },
+  {
+    id: 'flat',
+    label: 'Flat Neutral',
+    shortLabel: 'FLAT',
+    description: 'Lifted shadows and softened contrast for light grading.',
+    cssFilter: 'contrast(0.84) saturate(0.82) brightness(1.04)',
+  },
+  {
+    id: 'direct_log',
+    label: 'DirectLog',
+    shortLabel: 'LOG',
+    description: 'Wide-latitude logarithmic curve built for color grading.',
+    recommended: true,
+    cssFilter: 'contrast(0.74) saturate(0.66) brightness(1.08)',
+  },
+  {
+    id: 's_log',
+    label: 'Cinema Log',
+    shortLabel: 'C-LOG',
+    description: 'Deep toe with soft highlight rolloff for cinema LUTs.',
+    cssFilter: 'contrast(0.70) saturate(0.60) brightness(1.10)',
+  },
+  {
+    id: 'hlg10',
+    label: 'HLG 10-bit',
+    shortLabel: 'HLG10',
+    description: 'Hardware 10-bit HDR curve on Android 13+ supported lenses.',
+    cssFilter: 'contrast(0.92) saturate(1.04) brightness(1.03)',
+  },
+];
+
+export const BITRATE_QUICK_STOPS = [10, 25, 50, 75, 100, 150, 200];
+
 export const CODEC_META: Record<
   CodecFormat,
   { label: string; short: string; multiplier: number; depth: string }
@@ -278,8 +320,6 @@ export const CODEC_META: Record<
   HEVC_10_420: { label: 'H.265 10-bit 4:2:0', short: 'HEVC 420', multiplier: 0.72, depth: '10-bit' },
   H264_8_420: { label: 'H.264 8-bit 4:2:0', short: 'H.264', multiplier: 0.58, depth: '8-bit' },
   PRORES_422_LT: { label: 'ProRes 422 LT', short: 'PR422 LT', multiplier: 2.45, depth: '10-bit' },
-  MCRAW_3_1: { label: 'McRaw 3:1 Lossy', short: 'RAW 3:1', multiplier: 4.8, depth: '12-bit' },
-  MCRAW_1_1: { label: 'McRaw Uncompressed', short: 'RAW 1:1', multiplier: 11.2, depth: '12-bit' },
 };
 
 export const PHOTO_FORMAT_META = {
@@ -295,6 +335,8 @@ export const DEFAULT_SETTINGS: CameraSettings = {
   openGateId: 'og-28k',
   fps: 24,
   codec: 'HEVC_10_422',
+  videoProfile: 'direct_log',
+  videoBitrateMbps: 50,
   photoFormat: 'DNG_12BIT',
   lutId: 'natural-rec709',
   guideRatio: '2.39:1',

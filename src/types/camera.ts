@@ -1,4 +1,15 @@
-export type CaptureMode = 'PHOTO' | 'RAW' | 'VIDEO' | 'MCRAW';
+export type CaptureMode = 'PHOTO' | 'RAW' | 'VIDEO';
+
+export type VideoProfileId = 'standard' | 'flat' | 'direct_log' | 's_log' | 'hlg10';
+
+export interface VideoProfileOption {
+  id: VideoProfileId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  recommended?: boolean;
+  cssFilter: string;
+}
 
 export type OrientationLayout = 'auto' | 'landscape' | 'portrait';
 
@@ -23,9 +34,7 @@ export type CodecFormat =
   | 'HEVC_10_422'
   | 'HEVC_10_420'
   | 'H264_8_420'
-  | 'PRORES_422_LT'
-  | 'MCRAW_3_1'
-  | 'MCRAW_1_1';
+  | 'PRORES_422_LT';
 
 export type PhotoFormat = 'DNG_12BIT' | 'HEIF_10BIT' | 'JPEG_SDR';
 
@@ -88,6 +97,8 @@ export interface CameraSettings {
   openGateId: string;
   fps: number;
   codec: CodecFormat;
+  videoProfile: VideoProfileId;
+  videoBitrateMbps: number;
   photoFormat: PhotoFormat;
   lutId: string;
   guideRatio: GuideRatio;

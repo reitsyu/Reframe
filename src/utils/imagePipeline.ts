@@ -3,14 +3,14 @@ import {
   LutProfile,
   OpenGatePreset,
 } from '../types/camera';
-import { CODEC_META, LUT_PROFILES, OPEN_GATE_PRESETS } from '../data/presets';
+import { LUT_PROFILES, OPEN_GATE_PRESETS, VIDEO_PROFILES } from '../data/presets';
 
 /**
  * Formats shutter readout cleanly in either shutter angle (cinema) or shutter speed (photo).
  */
 export function formatShutter(settings: CameraSettings): string {
   if (settings.shutterAuto) return 'AUTO';
-  if (settings.shutterDisplay === 'angle' && (settings.mode === 'VIDEO' || settings.mode === 'MCRAW')) {
+  if (settings.shutterDisplay === 'angle' && settings.mode === 'VIDEO') {
     return `${settings.shutterAngle}°`;
   }
   return `1/${settings.shutterSpeedDenom}`;
@@ -22,12 +22,10 @@ export function shutterSpeedFromAngle(angle: number, fps: number): number {
 }
 
 export function estimateBitrateMbps(
-  preset: OpenGatePreset,
+  _preset: OpenGatePreset,
   settings: CameraSettings,
 ): number {
-  const codecInfo = CODEC_META[settings.codec];
-  const fpsFactor = settings.fps / 24;
-  return Math.round(preset.bitRateBaseMbps * codecInfo.multiplier * Math.pow(fpsFactor, 0.85));
+  return Math.max(10, Math.min(200, Math.round(settings.videoBitrateMbps || 50)));
 }
 
 export function formatRecordTimeRemaining(bitrateMbps: number, storageGb = 128): string {
@@ -62,11 +60,16 @@ export function buildOpticalFilter(settings: CameraSettings): string {
     const isoDelta = Math.log2(settings.iso / 400);
     exposureBias *= Math.pow(2, isoDelta * 0.14);
   }
-  if (!settings.shutterAuto && settings.mode !== 'VIDEO' && settings.mode !== 'MCRAW') {
+  if (!settings.shutterAuto && settings.mode !== 'VIDEO') {
     const shutterDelta = Math.log2(48 / settings.shutterSpeedDenom);
     exposureBias *= Math.pow(2, shutterDelta * 0.08);
   }
   const clampedBrightness = Math.max(0.45, Math.min(1.65, exposureBias));
+
+  const profileFilter =
+    settings.mode === 'VIDEO'
+      ? (VIDEO_PROFILES.find((p) => p.id === settings.videoProfile)?.cssFilter ?? '')
+      : '';
 
   // White balance shift relative to 5200K daylight neutral
   const wbParts: string[] = [];
@@ -83,7 +86,7 @@ export function buildOpticalFilter(settings: CameraSettings): string {
     }
   }
 
-  return `${lut.cssFilter} brightness(${clampedBrightness.toFixed(3)}) ${wbParts.join(' ')}`.trim();
+  return `${profileFilter} ${lut.cssFilter} brightness(${clampedBrightness.toFixed(3)}) ${wbParts.join(' ')}`.trim();
 }
 
 export function getWbColorCast(settings: CameraSettings): string {

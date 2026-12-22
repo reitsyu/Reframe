@@ -11,7 +11,7 @@ interface DialStripProps {
 }
 
 export function DialStrip({ activeDial, settings, onUpdate, onClose }: DialStripProps) {
-  const isCinemaMode = settings.mode === 'VIDEO' || settings.mode === 'MCRAW';
+  const isCinemaMode = settings.mode === 'VIDEO';
 
   return (
     <div className="animate-dial-reveal flex flex-col border-t border-white/10 bg-[#0b0b0e]/92 backdrop-blur-md">

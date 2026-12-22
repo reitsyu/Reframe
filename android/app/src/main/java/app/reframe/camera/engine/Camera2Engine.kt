@@ -1,15 +1,19 @@
 package app.reframe.camera.engine
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
+import android.hardware.camera2.params.TonemapCurve
 import android.media.ImageReader
 import android.media.MediaRecorder
 import android.net.Uri
@@ -19,15 +23,30 @@ import android.os.HandlerThread
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import androidx.core.content.ContextCompat
 import app.reframe.camera.storage.MediaStorage
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
-enum class ReframeMode { PHOTO, RAW, VIDEO, MCRAW }
+enum class ReframeMode { PHOTO, RAW, VIDEO }
+
+enum class VideoProfile(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    STANDARD("standard", "Standard 709", "709", "Natural Rec.709 contrast ready to share straight away."),
+    FLAT("flat", "Flat Neutral", "FLAT", "Lifted shadows and softened contrast for light grading."),
+    DIRECT_LOG("direct_log", "DirectLog", "LOG", "Wide-latitude logarithmic curve built for color grading."),
+    S_LOG_STYLE("s_log", "Cinema Log", "C-LOG", "Deep toe with soft highlight rolloff for cinema LUTs."),
+    HLG10("hlg10", "HLG 10-bit", "HLG10", "Hardware 10-bit HDR curve on Android 13+ supported lenses.")
+}
 
 data class DetectedLens(
     val key: String,
@@ -49,6 +68,9 @@ data class DetectedLens(
     val supportsEvCompensation: Boolean,
     val supportsOis: Boolean,
     val supportsFlash: Boolean,
+    val supportsToneMapCurve: Boolean,
+    val supportsHlg10: Boolean,
+    val recommendedVideoProfile: VideoProfile,
     val maxOpenGateSize: Size,
     val maxStillSize: Size,
     val activeArraySize: Size,
@@ -73,7 +95,9 @@ data class ManualExposureState(
     val zoomRatio: Float = 1f,
     val noiseReductionOff: Boolean = false,
     val edgeSharpeningOff: Boolean = true,
-    val oisEnabled: Boolean = true
+    val oisEnabled: Boolean = true,
+    val videoProfile: VideoProfile = VideoProfile.DIRECT_LOG,
+    val videoBitrateMbps: Int = 50
 )
 
 /**
@@ -288,6 +312,24 @@ class Camera2Engine(private val context: Context) {
         val supportsFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
         val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
 
+        val toneMapModes = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES) ?: IntArray(0)
+        val supportsToneMapCurve = toneMapModes.contains(CameraCharacteristics.TONEMAP_MODE_CONTRAST_CURVE)
+        val supportsHlg10 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                val drProfiles = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)
+                drProfiles?.supportedProfiles?.contains(DynamicRangeProfiles.HLG10) == true
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            false
+        }
+        val recommendedProfile = when {
+            supportsHlg10 -> VideoProfile.HLG10
+            supportsToneMapCurve -> VideoProfile.DIRECT_LOG
+            else -> VideoProfile.STANDARD
+        }
+
         val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: Range(1f, 8f)
         } else {
@@ -352,6 +394,9 @@ class Camera2Engine(private val context: Context) {
             supportsEvCompensation = supportsEv,
             supportsOis = supportsOis,
             supportsFlash = supportsFlash,
+            supportsToneMapCurve = supportsToneMapCurve,
+            supportsHlg10 = supportsHlg10,
+            recommendedVideoProfile = recommendedProfile,
             maxOpenGateSize = maxOg,
             maxStillSize = maxStill,
             activeArraySize = activeSize,
@@ -422,10 +467,22 @@ class Camera2Engine(private val context: Context) {
         onError: (String) -> Unit
     ) {
         val outputs = mutableListOf<OutputConfiguration>()
+        val useHlg10 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            mode == ReframeMode.VIDEO &&
+            exposure.videoProfile == VideoProfile.HLG10 &&
+            lens.supportsHlg10
 
-        outputs.add(OutputConfiguration(previewSurface).apply {
+        val previewOut = OutputConfiguration(previewSurface).apply {
             if (lens.physicalCameraId != null) setPhysicalCameraId(lens.physicalCameraId)
-        })
+            if (useHlg10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    setDynamicRangeProfile(DynamicRangeProfiles.HLG10)
+                } catch (_: Exception) {
+                    // Fallback to SDR profile if OEM HAL rejects preview HLG10
+                }
+            }
+        }
+        outputs.add(previewOut)
 
         // Always configure a JPEG still reader for Photo mode
         if (recorderSurface == null) {
@@ -457,8 +514,8 @@ class Camera2Engine(private val context: Context) {
             })
         }
 
-        // Attach 12-bit RAW reader if lens supports RAW
-        if (recorderSurface == null && (mode == ReframeMode.RAW || mode == ReframeMode.MCRAW) && lens.supportsRaw) {
+        // Attach 12-bit RAW reader if lens supports RAW still capture
+        if (recorderSurface == null && mode == ReframeMode.RAW && lens.supportsRaw) {
             val map = characteristics?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val rawSize = map?.getOutputSizes(ImageFormat.RAW_SENSOR)
                 ?.maxByOrNull { it.width * it.height }
@@ -481,10 +538,17 @@ class Camera2Engine(private val context: Context) {
         if (recorderSurface != null) {
             outputs.add(OutputConfiguration(recorderSurface).apply {
                 if (lens.physicalCameraId != null) setPhysicalCameraId(lens.physicalCameraId)
+                if (useHlg10 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    try {
+                        setDynamicRangeProfile(DynamicRangeProfiles.HLG10)
+                    } catch (_: Exception) {
+                        // Fallback cleanly
+                    }
+                }
             })
         }
 
-        val template = if (recorderSurface != null || mode == ReframeMode.VIDEO || mode == ReframeMode.MCRAW) {
+        val template = if (recorderSurface != null || mode == ReframeMode.VIDEO) {
             CameraDevice.TEMPLATE_RECORD
         } else {
             CameraDevice.TEMPLATE_PREVIEW
@@ -620,6 +684,12 @@ class Camera2Engine(private val context: Context) {
         val outFile = MediaStorage.createTempVideoFile(context)
         tempVideoFile = outFile
 
+        val hasAudioPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        val targetBitrateBps = exposure.videoBitrateMbps.coerceIn(10, 200) * 1_000_000
+
         try {
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
@@ -628,17 +698,21 @@ class Camera2Engine(private val context: Context) {
                 MediaRecorder()
             }
             recorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
+                if (hasAudioPermission) {
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
+                }
                 setVideoSource(MediaRecorder.VideoSource.SURFACE)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setOutputFile(outFile.absolutePath)
-                setVideoEncodingBitRate((preset.baseBitrateMbps * 450_000).coerceIn(8_000_000, 120_000_000))
+                setVideoEncodingBitRate(targetBitrateBps)
                 setVideoFrameRate(exposure.fps.coerceIn(24, 60))
                 setVideoSize(videoSize.width, videoSize.height)
                 setVideoEncoder(MediaRecorder.VideoEncoder.HEVC)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(192_000)
-                setAudioSamplingRate(48_000)
+                if (hasAudioPermission) {
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioEncodingBitRate(192_000)
+                    setAudioSamplingRate(48_000)
+                }
                 setOrientationHint(computeJpegOrientation(lens, displayRotationDeg))
                 prepare()
             }
@@ -790,7 +864,7 @@ class Camera2Engine(private val context: Context) {
             }
         }
 
-        if (mode == ReframeMode.VIDEO || mode == ReframeMode.MCRAW) {
+        if (mode == ReframeMode.VIDEO) {
             val fps = if (state.fps in lens.supportedFps) state.fps else lens.supportedFps.first()
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
         }
@@ -818,7 +892,7 @@ class Camera2Engine(private val context: Context) {
                 CaptureRequest.SENSOR_SENSITIVITY,
                 state.iso.coerceIn(isoRange.lower, isoRange.upper)
             )
-            val exposureNs = if (mode == ReframeMode.VIDEO || mode == ReframeMode.MCRAW) {
+            val exposureNs = if (mode == ReframeMode.VIDEO) {
                 ((state.shutterAngleDeg / 360f) / state.fps.coerceAtLeast(24) * 1_000_000_000f).roundToLong()
             } else {
                 (1_000_000_000.0 / state.shutterSpeedDenom.coerceAtLeast(1)).roundToLong()
@@ -859,11 +933,35 @@ class Camera2Engine(private val context: Context) {
         } else {
             builder.set(
                 CaptureRequest.CONTROL_AF_MODE,
-                if (mode == ReframeMode.VIDEO || mode == ReframeMode.MCRAW)
+                if (mode == ReframeMode.VIDEO)
                     CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
                 else
                     CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
             )
+        }
+
+        // Apply DirectLog / Flat / Cinema Log tone curve on Camera2 ISP
+        val applyLogCurve = mode == ReframeMode.VIDEO &&
+            lens.supportsToneMapCurve &&
+            (state.videoProfile == VideoProfile.FLAT ||
+                state.videoProfile == VideoProfile.DIRECT_LOG ||
+                state.videoProfile == VideoProfile.S_LOG_STYLE)
+        if (applyLogCurve) {
+            val curve = buildToneMapCurve(state.videoProfile)
+            if (curve != null) {
+                try {
+                    builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
+                    builder.set(CaptureRequest.TONEMAP_CURVE, curve)
+                } catch (_: Exception) {
+                    builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_HIGH_QUALITY)
+                }
+            }
+        } else {
+            try {
+                builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_FAST)
+            } catch (_: Exception) {
+                // ignore
+            }
         }
 
         builder.set(
@@ -882,6 +980,27 @@ class Camera2Engine(private val context: Context) {
                 if (state.oisEnabled) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
                 else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
             )
+        }
+    }
+
+    private fun buildToneMapCurve(profile: VideoProfile): TonemapCurve? {
+        val steps = 16
+        val points = FloatArray((steps + 1) * 2)
+        for (i in 0..steps) {
+            val x = i.toFloat() / steps.toFloat()
+            val y = when (profile) {
+                VideoProfile.FLAT -> (0.04f + 0.90f * x.pow(0.76f)).coerceIn(0f, 1f)
+                VideoProfile.DIRECT_LOG -> (0.06f + 0.88f * (ln(1f + x * 9f) / ln(10f))).coerceIn(0f, 1f)
+                VideoProfile.S_LOG_STYLE -> (0.08f + 0.84f * (ln(1f + x * 18f) / ln(19f))).coerceIn(0f, 1f)
+                else -> x
+            }
+            points[i * 2] = x
+            points[i * 2 + 1] = y
+        }
+        return try {
+            TonemapCurve(points, points, points)
+        } catch (_: Exception) {
+            null
         }
     }
 

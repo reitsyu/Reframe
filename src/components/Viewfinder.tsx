@@ -65,6 +65,11 @@ export function Viewfinder({
   const [imageBroken, setImageBroken] = useState(false);
   const [customZoom, setCustomZoom] = useState<number>(1.0);
   const [showZoomSlider, setShowZoomSlider] = useState(false);
+  const zoomDragRef = useRef<{ startX: number; startZoom: number; moved: boolean } | null>(null);
+
+  const MIN_ZOOM = 0.5;
+  const MAX_ZOOM = 5.0;
+  const clampZoom = (z: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z * 100) / 100));
 
   const filterCss = useMemo(() => buildOpticalFilter(settings), [settings]);
   const wbCast = useMemo(() => getWbColorCast(settings), [settings]);
@@ -499,7 +504,7 @@ export function Viewfinder({
             </div>
           )}
 
-          {settings.audioMeter && (settings.mode === 'VIDEO' || settings.mode === 'MCRAW') && (
+          {settings.audioMeter && settings.mode === 'VIDEO' && (
             <div className="flex flex-col gap-[2px] bg-[#08080a]/65 px-1.5 py-1 border border-white/10">
               {audioLevels.slice(0, 2).map((lvl, ch) => (
                 <div key={ch} className="flex items-center gap-1">
@@ -535,36 +540,114 @@ export function Viewfinder({
           </div>
         )}
 
-        {/* Floating Apple-style Multi-Lens Zoom Switcher + Expandable Zoom Slider */}
+        {/* Floating Apple-style Multi-Lens Zoom Switcher + Drag/Tap Curved Arc Zoom Dial */}
         <div
           onClick={(e) => e.stopPropagation()}
           className="absolute bottom-2.5 left-1/2 z-20 -translate-x-1/2 flex flex-col items-center gap-1.5"
         >
           {showZoomSlider && (
-            <div className="animate-dial-reveal flex items-center gap-2.5 rounded-full bg-black/72 backdrop-blur-md px-3.5 py-1.5 border border-white/12">
-              <span className="font-mono text-[10px] tabular-nums text-[#ffd60a] w-8">
-                {customZoom.toFixed(1)}×
-              </span>
-              <input
-                type="range"
-                min={1}
-                max={5}
-                step={0.1}
-                value={customZoom}
-                onChange={(e) => setCustomZoom(Number(e.target.value))}
-                className="w-32 accent-[#ffd60a] h-1 bg-white/20 appearance-none cursor-pointer"
-              />
-              <button
-                type="button"
-                onClick={() => setShowZoomSlider(false)}
-                className="text-[10px] text-white/75 hover:text-white"
+            <div className="animate-dial-reveal w-[276px] rounded-[20px] bg-black/78 backdrop-blur-md border border-white/15 px-3.5 py-2">
+              <div className="flex items-center justify-between mb-1">
+                <span className="font-mono text-[12px] font-semibold tabular-nums text-[#ffd60a]">
+                  {customZoom.toFixed(1)}×
+                </span>
+                <span className="text-[10px] text-white/40">Drag dial</span>
+                <button
+                  type="button"
+                  onClick={() => setShowZoomSlider(false)}
+                  className="text-[10px] font-medium text-white/80 hover:text-white"
+                >
+                  Done
+                </button>
+              </div>
+              <div
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  zoomDragRef.current = { startX: e.clientX, startZoom: customZoom, moved: false };
+                }}
+                onPointerMove={(e) => {
+                  if (!zoomDragRef.current) return;
+                  const dx = e.clientX - zoomDragRef.current.startX;
+                  const next = clampZoom(zoomDragRef.current.startZoom - (dx / 210) * (MAX_ZOOM - MIN_ZOOM) * 0.75);
+                  setCustomZoom(next);
+                  zoomDragRef.current.moved = true;
+                }}
+                onPointerUp={(e) => {
+                  if (!zoomDragRef.current) return;
+                  if (!zoomDragRef.current.moved) {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const norm = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                    setCustomZoom(clampZoom(MIN_ZOOM + norm * (MAX_ZOOM - MIN_ZOOM)));
+                  }
+                  zoomDragRef.current = null;
+                }}
+                className="relative h-10 w-full cursor-ew-resize touch-none select-none"
               >
-                Done
-              </button>
+                <svg viewBox="0 0 248 40" className="h-full w-full overflow-visible">
+                  <path
+                    d="M 4 34 Q 124 4 244 34"
+                    fill="none"
+                    stroke="rgba(255,255,255,0.2)"
+                    strokeWidth="1.2"
+                  />
+                  {Array.from({ length: 33 }).map((_, i) => {
+                    const tNorm = i / 32;
+                    const currNorm = (customZoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM);
+                    const delta = tNorm - currNorm;
+                    if (Math.abs(delta) > 0.56) return null;
+                    const u = delta / 0.56;
+                    const x = 124 + u * 118;
+                    const drop = u * u * 17;
+                    const major = i % 4 === 0;
+                    const y1 = 10 + drop;
+                    const y2 = y1 + (major ? 16 : 9);
+                    const alpha = Math.max(0.16, 1 - Math.abs(u));
+                    return (
+                      <line
+                        key={i}
+                        x1={x}
+                        y1={y1}
+                        x2={x}
+                        y2={y2}
+                        stroke={major ? `rgba(255,255,255,${(0.9 * alpha).toFixed(2)})` : `rgba(255,255,255,${(0.45 * alpha).toFixed(2)})`}
+                        strokeWidth={major ? 1.8 : 1}
+                        strokeLinecap="round"
+                      />
+                    );
+                  })}
+                  <line
+                    x1="124"
+                    y1="2"
+                    x2="124"
+                    y2="32"
+                    stroke="#ffd60a"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </div>
             </div>
           )}
 
-          <div className="flex items-center gap-0.5 rounded-full bg-black/52 backdrop-blur-md px-1.5 py-1 border border-white/10">
+          <div
+            onPointerDown={(e) => {
+              zoomDragRef.current = { startX: e.clientX, startZoom: customZoom, moved: false };
+            }}
+            onPointerMove={(e) => {
+              if (!zoomDragRef.current || e.buttons !== 1) return;
+              const dx = e.clientX - zoomDragRef.current.startX;
+              if (Math.abs(dx) > 6) {
+                zoomDragRef.current.moved = true;
+                setShowZoomSlider(true);
+                const next = clampZoom(zoomDragRef.current.startZoom + (dx / 150) * 2.2);
+                setCustomZoom(next);
+              }
+            }}
+            onPointerUp={() => {
+              zoomDragRef.current = null;
+            }}
+            className="flex items-center gap-0.5 rounded-full bg-black/58 backdrop-blur-md px-1.5 py-1 border border-white/12 touch-none"
+          >
             {settings.useLiveCamera && detectedLenses.length > 0
               ? detectedLenses.map((lens) => {
                   const active = selectedDeviceId === lens.deviceId;
@@ -582,11 +665,11 @@ export function Viewfinder({
                       }}
                       className={`flex h-7 min-w-[30px] px-1.5 items-center justify-center rounded-full font-mono text-[10px] transition-all duration-150 reframe-ease ${
                         active
-                          ? 'bg-white/20 text-[#ffd60a] font-semibold scale-105'
+                          ? 'bg-white/22 text-[#ffd60a] font-semibold scale-105'
                           : 'text-white/80 hover:text-white scale-95'
                       }`}
                     >
-                      {active && customZoom > 1.05 ? `${customZoom.toFixed(1)}×` : lens.shortLabel}
+                      {active && Math.abs(customZoom - 1.0) > 0.08 ? `${customZoom.toFixed(1)}×` : lens.shortLabel}
                     </button>
                   );
                 })
@@ -606,12 +689,12 @@ export function Viewfinder({
                       }}
                       className={`flex h-7 min-w-[30px] px-1.5 items-center justify-center rounded-full font-mono text-[10px] transition-all duration-150 reframe-ease ${
                         active
-                          ? 'bg-white/20 text-[#ffd60a] font-semibold scale-105'
+                          ? 'bg-white/22 text-[#ffd60a] font-semibold scale-105'
                           : 'text-white/80 hover:text-white scale-95'
                       }`}
                     >
                       {active
-                        ? customZoom > 1.05
+                        ? Math.abs(customZoom - 1.0) > 0.08
                           ? `${customZoom.toFixed(1)}×`
                           : lens.label
                         : lens.label.replace('×', '')}

@@ -33,6 +33,7 @@ import {
   LUT_PROFILES,
   PHOTO_FORMAT_META,
   SAMPLE_SCENES,
+  VIDEO_PROFILES,
 } from './data/presets';
 import {
   buildOpticalFilter,
@@ -52,7 +53,7 @@ import { AndroidSourceSheet } from './components/AndroidSourceSheet';
 const STORAGE_KEY_SETTINGS = 'reframe_settings_v1';
 const STORAGE_KEY_GALLERY = 'reframe_gallery_v1';
 
-const ALL_MODES: CaptureMode[] = ['RAW', 'PHOTO', 'VIDEO', 'MCRAW'];
+const ALL_MODES: CaptureMode[] = ['RAW', 'PHOTO', 'VIDEO'];
 
 const FULL_CAPS: DeviceCapabilities = {
   torch: true,
@@ -134,6 +135,10 @@ export default function App() {
   const activeLut = useMemo(
     () => LUT_PROFILES.find((l) => l.id === settings.lutId) ?? LUT_PROFILES[0],
     [settings.lutId],
+  );
+  const activeVideoProfile = useMemo(
+    () => VIDEO_PROFILES.find((p) => p.id === settings.videoProfile) ?? VIDEO_PROFILES[2],
+    [settings.videoProfile],
   );
   const activeScene = useMemo(
     () => SAMPLE_SCENES.find((s) => s.id === settings.sampleSceneId) ?? SAMPLE_SCENES[0],
@@ -273,7 +278,7 @@ export default function App() {
                 width: { ideal: activePreset.width },
                 height: { ideal: activePreset.height },
               },
-          audio: settings.mode === 'VIDEO' || settings.mode === 'MCRAW',
+          audio: settings.mode === 'VIDEO',
         });
         streamRef.current = stream;
         if (videoRef.current) {
@@ -352,7 +357,7 @@ export default function App() {
 
   // Real audio meter when live mic is present
   useEffect(() => {
-    if (!settings.audioMeter || (settings.mode !== 'VIDEO' && settings.mode !== 'MCRAW')) return;
+    if (!settings.audioMeter || settings.mode !== 'VIDEO') return;
     let ctx: AudioContext | null = null;
     let rafId = 0;
 
@@ -453,7 +458,7 @@ export default function App() {
   }, [activePreset.isOpenGate, activePreset.width, activeScene.src, liveReady, settings]);
 
   const handleShutterAction = useCallback(() => {
-    const isVideo = settings.mode === 'VIDEO' || settings.mode === 'MCRAW';
+    const isVideo = settings.mode === 'VIDEO';
 
     if (!isVideo) {
       setShutterPulse((p) => p + 1);
@@ -564,6 +569,13 @@ export default function App() {
     showToast(next.name);
   }, [settings.lutId, showToast, updateSettings]);
 
+  const cycleVideoProfile = useCallback(() => {
+    const idx = VIDEO_PROFILES.findIndex((p) => p.id === settings.videoProfile);
+    const next = VIDEO_PROFILES[(idx + 1) % VIDEO_PROFILES.length];
+    updateSettings({ videoProfile: next.id });
+    showToast(next.label);
+  }, [settings.videoProfile, showToast, updateSettings]);
+
   const cycleScope = useCallback(() => {
     const order: ScopeMode[] = ['HISTO', 'WAVEFORM', 'OFF'];
     const next = order[(order.indexOf(settings.scopeMode) + 1) % order.length];
@@ -630,7 +642,7 @@ export default function App() {
     updateSettings,
   ]);
 
-  const isVideoMode = settings.mode === 'VIDEO' || settings.mode === 'MCRAW';
+  const isVideoMode = settings.mode === 'VIDEO';
   const latestThumb = gallery[0]?.dataUrl ?? null;
   const activeWebLens = detectedLenses.find((l) => l.deviceId === selectedDeviceId) ?? null;
   const mirrorFront = Boolean(settings.useLiveCamera && activeWebLens?.isFront);
@@ -713,7 +725,7 @@ export default function App() {
           ) : (
             <span>
               {activePreset.shortLabel}
-              {isVideoMode ? ` · ${settings.fps}` : ''}
+              {isVideoMode ? ` · ${settings.fps} · ${activeVideoProfile.shortLabel}` : ''}
             </span>
           )}
         </button>
@@ -801,6 +813,16 @@ export default function App() {
       </DrawerIcon>
 
       <div className="h-7 w-px shrink-0 bg-white/12" />
+
+      <DrawerIcon
+        label="PRO"
+        value={activeVideoProfile.shortLabel}
+        supported
+        active={settings.videoProfile !== 'standard'}
+        onClick={cycleVideoProfile}
+      >
+        <span className="font-mono text-[8px] font-semibold">{activeVideoProfile.shortLabel}</span>
+      </DrawerIcon>
 
       <DrawerIcon
         label="LUT"
@@ -912,10 +934,7 @@ export default function App() {
             type="button"
             onClick={() => {
               if (recording) return;
-              updateSettings({
-                mode: m,
-                lutId: m === 'MCRAW' ? 'raw-linear' : settings.lutId,
-              });
+              updateSettings({ mode: m });
             }}
             className={`text-[12px] tracking-[0.06em] whitespace-nowrap transition-colors duration-150 reframe-ease ${
               active
@@ -1048,10 +1067,7 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         if (recording) return;
-                        updateSettings({
-                          mode: m,
-                          lutId: m === 'MCRAW' ? 'raw-linear' : settings.lutId,
-                        });
+                        updateSettings({ mode: m });
                       }}
                       className={`text-[11px] tracking-[0.06em] transition-colors ${
                         active ? 'font-semibold text-[#ffd60a]' : 'text-white/55 hover:text-white'
