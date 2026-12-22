@@ -1891,7 +1891,7 @@ class Camera2Engine(private val context: Context) {
             val maxIso = isoRange.upper.coerceAtLeast(minIso)
             val baseAutoIso = lastAutoIso.coerceIn(minIso, maxIso).toDouble()
             val baseAutoExp = lastAutoExposureNs.coerceAtLeast(100_000L).toDouble()
-            val evMult = 2.0.pow(state.evStepIndex * evStep)
+            val evMult = 2.0.pow((state.evStepIndex * evStep).toDouble())
 
             val resolvedIso: Int
             val resolvedExposureNs: Long

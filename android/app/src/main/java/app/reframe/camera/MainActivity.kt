@@ -1890,7 +1890,7 @@ private fun ReframeCameraApp(
                                 isoAuto = true,
                                 shutterAuto = true,
                                 wbAuto = true,
-                                focusAuto = true,
+                                manualFocus = false,
                                 aeLocked = false,
                                 afLocked = false
                             )
