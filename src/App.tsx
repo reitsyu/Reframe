@@ -1,21 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Columns2,
   Focus,
   Grid3X3,
   Lock,
   Monitor,
-  SlidersHorizontal,
+  RefreshCw,
   Smartphone,
-  Unlock,
+  Sparkles,
+  SunMedium,
+  Zap,
 } from 'lucide-react';
 import {
   CameraSettings,
   CaptureMode,
   CapturedItem,
   DetectedWebLens,
+  DeviceCapabilities,
   DialParameter,
   OrientationLayout,
   ScopeMode,
@@ -47,7 +52,17 @@ import { AndroidSourceSheet } from './components/AndroidSourceSheet';
 const STORAGE_KEY_SETTINGS = 'reframe_settings_v1';
 const STORAGE_KEY_GALLERY = 'reframe_gallery_v1';
 
-const MODES: CaptureMode[] = ['PHOTO', 'RAW', 'VIDEO', 'MCRAW'];
+const ALL_MODES: CaptureMode[] = ['RAW', 'PHOTO', 'VIDEO', 'MCRAW'];
+
+const FULL_CAPS: DeviceCapabilities = {
+  torch: true,
+  iso: true,
+  shutter: true,
+  ev: true,
+  whiteBalance: true,
+  manualFocus: true,
+  zoom: true,
+};
 
 export default function App() {
   const [settings, setSettings] = useState<CameraSettings>(() => {
@@ -75,6 +90,7 @@ export default function App() {
   const [viewportPortrait, setViewportPortrait] = useState<boolean>(
     () => window.innerHeight > window.innerWidth,
   );
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeDial, setActiveDial] = useState<DialParameter | null>(null);
   const [sheetOpen, setSheetOpen] = useState<'none' | 'format' | 'gallery' | 'android'>('none');
   const [recording, setRecording] = useState(false);
@@ -82,8 +98,10 @@ export default function App() {
   const [shutterPulse, setShutterPulse] = useState(0);
   const [liveReady, setLiveReady] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
+  const [torchOn, setTorchOn] = useState(false);
   const [detectedLenses, setDetectedLenses] = useState<DetectedWebLens[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const [liveCaps, setLiveCaps] = useState<DeviceCapabilities>(FULL_CAPS);
   const [audioLevels, setAudioLevels] = useState<number[]>([22, 18]);
   const [tiltDeg, setTiltDeg] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
@@ -102,6 +120,9 @@ export default function App() {
         ? false
         : viewportPortrait;
 
+  // When using Live Camera, check real hardware capabilities; in Sample mode show all tools
+  const caps: DeviceCapabilities = settings.useLiveCamera && liveReady ? liveCaps : FULL_CAPS;
+
   const activePreset = useMemo(
     () => getOpenGatePreset(settings.openGateId),
     [settings.openGateId],
@@ -118,7 +139,6 @@ export default function App() {
     () => SAMPLE_SCENES.find((s) => s.id === settings.sampleSceneId) ?? SAMPLE_SCENES[0],
     [settings.sampleSceneId],
   );
-
   const bitrateMbps = useMemo(
     () => estimateBitrateMbps(activePreset, settings),
     [activePreset, settings],
@@ -127,7 +147,7 @@ export default function App() {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 1800);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 1600);
   }, []);
 
   const updateSettings = useCallback((patch: Partial<CameraSettings>) => {
@@ -140,45 +160,39 @@ export default function App() {
     });
   }, []);
 
-  // Persist settings cleanly
   useEffect(() => {
     try {
       const toStore = { ...settings, useLiveCamera: false };
       localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(toStore));
     } catch {
-      // ignore quota errors
+      // ignore
     }
   }, [settings]);
 
-  // Persist gallery safely (keep latest 18 items to avoid quota bloat)
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_GALLERY, JSON.stringify(gallery.slice(0, 18)));
     } catch {
-      // ignore quota errors
+      // ignore
     }
   }, [gallery]);
 
-  // Responsive orientation watcher
   useEffect(() => {
     const onResize = () => setViewportPortrait(window.innerHeight > window.innerWidth);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Electronic horizon level (DeviceOrientation when available on phones)
   useEffect(() => {
     const onOrientation = (e: DeviceOrientationEvent) => {
       if (typeof e.gamma === 'number') {
-        const clamped = Math.max(-18, Math.min(18, e.gamma));
-        setTiltDeg(clamped);
+        setTiltDeg(Math.max(-18, Math.min(18, e.gamma)));
       }
     };
     window.addEventListener('deviceorientation', onOrientation);
     return () => window.removeEventListener('deviceorientation', onOrientation);
   }, []);
 
-  // Stop live camera stream helper
   const stopLiveStream = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
@@ -186,9 +200,9 @@ export default function App() {
     }
     setLiveReady(false);
     setLiveError(null);
+    setTorchOn(false);
   }, []);
 
-  // Enumerate ALL video input lenses after camera permission is granted
   const refreshDetectedLenses = useCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
     try {
@@ -208,7 +222,7 @@ export default function App() {
 
         let shortLabel = isFront ? 'F' : `${backCounter === 0 ? '1' : backCounter + 1}×`;
         if (lower.includes('ultra') || lower.includes('0.5') || lower.includes('0.6')) {
-          shortLabel = '0.5×';
+          shortLabel = '0.5';
         } else if (lower.includes('tele') || lower.includes('periscope')) {
           shortLabel = '3×';
         } else if (lower.includes('wide') && !isFront) {
@@ -234,16 +248,15 @@ export default function App() {
               mapped[0].deviceId),
       );
     } catch {
-      // ignore enumeration errors
+      // ignore
     }
   }, []);
 
-  // Start real webcam / Android Chrome multi-lens camera stream
   const startLiveStream = useCallback(
     async (explicitDeviceId?: string) => {
       stopLiveStream();
       if (!navigator.mediaDevices?.getUserMedia) {
-        setLiveError('This browser does not expose camera capture APIs.');
+        setLiveError('Camera capture is not supported in this browser.');
         return;
       }
       const targetId = explicitDeviceId ?? selectedDeviceId;
@@ -267,16 +280,37 @@ export default function App() {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => undefined);
         }
-        const activeTrack = stream.getVideoTracks()[0];
-        const trackDeviceId = activeTrack?.getSettings()?.deviceId;
-        if (trackDeviceId) setSelectedDeviceId(trackDeviceId);
+
+        const track = stream.getVideoTracks()[0];
+        if (track) {
+          const trackDeviceId = track.getSettings?.().deviceId;
+          if (trackDeviceId) setSelectedDeviceId(trackDeviceId);
+
+          // Probe real hardware capabilities of this camera track
+          const rawCaps = (
+            typeof track.getCapabilities === 'function' ? track.getCapabilities() : {}
+          ) as Record<string, unknown>;
+          setLiveCaps({
+            torch: Boolean(rawCaps.torch),
+            iso: Boolean(rawCaps.iso),
+            shutter: Boolean(rawCaps.exposureTime),
+            ev: Boolean(rawCaps.exposureCompensation),
+            whiteBalance:
+              Boolean(rawCaps.colorTemperature) ||
+              Array.isArray(rawCaps.whiteBalanceMode),
+            manualFocus:
+              Boolean(rawCaps.focusDistance) || Array.isArray(rawCaps.focusMode),
+            zoom: Boolean(rawCaps.zoom),
+          });
+        }
+
         setLiveReady(true);
         setLiveError(null);
         await refreshDetectedLenses();
-        showToast(explicitDeviceId ? 'Switched lens' : 'Live camera active');
+        showToast(explicitDeviceId ? 'Lens switched' : 'Live camera');
       } catch (err) {
         const msg =
-          err instanceof Error ? err.message : 'Camera permission was denied or unavailable.';
+          err instanceof Error ? err.message : 'Camera permission was denied.';
         setLiveError(msg);
         setLiveReady(false);
       }
@@ -301,7 +335,22 @@ export default function App() {
     return () => stopLiveStream();
   }, [settings.useLiveCamera, stopLiveStream]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Real audio meter via Web Audio when live mic is present, subtle floor otherwise
+  const handleToggleTorch = async () => {
+    if (!caps.torch || !streamRef.current) return;
+    const track = streamRef.current.getVideoTracks()[0];
+    if (!track) return;
+    try {
+      const next = !torchOn;
+      await track.applyConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+    } catch {
+      showToast('Flash not supported');
+    }
+  };
+
+  // Real audio meter when live mic is present
   useEffect(() => {
     if (!settings.audioMeter || (settings.mode !== 'VIDEO' && settings.mode !== 'MCRAW')) return;
     let ctx: AudioContext | null = null;
@@ -328,7 +377,7 @@ export default function App() {
         };
         rafId = requestAnimationFrame(loop);
       } catch {
-        // ignore audio context errors
+        // ignore
       }
       return () => {
         cancelAnimationFrame(rafId);
@@ -336,7 +385,6 @@ export default function App() {
       };
     }
 
-    // Quiet standby floor when monitoring sample scene
     const id = window.setInterval(() => {
       const base = recording ? 44 : 14;
       setAudioLevels([
@@ -347,7 +395,6 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [settings.audioMeter, settings.mode, settings.useLiveCamera, liveReady, recording]);
 
-  // Recording elapsed timer
   useEffect(() => {
     if (!recording) {
       setRecordElapsed(0);
@@ -360,7 +407,6 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [recording]);
 
-  // Capture a rendered frame at the active Open Gate aspect ratio
   const captureFrameCanvas = useCallback((): string | null => {
     const out = document.createElement('canvas');
     const targetW = Math.min(1440, activePreset.width);
@@ -398,30 +444,21 @@ export default function App() {
       return out.toDataURL('image/jpeg', 0.9);
     }
 
-    if (sampleCanvasRef.current && sampleCanvasRef.current.width > 0) {
-      // Load full-res scene image for crisp capture
-      const img = document.querySelector<HTMLImageElement>(
-        `img[src="${activeScene.src}"]`,
-      );
-      if (img && img.naturalWidth > 0) {
-        drawFrom(img, img.naturalWidth, img.naturalHeight);
-        return out.toDataURL('image/jpeg', 0.9);
-      }
+    const img = document.querySelector<HTMLImageElement>(`img[src="${activeScene.src}"]`);
+    if (img && img.naturalWidth > 0) {
+      drawFrom(img, img.naturalWidth, img.naturalHeight);
+      return out.toDataURL('image/jpeg', 0.9);
     }
     return null;
   }, [activePreset.isOpenGate, activePreset.width, activeScene.src, liveReady, settings]);
 
-  // Primary Shutter / Record action
   const handleShutterAction = useCallback(() => {
     const isVideo = settings.mode === 'VIDEO' || settings.mode === 'MCRAW';
 
     if (!isVideo) {
       setShutterPulse((p) => p + 1);
       const dataUrl = captureFrameCanvas();
-      if (!dataUrl) {
-        showToast('Viewfinder not ready');
-        return;
-      }
+      if (!dataUrl) return;
       const item: CapturedItem = {
         id: `${Date.now()}`,
         type: 'photo',
@@ -443,11 +480,10 @@ export default function App() {
         isOpenGate: activePreset.isOpenGate,
       };
       setGallery((prev) => [item, ...prev]);
-      showToast(`Saved ${activePreset.shortLabel} ${settings.mode}`);
+      showToast(`Saved ${activePreset.shortLabel}`);
       return;
     }
 
-    // Video / McRaw recording toggle
     if (!recording) {
       setRecording(true);
       recordedChunksRef.current = [];
@@ -463,7 +499,6 @@ export default function App() {
           mediaRecorderRef.current = null;
         }
       }
-      showToast(`Recording ${activePreset.shortLabel}`);
     } else {
       const duration = Math.max(0.5, recordElapsed);
       setRecording(false);
@@ -496,7 +531,7 @@ export default function App() {
           isOpenGate: activePreset.isOpenGate,
         };
         setGallery((prev) => [item, ...prev]);
-        showToast(`Clip saved · ${estMb} MB`);
+        showToast(`Saved clip · ${estMb} MB`);
       }
     }
   }, [
@@ -515,12 +550,11 @@ export default function App() {
     showToast,
   ]);
 
-  // Cycle framing guides
   const cycleGuide = useCallback(() => {
     const idx = GUIDE_RATIOS.findIndex((g) => g.id === settings.guideRatio);
     const next = GUIDE_RATIOS[(idx + 1) % GUIDE_RATIOS.length];
     updateSettings({ guideRatio: next.id, showCropCompare: false });
-    showToast(`Guide: ${next.label}`);
+    showToast(next.id === 'NONE' ? 'Guides off' : `Guide ${next.label}`);
   }, [settings.guideRatio, showToast, updateSettings]);
 
   const cycleLut = useCallback(() => {
@@ -536,11 +570,36 @@ export default function App() {
     updateSettings({ scopeMode: next });
   }, [settings.scopeMode, updateSettings]);
 
-  const toggleDial = (dial: DialParameter) => {
+  const handleFlipOrCycleSource = () => {
+    if (settings.useLiveCamera && detectedLenses.length > 1) {
+      const idx = detectedLenses.findIndex((l) => l.deviceId === selectedDeviceId);
+      const next = detectedLenses[(idx + 1) % detectedLenses.length];
+      setSelectedDeviceId(next.deviceId);
+      void startLiveStream(next.deviceId);
+      return;
+    }
+    const idx = SAMPLE_SCENES.findIndex((s) => s.id === settings.sampleSceneId);
+    const next = SAMPLE_SCENES[(idx + 1) % SAMPLE_SCENES.length];
+    updateSettings({
+      useLiveCamera: false,
+      sampleSceneId: next.id,
+      kelvin: next.defaultKelvin,
+    });
+    showToast(next.name);
+  };
+
+  const handleSelectDetectedLens = (lens: DetectedWebLens) => {
+    setSelectedDeviceId(lens.deviceId);
+    if (settings.useLiveCamera) {
+      void startLiveStream(lens.deviceId);
+    }
+  };
+
+  const toggleDial = (dial: DialParameter, supported: boolean) => {
+    if (!supported) return;
     setActiveDial((prev) => (prev === dial ? null : dial));
   };
 
-  // Keyboard shortcuts for desktop camera review & shooting
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (sheetOpen !== 'none') {
@@ -550,19 +609,12 @@ export default function App() {
       if (e.key === ' ') {
         e.preventDefault();
         handleShutterAction();
-      } else if (e.key === 'g' || e.key === 'G') {
-        cycleGuide();
-      } else if (e.key === 'h' || e.key === 'H') {
-        cycleScope();
-      } else if (e.key === 'f' || e.key === 'F') {
-        updateSettings({ falseColor: !settings.falseColor });
-      } else if (e.key === 'z' || e.key === 'Z') {
-        updateSettings({ zebras: !settings.zebras });
-      } else if (e.key === 'p' || e.key === 'P') {
-        updateSettings({ peaking: !settings.peaking });
-      } else if (e.key === 'l' || e.key === 'L') {
-        updateSettings({ aeLocked: !settings.aeLocked });
-      }
+      } else if (e.key === 'g' || e.key === 'G') cycleGuide();
+      else if (e.key === 'h' || e.key === 'H') cycleScope();
+      else if (e.key === 'f' || e.key === 'F') updateSettings({ falseColor: !settings.falseColor });
+      else if (e.key === 'z' || e.key === 'Z') updateSettings({ zebras: !settings.zebras });
+      else if (e.key === 'p' || e.key === 'P') updateSettings({ peaking: !settings.peaking });
+      else if (e.key === 'l' || e.key === 'L') updateSettings({ aeLocked: !settings.aeLocked });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -583,220 +635,360 @@ export default function App() {
   const activeWebLens = detectedLenses.find((l) => l.deviceId === selectedDeviceId) ?? null;
   const mirrorFront = Boolean(settings.useLiveCamera && activeWebLens?.isFront);
 
-  const handleSelectDetectedLens = (lens: DetectedWebLens) => {
-    setSelectedDeviceId(lens.deviceId);
-    if (settings.useLiveCamera) {
-      void startLiveStream(lens.deviceId);
-    }
-  };
+  // Iconic iOS top bar control element (clean, borderless)
+  const TopBar = (
+    <header className="relative z-30 flex h-12 shrink-0 items-center justify-between bg-black px-4">
+      {/* Left: Flash + Live/Sample toggle */}
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          disabled={!caps.torch && settings.useLiveCamera}
+          title={
+            !caps.torch && settings.useLiveCamera
+              ? 'Flash not supported on this lens'
+              : 'Toggle flash'
+          }
+          onClick={() => void handleToggleTorch()}
+          className={`flex h-8 w-8 items-center justify-center rounded-full transition-opacity ${
+            !caps.torch && settings.useLiveCamera
+              ? 'opacity-25 cursor-not-allowed text-white'
+              : torchOn
+                ? 'bg-[#ffd60a] text-black'
+                : 'text-white/90 hover:bg-white/10'
+          }`}
+        >
+          <Zap className="h-4 w-4" strokeWidth={2} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => updateSettings({ useLiveCamera: !settings.useLiveCamera })}
+          className={`text-[11px] font-medium tracking-[0.02em] transition-colors ${
+            settings.useLiveCamera ? 'text-[#ffd60a]' : 'text-white/75 hover:text-white'
+          }`}
+        >
+          {settings.useLiveCamera ? 'LIVE' : 'DEMO'}
+        </button>
+
+        <button
+          type="button"
+          title={settings.animationsEnabled ? 'Animations on (tap for static)' : 'Animations off'}
+          onClick={() => updateSettings({ animationsEnabled: !settings.animationsEnabled })}
+          className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+            settings.animationsEnabled
+              ? 'text-white/85 hover:bg-white/10'
+              : 'text-white/30 hover:text-white/60'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Center: Iconic iOS Camera Chevron Toggle */}
+      <button
+        type="button"
+        aria-label={drawerOpen ? 'Hide camera controls' : 'Show camera controls'}
+        onClick={() => {
+          setDrawerOpen((o) => {
+            if (o) setActiveDial(null);
+            return !o;
+          });
+        }}
+        className="flex h-7 w-7 items-center justify-center rounded-full bg-white/14 text-white transition-transform duration-150 reframe-ease hover:bg-white/22 active:scale-92"
+      >
+        {drawerOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronUp className="h-4 w-4" />}
+      </button>
+
+      {/* Right: Plain iOS Open Gate resolution text + orientation + Camera2 code */}
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setSheetOpen('format')}
+          className="text-[12px] font-medium tracking-[0.02em] text-white/95 hover:text-[#ffd60a] transition-colors whitespace-nowrap"
+        >
+          {recording ? (
+            <span className="font-mono text-[#ff3b30] tabular-nums">
+              {formatTimecode(recordElapsed, settings.fps).slice(3, 8)}
+            </span>
+          ) : (
+            <span>
+              {activePreset.shortLabel}
+              {isVideoMode ? ` · ${settings.fps}` : ''}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          title="Toggle portrait / landscape layout"
+          onClick={() =>
+            updateSettings({
+              orientation: effectivePortrait ? 'landscape' : 'portrait',
+            })
+          }
+          className="hidden sm:flex h-7 w-7 items-center justify-center rounded-full text-white/65 hover:text-white hover:bg-white/10 transition-colors"
+        >
+          {effectivePortrait ? (
+            <Monitor className="h-3.5 w-3.5" />
+          ) : (
+            <Smartphone className="h-3.5 w-3.5" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          title="Android Camera2 Kotlin source"
+          onClick={() => setSheetOpen('android')}
+          className="flex h-7 w-7 items-center justify-center rounded-full text-white/65 hover:text-[#ffd60a] hover:bg-white/10 transition-colors"
+        >
+          <Code2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </header>
+  );
+
+  // Iconic iOS Camera expandable quick-controls strip (hides/grays unsupported controls)
+  const QuickDrawer = drawerOpen && (
+    <div className="animate-dial-reveal flex items-center gap-4 overflow-x-auto no-scrollbar bg-black/92 px-4 py-3 border-t border-white/8">
+      <DrawerIcon
+        label="EV"
+        value={settings.ev === 0 ? '0' : `${settings.ev > 0 ? '+' : ''}${settings.ev.toFixed(1)}`}
+        supported={caps.ev}
+        active={activeDial === 'EV' || settings.ev !== 0}
+        onClick={() => toggleDial('EV', caps.ev)}
+      >
+        <SunMedium className="h-4 w-4" />
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="SHUT"
+        value={formatShutter(settings)}
+        supported={caps.shutter}
+        active={activeDial === 'SHUTTER' || !settings.shutterAuto}
+        onClick={() => toggleDial('SHUTTER', caps.shutter)}
+      >
+        <span className="font-mono text-[9px] font-semibold">S</span>
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="ISO"
+        value={settings.isoAuto ? 'A' : String(settings.iso)}
+        supported={caps.iso}
+        active={activeDial === 'ISO' || !settings.isoAuto}
+        onClick={() => toggleDial('ISO', caps.iso)}
+      >
+        <span className="font-mono text-[9px] font-semibold">ISO</span>
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="WB"
+        value={settings.wbAuto ? 'A' : `${settings.kelvin}`}
+        supported={caps.whiteBalance}
+        active={activeDial === 'WB' || !settings.wbAuto}
+        onClick={() => toggleDial('WB', caps.whiteBalance)}
+      >
+        <span className="font-mono text-[9px] font-semibold">WB</span>
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="FOCUS"
+        value={settings.afManual ? getFocusLabel(settings.focusDistance) : 'AF'}
+        supported={caps.manualFocus}
+        active={activeDial === 'FOCUS' || settings.afManual}
+        onClick={() => toggleDial('FOCUS', caps.manualFocus)}
+      >
+        <Focus className="h-4 w-4" />
+      </DrawerIcon>
+
+      <div className="h-7 w-px shrink-0 bg-white/12" />
+
+      <DrawerIcon
+        label="LUT"
+        value={activeLut.shortName}
+        supported
+        active={settings.lutId !== 'natural-rec709'}
+        onClick={cycleLut}
+      >
+        <span className="font-mono text-[9px] font-semibold">{activeLut.shortName}</span>
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="GUIDE"
+        value={settings.guideRatio === 'NONE' ? 'OFF' : settings.guideRatio}
+        supported
+        active={settings.guideRatio !== 'NONE'}
+        onClick={cycleGuide}
+      >
+        <Columns2 className="h-4 w-4" />
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="GRID"
+        value={settings.gridOverlay === 'NONE' ? 'OFF' : settings.gridOverlay.slice(0, 3)}
+        supported
+        active={settings.gridOverlay !== 'NONE'}
+        onClick={() => {
+          const order = ['NONE', 'THIRDS', 'GOLDEN', 'CROSSHAIR', 'DIAGONAL'] as const;
+          updateSettings({
+            gridOverlay: order[(order.indexOf(settings.gridOverlay) + 1) % order.length],
+          });
+        }}
+      >
+        <Grid3X3 className="h-4 w-4" />
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="CMP"
+        value={settings.showCropCompare ? '4:3' : 'OFF'}
+        supported
+        active={settings.showCropCompare}
+        onClick={() => updateSettings({ showCropCompare: !settings.showCropCompare })}
+      >
+        <span className="font-mono text-[8px] font-semibold">OG</span>
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="FC"
+        value={settings.falseColor ? 'ON' : 'OFF'}
+        supported
+        active={settings.falseColor}
+        onClick={() => updateSettings({ falseColor: !settings.falseColor })}
+      >
+        <span className="font-mono text-[9px] font-semibold">FC</span>
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="ZEBRA"
+        value={settings.zebras ? `${settings.zebraLevel}` : 'OFF'}
+        supported
+        active={settings.zebras}
+        onClick={() => updateSettings({ zebras: !settings.zebras })}
+      >
+        <span className="font-mono text-[9px] font-semibold">Z</span>
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="PEAK"
+        value={settings.peaking ? 'ON' : 'OFF'}
+        supported
+        active={settings.peaking}
+        onClick={() => updateSettings({ peaking: !settings.peaking })}
+      >
+        <span className="font-mono text-[9px] font-semibold">PK</span>
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="SCOPE"
+        value={settings.scopeMode}
+        supported
+        active={settings.scopeMode !== 'OFF'}
+        onClick={cycleScope}
+      >
+        <span className="font-mono text-[8px] font-semibold">
+          {settings.scopeMode === 'OFF' ? 'OFF' : settings.scopeMode.slice(0, 3)}
+        </span>
+      </DrawerIcon>
+
+      <DrawerIcon
+        label="LOCK"
+        value={settings.aeLocked ? 'ON' : 'OFF'}
+        supported
+        active={settings.aeLocked}
+        onClick={() => updateSettings({ aeLocked: !settings.aeLocked })}
+      >
+        <Lock className="h-3.5 w-3.5" />
+      </DrawerIcon>
+    </div>
+  );
+
+  // Iconic iOS Mode Carousel
+  const ModeCarousel = (
+    <div className="flex items-center justify-center gap-6">
+      {ALL_MODES.map((m) => {
+        const active = settings.mode === m;
+        return (
+          <button
+            key={m}
+            type="button"
+            onClick={() => {
+              if (recording) return;
+              updateSettings({
+                mode: m,
+                lutId: m === 'MCRAW' ? 'raw-linear' : settings.lutId,
+              });
+            }}
+            className={`text-[12px] tracking-[0.06em] whitespace-nowrap transition-colors duration-150 reframe-ease ${
+              active
+                ? 'font-semibold text-[#ffd60a]'
+                : 'font-medium text-white/60 hover:text-white/90'
+            }`}
+          >
+            {m}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  // Iconic iOS Shutter + Thumb + Flip button group
+  const ShutterButton = (
+    <button
+      type="button"
+      onClick={handleShutterAction}
+      aria-label={isVideoMode ? (recording ? 'Stop recording' : 'Start recording') : 'Capture frame'}
+      className="flex h-[74px] w-[74px] items-center justify-center rounded-full border-[3.5px] border-white p-[5px] transition-transform duration-150 reframe-ease active:scale-92"
+    >
+      <span
+        className={`h-full w-full transition-all duration-180 reframe-ease ${
+          isVideoMode
+            ? recording
+              ? 'bg-[#ff3b30] rounded-[8px] scale-[0.50]'
+              : 'bg-[#ff3b30] rounded-full scale-100'
+            : 'bg-white rounded-full scale-100'
+        }`}
+      />
+    </button>
+  );
+
+  const ThumbButton = (
+    <button
+      type="button"
+      onClick={() => setSheetOpen('gallery')}
+      aria-label="Open Film Roll"
+      className="relative h-12 w-12 rounded-[10px] overflow-hidden bg-[#1c1c1e] border border-white/15 flex items-center justify-center transition-transform active:scale-94"
+    >
+      {latestThumb ? (
+        <img src={latestThumb} alt="Latest capture" className="h-full w-full object-cover" />
+      ) : (
+        <Camera className="h-5 w-5 text-white/45" />
+      )}
+    </button>
+  );
+
+  const FlipButton = (
+    <button
+      type="button"
+      title={settings.useLiveCamera ? 'Switch detected camera lens' : 'Next sample scene'}
+      onClick={handleFlipOrCycleSource}
+      className="flex h-12 w-12 items-center justify-center rounded-full bg-white/14 text-white transition-transform duration-150 reframe-ease hover:bg-white/22 active:scale-92"
+    >
+      <RefreshCw className="h-5 w-5" />
+    </button>
+  );
 
   return (
     <div
       data-motion={settings.animationsEnabled ? 'on' : 'off'}
-      className="flex h-full w-full flex-col overflow-hidden bg-[#000000] text-[#f5f5f7]"
+      className="flex h-full w-full flex-col overflow-hidden bg-black text-white"
     >
-      {/* Top Instrument Bar (Apple Camera inspired frosted obsidian) */}
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-white/8 bg-[#0c0c0e]/88 backdrop-blur-md px-3 lg:px-4">
-        {/* Left: Wordmark + Source toggle */}
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="font-display text-lg font-semibold tracking-[0.06em] text-[#f2f2f3] whitespace-nowrap shrink-0">
-            REFRAME
-          </span>
-          <div className="hidden sm:flex items-center border border-white/10">
-            <button
-              type="button"
-              onClick={() => updateSettings({ useLiveCamera: true })}
-              className={`px-2 py-1 text-[10px] font-mono whitespace-nowrap transition-colors ${
-                settings.useLiveCamera
-                  ? 'bg-[#e5a93c] text-[#08080a] font-semibold'
-                  : 'text-[#9a9aa4] hover:text-white'
-              }`}
-            >
-              LIVE
-            </button>
-            {SAMPLE_SCENES.map((scene) => {
-              const active = !settings.useLiveCamera && settings.sampleSceneId === scene.id;
-              return (
-                <button
-                  key={scene.id}
-                  type="button"
-                  onClick={() =>
-                    updateSettings({
-                      useLiveCamera: false,
-                      sampleSceneId: scene.id,
-                      kelvin: scene.defaultKelvin,
-                    })
-                  }
-                  className={`px-2 py-1 text-[10px] font-mono whitespace-nowrap border-l border-white/10 transition-colors ${
-                    active
-                      ? 'bg-white/14 text-[#f2f2f3]'
-                      : 'text-[#8a8a94] hover:text-white'
-                  }`}
-                >
-                  {scene.shortName}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+      {TopBar}
 
-        {/* Center: Open Gate & Pipeline readout (opens format sheet) */}
-        <button
-          type="button"
-          onClick={() => setSheetOpen('format')}
-          className="flex items-center gap-2 border border-white/12 bg-[#131317] px-2.5 py-1 font-mono text-[10px] tabular-nums tracking-[0.03em] text-[#f2f2f3] hover:border-[#e5a93c]/70 transition-colors whitespace-nowrap shrink-0"
-        >
-          <span className="text-[#e5a93c] font-medium">{activePreset.shortLabel}</span>
-          {!isVideoMode ? (
-            <>
-              <span className="text-white/30">·</span>
-              <span>{PHOTO_FORMAT_META[settings.photoFormat].short}</span>
-            </>
-          ) : (
-            <>
-              <span className="text-white/30">·</span>
-              <span>{settings.fps}</span>
-              <span className="hidden md:inline text-white/30">·</span>
-              <span className="hidden md:inline">{CODEC_META[settings.codec].short}</span>
-            </>
-          )}
-          <SlidersHorizontal className="h-3 w-3 text-[#8a8a94]" />
-        </button>
-
-        {/* Right: Motion toggle + Orientation switcher + Android Camera2 source */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            title="Toggle smooth UI animations"
-            onClick={() => updateSettings({ animationsEnabled: !settings.animationsEnabled })}
-            className={`flex h-7 items-center px-2 border text-[10px] font-mono transition-colors whitespace-nowrap ${
-              settings.animationsEnabled
-                ? 'border-white/14 text-[#f5f5f7] bg-white/8 hover:border-[#ffd60a]/60'
-                : 'border-white/8 text-[#787882] hover:text-white'
-            }`}
-          >
-            {settings.animationsEnabled ? 'Motion' : 'Static'}
-          </button>
-
-          <div className="flex items-center border border-white/10">
-            {(
-              [
-                { id: 'landscape', icon: Monitor, label: 'Landscape rig' },
-                { id: 'portrait', icon: Smartphone, label: 'Portrait handheld' },
-              ] as { id: OrientationLayout; icon: typeof Monitor; label: string }[]
-            ).map((opt) => {
-              const Icon = opt.icon;
-              const active =
-                opt.id === 'portrait' ? effectivePortrait : !effectivePortrait;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  title={opt.label}
-                  aria-label={opt.label}
-                  onClick={() => updateSettings({ orientation: opt.id })}
-                  className={`flex h-7 w-7 items-center justify-center transition-colors ${
-                    active ? 'bg-white/14 text-[#e5a93c]' : 'text-[#8a8a94] hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setSheetOpen('android')}
-            className="flex h-7 items-center gap-1.5 border border-white/12 px-2 text-[10px] font-mono text-[#c4c4cc] hover:border-[#e5a93c]/70 hover:text-white transition-colors whitespace-nowrap"
-          >
-            <Code2 className="h-3.5 w-3.5 text-[#e5a93c]" />
-            <span className="hidden sm:inline">Camera2</span>
-          </button>
-        </div>
-      </header>
-
-      {/* MAIN BODY — Landscape Rig vs Portrait Handheld */}
       {!effectivePortrait ? (
-        /* ---------- LANDSCAPE RIG (ARRI / MotionCam Pro Balanced) ---------- */
-        <div className="flex flex-1 min-h-0 flex-col">
-          <div className="flex flex-1 min-h-0">
-            {/* Left Optical Assist Rail */}
-            <aside className="flex w-[54px] shrink-0 flex-col items-center justify-between border-r border-white/10 bg-[#0d0d10] py-2.5">
-              <div className="flex flex-col items-center gap-1">
-                <RailToggle
-                  label="FC"
-                  title="False Color IRE (F)"
-                  active={settings.falseColor}
-                  accent="amber"
-                  onClick={() => updateSettings({ falseColor: !settings.falseColor })}
-                />
-                <RailToggle
-                  label="Z"
-                  title={`Zebras ${settings.zebraLevel}% (Z)`}
-                  active={settings.zebras}
-                  onClick={() => updateSettings({ zebras: !settings.zebras })}
-                />
-                <RailToggle
-                  label="PK"
-                  title="Focus Peaking (P)"
-                  active={settings.peaking}
-                  accent="green"
-                  onClick={() => updateSettings({ peaking: !settings.peaking })}
-                />
-                <RailToggle
-                  label="WFM"
-                  title="Histogram / Waveform / Off (H)"
-                  active={settings.scopeMode !== 'OFF'}
-                  onClick={cycleScope}
-                />
-                <RailToggle
-                  label="LVL"
-                  title="Electronic Horizon Level"
-                  active={settings.horizonLevel}
-                  onClick={() => updateSettings({ horizonLevel: !settings.horizonLevel })}
-                />
-                <RailToggle
-                  label="CMP"
-                  title="Compare Open Gate 4:3 vs Cropped 16:9"
-                  active={settings.showCropCompare}
-                  accent="amber"
-                  onClick={() =>
-                    updateSettings({ showCropCompare: !settings.showCropCompare })
-                  }
-                />
-              </div>
-
-              <div className="flex flex-col items-center gap-1">
-                <button
-                  type="button"
-                  title="Cycle aspect guide (G)"
-                  onClick={cycleGuide}
-                  className="flex h-10 w-10 flex-col items-center justify-center border border-white/10 text-[#9a9aa4] hover:border-white/26 hover:text-white transition-colors"
-                >
-                  <Columns2 className="h-3.5 w-3.5" />
-                  <span className="mt-0.5 font-mono text-[8px]">
-                    {settings.guideRatio === 'NONE' ? 'OFF' : settings.guideRatio}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  title="Cycle composition grid"
-                  onClick={() => {
-                    const order = ['NONE', 'THIRDS', 'GOLDEN', 'CROSSHAIR', 'DIAGONAL'] as const;
-                    const next =
-                      order[(order.indexOf(settings.gridOverlay) + 1) % order.length];
-                    updateSettings({ gridOverlay: next });
-                  }}
-                  className="flex h-9 w-10 items-center justify-center border border-white/10 text-[#9a9aa4] hover:border-white/26 hover:text-white transition-colors"
-                >
-                  <Grid3X3 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </aside>
-
-            {/* Center Unobstructed Open Gate Viewfinder */}
-            <main className="relative flex flex-1 min-w-0 min-h-0 items-center justify-center p-2 lg:p-3 bg-[#050507]">
+        /* ---------- LANDSCAPE iOS CAMERA LAYOUT ---------- */
+        <div className="flex flex-1 min-h-0 flex-row">
+          {/* Unobstructed Viewfinder */}
+          <div className="flex flex-1 min-w-0 flex-col">
+            <main className="relative flex flex-1 min-h-0 items-center justify-center bg-black px-2 py-1">
               <Viewfinder
                 settings={settings}
                 activePreset={activePreset}
@@ -817,253 +1009,69 @@ export default function App() {
                 onCycleScope={cycleScope}
                 onEnableLive={() => void startLiveStream()}
                 onFocusTap={() => {
-                  if (settings.afManual) showToast('MF focus point updated');
+                  if (settings.afManual) showToast('MF focus set');
                 }}
                 audioLevels={audioLevels}
                 tiltDeg={tiltDeg}
               />
 
               {toast && (
-                <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-40 border border-white/16 bg-[#0d0d10]/92 px-3 py-1 font-mono text-[10px] tracking-[0.06em] text-[#f2f2f3]">
+                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full bg-black/70 backdrop-blur-md px-3.5 py-1 text-[11px] font-medium text-[#ffd60a]">
                   {toast}
                 </div>
               )}
             </main>
 
-            {/* Right Ergonomic Thumb Column */}
-            <aside className="flex w-[96px] shrink-0 flex-col items-center justify-between border-l border-white/10 bg-[#0d0d10] py-3 px-2">
-              {/* Lens Focal Selector */}
-              <div className="flex flex-col w-full gap-1">
-                {LENS_OPTIONS.map((lens) => {
-                  const active = settings.lensId === lens.id;
+            {activeDial && (
+              <DialStrip
+                activeDial={activeDial}
+                settings={settings}
+                onUpdate={updateSettings}
+                onClose={() => setActiveDial(null)}
+              />
+            )}
+            {QuickDrawer}
+          </div>
+
+          {/* Right Vertical iOS Landscape Deck: Mode + Flip / Shutter / Thumb */}
+          <aside className="flex w-[124px] shrink-0 flex-col items-center justify-between bg-black py-6 px-3">
+            {FlipButton}
+
+            <div className="flex flex-col items-center gap-6">
+              {ShutterButton}
+              <div className="flex flex-col items-center gap-2.5">
+                {ALL_MODES.map((m) => {
+                  const active = settings.mode === m;
                   return (
                     <button
-                      key={lens.id}
+                      key={m}
                       type="button"
-                      onClick={() => updateSettings({ lensId: lens.id })}
-                      className={`flex items-center justify-between h-8 px-2 border font-mono text-[10px] tabular-nums transition-colors ${
-                        active
-                          ? 'border-[#e5a93c] bg-[#e5a93c]/12 text-[#f2f2f3]'
-                          : 'border-white/8 text-[#8a8a94] hover:border-white/24 hover:text-white'
+                      onClick={() => {
+                        if (recording) return;
+                        updateSettings({
+                          mode: m,
+                          lutId: m === 'MCRAW' ? 'raw-linear' : settings.lutId,
+                        });
+                      }}
+                      className={`text-[11px] tracking-[0.06em] transition-colors ${
+                        active ? 'font-semibold text-[#ffd60a]' : 'text-white/55 hover:text-white'
                       }`}
                     >
-                      <span>{lens.label}</span>
-                      <span className="text-[9px] text-[#64646e]">{lens.focalMm}</span>
+                      {m}
                     </button>
                   );
                 })}
               </div>
-
-              {/* Shutter / Record Trigger + AE/AF Lock */}
-              <div className="flex flex-col items-center gap-3">
-                <button
-                  type="button"
-                  onClick={handleShutterAction}
-                  aria-label={isVideoMode ? (recording ? 'Stop recording' : 'Start recording') : 'Capture frame'}
-                  className="flex h-[68px] w-[68px] items-center justify-center rounded-full border-[3px] border-[#f5f5f7]/90 p-1.5 transition-transform duration-150 reframe-ease active:scale-92"
-                >
-                  <span
-                    className={`h-full w-full transition-all duration-180 reframe-ease ${
-                      isVideoMode
-                        ? recording
-                          ? 'bg-[#ff3b30] rounded-[7px] scale-[0.52]'
-                          : 'bg-[#ff3b30] rounded-full scale-100'
-                        : 'bg-[#f5f5f7] rounded-full scale-100'
-                    }`}
-                  />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => updateSettings({ aeLocked: !settings.aeLocked })}
-                  className={`flex items-center justify-center gap-1 w-full h-7 border font-mono text-[9px] transition-colors ${
-                    settings.aeLocked
-                      ? 'border-[#e5a93c] text-[#e5a93c] bg-[#e5a93c]/12'
-                      : 'border-white/10 text-[#8a8a94] hover:text-white'
-                  }`}
-                >
-                  {settings.aeLocked ? (
-                    <Lock className="h-2.5 w-2.5" />
-                  ) : (
-                    <Unlock className="h-2.5 w-2.5" />
-                  )}
-                  <span>AE/AF</span>
-                </button>
-              </div>
-
-              {/* Mode Stack + Gallery Thumb */}
-              <div className="flex w-full flex-col items-center gap-2">
-                <div className="flex w-full flex-col gap-0.5">
-                  {MODES.map((m) => {
-                    const active = settings.mode === m;
-                    return (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => {
-                          if (recording) return;
-                          updateSettings({
-                            mode: m,
-                            lutId:
-                              m === 'MCRAW'
-                                ? 'raw-linear'
-                                : m === 'RAW'
-                                  ? 'natural-rec709'
-                                  : settings.lutId,
-                          });
-                        }}
-                        className={`h-7 w-full font-mono text-[10px] tracking-[0.06em] border transition-colors ${
-                          active
-                            ? 'border-[#e5a93c]/70 bg-[#e5a93c]/12 text-[#f2f2f3]'
-                            : 'border-transparent text-[#787882] hover:text-white'
-                        }`}
-                      >
-                        {m}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setSheetOpen('gallery')}
-                  aria-label="Open Film Roll"
-                  className="relative h-12 w-full border border-white/16 bg-[#141418] overflow-hidden hover:border-[#e5a93c] transition-colors flex items-center justify-center"
-                >
-                  {latestThumb ? (
-                    <img
-                      src={latestThumb}
-                      alt="Latest capture"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <Camera className="h-4 w-4 text-[#64646e]" />
-                  )}
-                  {gallery.length > 0 && (
-                    <span className="absolute right-1 bottom-0.5 bg-black/75 px-1 font-mono text-[8px] tabular-nums text-white">
-                      {gallery.length}
-                    </span>
-                  )}
-                </button>
-              </div>
-            </aside>
-          </div>
-
-          {/* Expandable Precision Dial Strip */}
-          {activeDial && (
-            <DialStrip
-              activeDial={activeDial}
-              settings={settings}
-              onUpdate={updateSettings}
-              onClose={() => setActiveDial(null)}
-            />
-          )}
-
-          {/* Bottom Exposure Readout Bar */}
-          <footer className="flex h-12 shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-[#0d0d10] px-3 overflow-x-auto no-scrollbar">
-            <div className="flex items-center gap-1">
-              <ReadoutButton
-                label={isVideoMode && settings.shutterDisplay === 'angle' ? 'ANGLE' : 'SHUT'}
-                value={formatShutter(settings)}
-                active={activeDial === 'SHUTTER'}
-                manual={!settings.shutterAuto}
-                onClick={() => toggleDial('SHUTTER')}
-              />
-              <ReadoutButton
-                label="ISO"
-                value={settings.isoAuto ? 'AUTO' : String(settings.iso)}
-                active={activeDial === 'ISO'}
-                manual={!settings.isoAuto}
-                onClick={() => toggleDial('ISO')}
-              />
-              <ReadoutButton
-                label="EV"
-                value={settings.ev > 0 ? `+${settings.ev.toFixed(1)}` : settings.ev.toFixed(1)}
-                active={activeDial === 'EV'}
-                manual={settings.ev !== 0}
-                onClick={() => toggleDial('EV')}
-              />
-              <ReadoutButton
-                label="WB"
-                value={settings.wbAuto ? 'AWB' : `${settings.kelvin}K`}
-                active={activeDial === 'WB'}
-                manual={!settings.wbAuto}
-                onClick={() => toggleDial('WB')}
-              />
-              <ReadoutButton
-                label="FOCUS"
-                value={settings.afManual ? getFocusLabel(settings.focusDistance) : 'AF-C'}
-                active={activeDial === 'FOCUS'}
-                manual={settings.afManual}
-                onClick={() => toggleDial('FOCUS')}
-              />
             </div>
 
-            <div className="flex items-center gap-3 shrink-0">
-              <button
-                type="button"
-                onClick={cycleLut}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 border border-white/12 font-mono text-[10px] text-[#d4d4dc] hover:border-[#e5a93c] transition-colors whitespace-nowrap"
-              >
-                <span className="text-[#787882]">LUT</span>
-                <span className="text-[#e5a93c]">{activeLut.shortName}</span>
-              </button>
-
-              <div className="hidden lg:flex items-center gap-2 font-mono text-[10px] tabular-nums text-[#8a8a94] whitespace-nowrap">
-                {recording ? (
-                  <span className="text-[#dc3b3b]">{formatTimecode(recordElapsed, settings.fps)}</span>
-                ) : (
-                  <>
-                    <span>{bitrateMbps} Mb/s</span>
-                    <span className="text-white/25">·</span>
-                    <span>{activeLens.sensorName}</span>
-                  </>
-                )}
-              </div>
-            </div>
-          </footer>
+            {ThumbButton}
+          </aside>
         </div>
       ) : (
-        /* ---------- PORTRAIT HANDHELD (Mereframe Thumb-Balanced Ergonomics) ---------- */
-        <div className="flex flex-1 min-h-0 flex-col items-center bg-[#050507]">
-          <div className="flex h-full w-full max-w-[480px] flex-col border-x border-white/8 bg-[#08080a]">
-            {/* Compact Source Strip (for mobile users) */}
-            <div className="flex sm:hidden items-center gap-1 px-2 py-1 border-b border-white/8 bg-[#0d0d10] overflow-x-auto no-scrollbar">
-              <button
-                type="button"
-                onClick={() => updateSettings({ useLiveCamera: true })}
-                className={`px-2 py-0.5 font-mono text-[9px] border ${
-                  settings.useLiveCamera
-                    ? 'border-[#e5a93c] text-[#e5a93c]'
-                    : 'border-white/10 text-[#9a9aa4]'
-                }`}
-              >
-                LIVE
-              </button>
-              {SAMPLE_SCENES.map((scene) => (
-                <button
-                  key={scene.id}
-                  type="button"
-                  onClick={() =>
-                    updateSettings({
-                      useLiveCamera: false,
-                      sampleSceneId: scene.id,
-                      kelvin: scene.defaultKelvin,
-                    })
-                  }
-                  className={`px-2 py-0.5 font-mono text-[9px] border ${
-                    !settings.useLiveCamera && settings.sampleSceneId === scene.id
-                      ? 'border-white/35 text-white bg-white/10'
-                      : 'border-white/8 text-[#8a8a94]'
-                  }`}
-                >
-                  {scene.shortName}
-                </button>
-              ))}
-            </div>
-
-            {/* Unobstructed Viewfinder */}
-            <main className="relative flex flex-1 min-h-0 items-center justify-center p-2 bg-[#050507]">
+        /* ---------- PORTRAIT HANDHELD iOS CAMERA LAYOUT ---------- */
+        <div className="flex flex-1 min-h-0 flex-col items-center bg-black">
+          <div className="flex h-full w-full max-w-[460px] flex-col bg-black">
+            <main className="relative flex flex-1 min-h-0 items-center justify-center bg-black">
               <Viewfinder
                 settings={settings}
                 activePreset={activePreset}
@@ -1085,69 +1093,19 @@ export default function App() {
                 onCycleScope={cycleScope}
                 onEnableLive={() => void startLiveStream()}
                 onFocusTap={() => {
-                  if (settings.afManual) showToast('MF focus point updated');
+                  if (settings.afManual) showToast('MF focus set');
                 }}
                 audioLevels={audioLevels}
                 tiltDeg={tiltDeg}
               />
+
               {toast && (
-                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 border border-white/16 bg-[#0d0d10]/92 px-2.5 py-1 font-mono text-[10px] text-[#f2f2f3]">
+                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full bg-black/70 backdrop-blur-md px-3.5 py-1 text-[11px] font-medium text-[#ffd60a]">
                   {toast}
                 </div>
               )}
             </main>
 
-            {/* Quick Assist Rail */}
-            <div className="grid grid-cols-6 border-t border-white/10 bg-[#0d0d10]">
-              {(
-                [
-                  {
-                    label: 'FC',
-                    active: settings.falseColor,
-                    onClick: () => updateSettings({ falseColor: !settings.falseColor }),
-                  },
-                  {
-                    label: 'ZEB',
-                    active: settings.zebras,
-                    onClick: () => updateSettings({ zebras: !settings.zebras }),
-                  },
-                  {
-                    label: 'PK',
-                    active: settings.peaking,
-                    onClick: () => updateSettings({ peaking: !settings.peaking }),
-                  },
-                  {
-                    label: 'CMP',
-                    active: settings.showCropCompare,
-                    onClick: () =>
-                      updateSettings({ showCropCompare: !settings.showCropCompare }),
-                  },
-                  {
-                    label: activeLut.shortName,
-                    active: settings.lutId !== 'natural-rec709',
-                    onClick: cycleLut,
-                  },
-                  {
-                    label: settings.guideRatio === 'NONE' ? 'OFF' : settings.guideRatio,
-                    active: settings.guideRatio !== 'NONE',
-                    onClick: cycleGuide,
-                  },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={item.onClick}
-                  className={`h-9 font-mono text-[10px] border-r last:border-r-0 border-white/8 transition-colors ${
-                    item.active ? 'text-[#e5a93c] bg-[#e5a93c]/10' : 'text-[#9a9aa4]'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Expandable Dial Strip */}
             {activeDial && (
               <DialStrip
                 activeDial={activeDial}
@@ -1157,155 +1115,17 @@ export default function App() {
               />
             )}
 
-            {/* Manual Readout Ribbon (Thumb Zone) */}
-            <div className="grid grid-cols-5 border-t border-white/10 bg-[#101014]">
-              {(
-                [
-                  {
-                    id: 'SHUTTER' as DialParameter,
-                    label: 'SHUT',
-                    val: formatShutter(settings),
-                    manual: !settings.shutterAuto,
-                  },
-                  {
-                    id: 'ISO' as DialParameter,
-                    label: 'ISO',
-                    val: settings.isoAuto ? 'AUTO' : String(settings.iso),
-                    manual: !settings.isoAuto,
-                  },
-                  {
-                    id: 'EV' as DialParameter,
-                    label: 'EV',
-                    val: settings.ev > 0 ? `+${settings.ev.toFixed(1)}` : settings.ev.toFixed(1),
-                    manual: settings.ev !== 0,
-                  },
-                  {
-                    id: 'WB' as DialParameter,
-                    label: 'WB',
-                    val: settings.wbAuto ? 'AWB' : `${settings.kelvin}K`,
-                    manual: !settings.wbAuto,
-                  },
-                  {
-                    id: 'FOCUS' as DialParameter,
-                    label: 'MF',
-                    val: settings.afManual ? getFocusLabel(settings.focusDistance) : 'AF',
-                    manual: settings.afManual,
-                  },
-                ]
-              ).map((cell) => (
-                <button
-                  key={cell.id}
-                  type="button"
-                  onClick={() => toggleDial(cell.id)}
-                  className={`flex flex-col items-center justify-center py-2 border-r last:border-r-0 border-white/8 transition-colors ${
-                    activeDial === cell.id ? 'bg-[#e5a93c]/16' : 'hover:bg-white/5'
-                  }`}
-                >
-                  <span className="font-mono text-[8px] tracking-[0.06em] text-[#787882]">
-                    {cell.label}
-                  </span>
-                  <span
-                    className={`font-mono text-[11px] tabular-nums ${
-                      cell.manual ? 'text-[#e5a93c]' : 'text-[#f2f2f3]'
-                    }`}
-                  >
-                    {cell.val}
-                  </span>
-                </button>
-              ))}
-            </div>
+            {QuickDrawer}
 
-            {/* Bottom Lens + Mode + Shutter Deck */}
-            <div className="flex flex-col gap-2.5 border-t border-white/10 bg-[#0d0d10] px-4 py-3 pb-4">
-              {/* Lens + Mode Row */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  {LENS_OPTIONS.map((lens) => (
-                    <button
-                      key={lens.id}
-                      type="button"
-                      onClick={() => updateSettings({ lensId: lens.id })}
-                      className={`h-7 min-w-[38px] px-1.5 font-mono text-[10px] border transition-colors ${
-                        settings.lensId === lens.id
-                          ? 'border-[#e5a93c] text-[#e5a93c] bg-[#e5a93c]/10'
-                          : 'border-white/10 text-[#8a8a94]'
-                      }`}
-                    >
-                      {lens.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-1">
-                  {MODES.map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => !recording && updateSettings({ mode: m })}
-                      className={`px-1.5 py-1 font-mono text-[9px] tracking-[0.04em] transition-colors ${
-                        settings.mode === m ? 'text-[#e5a93c] font-semibold' : 'text-[#787882]'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
+            {/* Iconic Bottom iOS Camera Deck */}
+            <footer className="flex flex-col items-center gap-5 bg-black px-7 pt-4 pb-7">
+              {ModeCarousel}
+              <div className="flex w-full items-center justify-between">
+                {ThumbButton}
+                {ShutterButton}
+                {FlipButton}
               </div>
-
-              {/* Primary Thumb Action Row */}
-              <div className="flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => setSheetOpen('gallery')}
-                  aria-label="Open Film Roll"
-                  className="relative h-12 w-12 border border-white/16 bg-[#141418] overflow-hidden flex items-center justify-center"
-                >
-                  {latestThumb ? (
-                    <img
-                      src={latestThumb}
-                      alt="Latest capture"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <Camera className="h-4 w-4 text-[#64646e]" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleShutterAction}
-                  aria-label={isVideoMode ? (recording ? 'Stop recording' : 'Start recording') : 'Capture frame'}
-                  className="flex h-[68px] w-[68px] items-center justify-center rounded-full border-[3px] border-[#f5f5f7]/90 p-1.5 transition-transform duration-150 reframe-ease active:scale-92"
-                >
-                  <span
-                    className={`h-full w-full transition-all duration-180 reframe-ease ${
-                      isVideoMode
-                        ? recording
-                          ? 'bg-[#ff3b30] rounded-[7px] scale-[0.52]'
-                          : 'bg-[#ff3b30] rounded-full scale-100'
-                        : 'bg-[#f5f5f7] rounded-full scale-100'
-                    }`}
-                  />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => updateSettings({ aeLocked: !settings.aeLocked })}
-                  className={`flex h-12 w-12 flex-col items-center justify-center border transition-colors ${
-                    settings.aeLocked
-                      ? 'border-[#e5a93c] text-[#e5a93c] bg-[#e5a93c]/12'
-                      : 'border-white/14 text-[#9a9aa4]'
-                  }`}
-                >
-                  {settings.aeLocked ? (
-                    <Lock className="h-3.5 w-3.5" />
-                  ) : (
-                    <Focus className="h-3.5 w-3.5" />
-                  )}
-                  <span className="mt-0.5 font-mono text-[8px]">LOCK</span>
-                </button>
-              </div>
-            </div>
+            </footer>
           </div>
         </div>
       )}
@@ -1335,74 +1155,46 @@ export default function App() {
   );
 }
 
-function RailToggle({
-  label,
-  title,
-  active,
-  accent = 'default',
-  onClick,
-}: {
-  label: string;
-  title: string;
-  active: boolean;
-  accent?: 'default' | 'amber' | 'green';
-  onClick: () => void;
-}) {
-  const activeStyle =
-    accent === 'amber'
-      ? 'border-[#e5a93c] bg-[#e5a93c]/14 text-[#e5a93c]'
-      : accent === 'green'
-        ? 'border-[#3be87a] bg-[#3be87a]/12 text-[#3be87a]'
-        : 'border-white/45 bg-white/12 text-[#f2f2f3]';
-
-  return (
-    <button
-      type="button"
-      title={title}
-      onClick={onClick}
-      className={`flex h-9 w-10 items-center justify-center border font-mono text-[10px] tracking-[0.04em] transition-colors ${
-        active
-          ? activeStyle
-          : 'border-transparent text-[#8a8a94] hover:border-white/18 hover:text-white'
-      }`}
-    >
-      {label}
-    </button>
-  );
-}
-
-function ReadoutButton({
+function DrawerIcon({
   label,
   value,
+  supported,
   active,
-  manual,
   onClick,
+  children,
 }: {
   label: string;
   value: string;
+  supported: boolean;
   active: boolean;
-  manual: boolean;
   onClick: () => void;
+  children: React.ReactNode;
 }) {
   return (
     <button
       type="button"
+      disabled={!supported}
+      title={!supported ? `${label} not supported on active lens` : `${label}: ${value}`}
       onClick={onClick}
-      className={`flex flex-col items-start justify-center min-w-[68px] h-9 px-2.5 border transition-colors whitespace-nowrap ${
-        active
-          ? 'border-[#e5a93c] bg-[#e5a93c]/14'
-          : 'border-white/8 hover:border-white/24'
+      className={`flex shrink-0 flex-col items-center gap-1 transition-opacity ${
+        !supported ? 'opacity-25 cursor-not-allowed' : ''
       }`}
     >
-      <span className="font-mono text-[8px] tracking-[0.06em] text-[#787882] leading-none">
-        {label}
-      </span>
-      <span
-        className={`mt-0.5 font-mono text-[11px] tabular-nums leading-none ${
-          manual ? 'text-[#e5a93c]' : 'text-[#f2f2f3]'
+      <div
+        className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors duration-150 ${
+          active && supported
+            ? 'bg-[#ffd60a] text-black'
+            : 'bg-white/14 text-white hover:bg-white/22'
         }`}
       >
-        {value}
+        {children}
+      </div>
+      <span
+        className={`text-[9px] font-medium tracking-[0.02em] whitespace-nowrap ${
+          active && supported ? 'text-[#ffd60a]' : 'text-white/60'
+        }`}
+      >
+        {supported ? value : 'N/A'}
       </span>
     </button>
   );

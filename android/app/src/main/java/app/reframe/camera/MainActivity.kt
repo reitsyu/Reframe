@@ -3,6 +3,7 @@ package app.reframe.camera
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCharacteristics
 import android.os.Bundle
 import android.view.Surface
 import android.view.TextureView
@@ -10,8 +11,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,21 +50,23 @@ import app.reframe.camera.engine.ManualExposureState
 import app.reframe.camera.engine.OpenGatePreset
 import app.reframe.camera.engine.ReframeMode
 
-private object ReframePalette {
+private object IosCameraColors {
     val Black = Color(0xFF000000)
-    val BarGlass = Color(0xCC0D0D10)
-    val ControlPill = Color(0x66FFFFFF)
-    val ControlBg = Color(0x28FFFFFF)
-    val Ink = Color(0xFFF5F5F7)
-    val InkMuted = Color(0xFFA0A0AA)
+    val BarScrim = Color(0xCC000000)
+    val SurfaceTranslucent = Color(0x66000000)
+    val ControlCircle = Color(0x28FFFFFF)
+    val Ink = Color(0xFFFFFFFF)
+    val InkMuted = Color(0x99FFFFFF)
+    val InkDisabled = Color(0x40FFFFFF)
     val Yellow = Color(0xFFFFD60A)
-    val Tally = Color(0xFFFF3B30)
+    val RecordRed = Color(0xFFFF3B30)
 }
 
 /**
- * Reframe native Android Camera2 UI.
- * Built without Material 3 — leans into the clean, balanced Apple Camera layout
- * with lightweight GPU-friendly animations and an instant motion toggle.
+ * Built-in iOS Camera inspired layout (zero Material 3):
+ * pure black canvas, minimal top bar with chevron quick-drawer, floating circular zoom pill
+ * inside the viewfinder bottom, centered mode strip, thumbnail/shutter/flip bottom row,
+ * and automatic hiding/graying of unsupported hardware settings per detected lens.
  */
 class MainActivity : ComponentActivity() {
     private lateinit var cameraEngine: Camera2Engine
@@ -77,7 +83,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            ReframeCameraScreen(engine = cameraEngine)
+            IosCameraScreen(engine = cameraEngine)
         }
     }
 
@@ -88,7 +94,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ReframeCameraScreen(engine: Camera2Engine) {
+private fun IosCameraScreen(engine: Camera2Engine) {
     val context = LocalContext.current
 
     var hasCameraPermission by remember {
@@ -118,28 +124,48 @@ private fun ReframeCameraScreen(engine: Camera2Engine) {
 
     var selectedLens by remember(detectedLenses) {
         mutableStateOf<DetectedLens?>(
-            detectedLenses.firstOrNull { it.zoomLabel == "1×" } ?: detectedLenses.firstOrNull()
+            detectedLenses.firstOrNull {
+                it.facing == CameraCharacteristics.LENS_FACING_BACK && it.zoomLabel == "1×"
+            } ?: detectedLenses.firstOrNull()
         )
     }
+
+    val backLenses = remember(detectedLenses) {
+        detectedLenses.filter { it.facing == CameraCharacteristics.LENS_FACING_BACK }
+    }
+    val hasFrontLens = remember(detectedLenses) {
+        detectedLenses.any { it.facing == CameraCharacteristics.LENS_FACING_FRONT }
+    }
+
+    val supportsRaw = selectedLens?.supportsRaw == true
+    val availableModes = remember(supportsRaw) {
+        if (supportsRaw) listOf(ReframeMode.RAW, ReframeMode.PHOTO, ReframeMode.VIDEO, ReframeMode.MCRAW)
+        else listOf(ReframeMode.PHOTO, ReframeMode.VIDEO)
+    }
+
     var mode by remember { mutableStateOf(ReframeMode.VIDEO) }
     var preset by remember { mutableStateOf(OpenGatePreset.OG_28K) }
     var exposure by remember { mutableStateOf(ManualExposureState()) }
+    var drawerExpanded by remember { mutableStateOf(false) }
     var animationsEnabled by remember { mutableStateOf(true) }
     var isRecording by remember { mutableStateOf(false) }
     var shutterFlash by remember { mutableStateOf(false) }
     var previewSurface by remember { mutableStateOf<Surface?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    val flashAlpha by animateFloatAsState(
-        targetValue = if (shutterFlash) 0.55f else 0f,
-        animationSpec = tween(durationMillis = if (animationsEnabled) 140 else 0),
-        finishedListener = { shutterFlash = false },
-        label = "shutterFlash"
-    )
+    LaunchedEffect(availableModes) {
+        if (mode !in availableModes) mode = ReframeMode.PHOTO
+    }
 
-    val shutterInnerScale by animateFloatAsState(
-        targetValue = if (isRecording) 0.52f else 1f,
-        animationSpec = tween(durationMillis = if (animationsEnabled) 180 else 0),
+    val flashAlpha by animateFloatAsState(
+        targetValue = if (shutterFlash) 0.5f else 0f,
+        animationSpec = tween(durationMillis = if (animationsEnabled) 130 else 0),
+        finishedListener = { shutterFlash = false },
+        label = "flash"
+    )
+    val shutterScale by animateFloatAsState(
+        targetValue = if (isRecording) 0.50f else 1f,
+        animationSpec = tween(durationMillis = if (animationsEnabled) 170 else 0),
         label = "shutterScale"
     )
 
@@ -162,76 +188,79 @@ private fun ReframeCameraScreen(engine: Camera2Engine) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ReframePalette.Black)
+            .background(IosCameraColors.Black)
     ) {
-        // Minimal Apple-style Top Bar
+        // Minimal iOS Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(ReframePalette.BarGlass)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .background(IosCameraColors.BarScrim)
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Flash button (grayed out if active lens has no flash)
+            val flashSupported = selectedLens?.supportsFlash == true
             BasicText(
-                text = "REFRAME",
+                text = if (exposure.flashOn && flashSupported) "FLASH ON" else "FLASH",
+                modifier = Modifier
+                    .alpha(if (flashSupported) 1f else 0.28f)
+                    .clickable(enabled = flashSupported) {
+                        val next = exposure.copy(flashOn = !exposure.flashOn)
+                        exposure = next
+                        selectedLens?.let { engine.updateExposure(next, mode, it) }
+                    },
                 style = TextStyle(
-                    color = ReframePalette.Ink,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.4.sp
+                    color = if (exposure.flashOn && flashSupported) IosCameraColors.Yellow else IosCameraColors.Ink,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.5.sp
                 )
             )
 
-            // Open Gate downscale cycler
+            // Signature iOS center chevron toggle for quick controls drawer
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(ReframePalette.ControlBg)
-                    .clickable {
-                        val list = OpenGatePreset.entries
-                        preset = list[(list.indexOf(preset) + 1) % list.size]
-                    }
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(IosCameraColors.ControlCircle)
+                    .clickable { drawerExpanded = !drawerExpanded },
+                contentAlignment = Alignment.Center
             ) {
                 BasicText(
-                    text = "${preset.shortLabel} · ${preset.outputWidth}×${preset.outputHeight}",
-                    style = TextStyle(
-                        color = ReframePalette.Yellow,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    text = if (drawerExpanded) "⌄" else "⌃",
+                    style = TextStyle(color = IosCameraColors.Ink, fontSize = 16.sp)
                 )
             }
 
-            // Lightweight Animations On/Off Toggle
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (animationsEnabled) ReframePalette.ControlBg else Color(0x18FFFFFF)
-                    )
-                    .clickable { animationsEnabled = !animationsEnabled }
-                    .padding(horizontal = 9.dp, vertical = 5.dp)
-            ) {
-                BasicText(
-                    text = if (animationsEnabled) "MOTION ON" else "MOTION OFF",
-                    style = TextStyle(
-                        color = if (animationsEnabled) ReframePalette.Ink else ReframePalette.InkMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.sp
-                    )
-                )
+            // Open Gate downscale readout (plain iOS-style text cycler)
+            val maxW = selectedLens?.maxOpenGateSize?.width ?: 4000
+            val supportedPresets = remember(maxW) {
+                OpenGatePreset.entries.filter { it.outputWidth <= maxW }.ifEmpty {
+                    listOf(OpenGatePreset.OG_1080)
+                }
             }
+            BasicText(
+                text = preset.shortLabel,
+                modifier = Modifier.clickable {
+                    val idx = supportedPresets.indexOf(preset).coerceAtLeast(0)
+                    preset = supportedPresets[(idx + 1) % supportedPresets.size]
+                },
+                style = TextStyle(
+                    color = IosCameraColors.Ink,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
         }
 
-        // Unobstructed 4:3 Open Gate Camera Preview
+        // Unobstructed 4:3 Open Gate Viewfinder
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(ReframePalette.Black),
+                .background(IosCameraColors.Black),
             contentAlignment = Alignment.Center
         ) {
             if (hasCameraPermission) {
@@ -244,9 +273,8 @@ private fun ReframeCameraScreen(engine: Camera2Engine) {
                                     width: Int,
                                     height: Int
                                 ) {
-                                    val ogSize = selectedLens?.maxOpenGateSize
-                                    if (ogSize != null) {
-                                        st.setDefaultBufferSize(ogSize.width, ogSize.height)
+                                    selectedLens?.maxOpenGateSize?.let {
+                                        st.setDefaultBufferSize(it.width, it.height)
                                     }
                                     previewSurface = Surface(st)
                                 }
@@ -271,18 +299,19 @@ private fun ReframeCameraScreen(engine: Camera2Engine) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(3f / 4f)
-                        .pointerInput(mode, exposure) {
+                        .pointerInput(mode, exposure, selectedLens) {
                             detectTapGestures { offset ->
+                                val lens = selectedLens ?: return@detectTapGestures
                                 val nx = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
                                 val ny = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                                engine.triggerTapFocus(nx, ny, exposure, mode)
+                                engine.triggerTapFocus(nx, ny, exposure, mode, lens)
                             }
                         }
                 )
             } else {
                 BasicText(
-                    text = "Grant Camera permission to preview live lenses",
-                    style = TextStyle(color = ReframePalette.InkMuted, fontSize = 13.sp)
+                    text = "Allow Camera access to start Reframe",
+                    style = TextStyle(color = IosCameraColors.InkMuted, fontSize = 13.sp)
                 )
             }
 
@@ -290,65 +319,59 @@ private fun ReframeCameraScreen(engine: Camera2Engine) {
                 BasicText(
                     text = errorMessage ?: "",
                     style = TextStyle(
-                        color = ReframePalette.Yellow,
+                        color = IosCameraColors.Yellow,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp
                     )
                 )
             }
 
-            // Shutter flash overlay
             if (flashAlpha > 0f) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(flashAlpha)
-                        .background(ReframePalette.Black)
+                        .background(IosCameraColors.Black)
                 )
             }
 
-            // Apple-style floating Multi-Lens Switcher inside bottom edge of preview
-            if (detectedLenses.isNotEmpty()) {
+            // Iconic iOS Camera circular zoom pill at bottom center of preview
+            if (backLenses.size > 1 && selectedLens?.facing == CameraCharacteristics.LENS_FACING_BACK) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 14.dp)
                         .clip(CircleShape)
-                        .background(Color(0x88000000))
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .background(IosCameraColors.SurfaceTranslucent)
+                        .padding(horizontal = 5.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    detectedLenses.forEach { lens ->
+                    backLenses.forEach { lens ->
                         val active = lens.key == selectedLens?.key
                         val scale by animateFloatAsState(
-                            targetValue = if (active) 1.06f else 0.94f,
-                            animationSpec = tween(durationMillis = if (animationsEnabled) 170 else 0),
-                            label = "lensScale"
+                            targetValue = if (active) 1.05f else 0.92f,
+                            animationSpec = tween(durationMillis = if (animationsEnabled) 160 else 0),
+                            label = "zoomScale"
                         )
                         Box(
                             modifier = Modifier
-                                .size(if (active) 36.dp else 32.dp)
+                                .size(if (active) 36.dp else 30.dp)
                                 .scale(scale)
                                 .clip(CircleShape)
-                                .background(
-                                    if (active) Color(0x36FFFFFF) else Color.Transparent
-                                )
+                                .background(if (active) Color(0x38FFFFFF) else Color.Transparent)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
-                                ) {
-                                    selectedLens = lens
-                                },
+                                ) { selectedLens = lens },
                             contentAlignment = Alignment.Center
                         ) {
                             BasicText(
-                                text = lens.zoomLabel,
+                                text = if (active) lens.zoomLabel else lens.zoomLabel.replace("×", ""),
                                 style = TextStyle(
-                                    color = if (active) ReframePalette.Yellow else ReframePalette.Ink,
-                                    fontFamily = FontFamily.Monospace,
+                                    color = if (active) IosCameraColors.Yellow else IosCameraColors.Ink,
                                     fontSize = if (active) 11.sp else 10.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                                 )
                             )
                         }
@@ -357,18 +380,82 @@ private fun ReframeCameraScreen(engine: Camera2Engine) {
             }
         }
 
-        // Bottom Apple-inspired Control Deck
+        // Expandable iOS Quick Controls Strip (hides/grays unsupported hardware controls)
+        AnimatedVisibility(
+            visible = drawerExpanded,
+            enter = fadeIn(tween(if (animationsEnabled) 160 else 0)),
+            exit = fadeOut(tween(if (animationsEnabled) 120 else 0))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xE60B0B0D))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CapabilityToggle(
+                    label = if (exposure.isoAuto) "ISO A" else "ISO ${exposure.iso}",
+                    supported = selectedLens?.supportsManualSensor == true,
+                    active = !exposure.isoAuto
+                ) {
+                    val next = exposure.copy(isoAuto = !exposure.isoAuto, shutterAuto = !exposure.isoAuto)
+                    exposure = next
+                    selectedLens?.let { engine.updateExposure(next, mode, it) }
+                }
+
+                CapabilityToggle(
+                    label = if (exposure.wbAuto) "AWB" else "${exposure.kelvin}K",
+                    supported = selectedLens?.supportsManualWhiteBalance == true,
+                    active = !exposure.wbAuto
+                ) {
+                    val next = exposure.copy(wbAuto = !exposure.wbAuto)
+                    exposure = next
+                    selectedLens?.let { engine.updateExposure(next, mode, it) }
+                }
+
+                CapabilityToggle(
+                    label = if (exposure.manualFocus) "MF" else "AF",
+                    supported = selectedLens?.supportsManualFocus == true,
+                    active = exposure.manualFocus
+                ) {
+                    val next = exposure.copy(manualFocus = !exposure.manualFocus)
+                    exposure = next
+                    selectedLens?.let { engine.updateExposure(next, mode, it) }
+                }
+
+                CapabilityToggle(
+                    label = "OIS",
+                    supported = selectedLens?.supportsOis == true,
+                    active = exposure.oisEnabled
+                ) {
+                    val next = exposure.copy(oisEnabled = !exposure.oisEnabled)
+                    exposure = next
+                    selectedLens?.let { engine.updateExposure(next, mode, it) }
+                }
+
+                CapabilityToggle(
+                    label = if (animationsEnabled) "MOTION" else "STATIC",
+                    supported = true,
+                    active = animationsEnabled
+                ) {
+                    animationsEnabled = !animationsEnabled
+                }
+            }
+        }
+
+        // Bottom iOS Camera Control Deck
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(ReframePalette.BarGlass)
-                .padding(top = 12.dp, bottom = 24.dp, start = 20.dp, end = 20.dp),
+                .background(IosCameraColors.Black)
+                .padding(top = 12.dp, bottom = 28.dp, start = 28.dp, end = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Mode ribbon
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                ReframeMode.entries.forEach { m ->
+            // Centered Mode Carousel
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                availableModes.forEach { m ->
                     val active = m == mode
                     BasicText(
                         text = m.name,
@@ -377,64 +464,123 @@ private fun ReframeCameraScreen(engine: Camera2Engine) {
                             indication = null
                         ) { mode = m },
                         style = TextStyle(
-                            color = if (active) ReframePalette.Yellow else ReframePalette.InkMuted,
+                            color = if (active) IosCameraColors.Yellow else IosCameraColors.InkMuted,
                             fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             letterSpacing = 0.8.sp
                         )
                     )
                 }
             }
 
-            // Shutter Row
+            // Iconic 3-Slot Action Row: Thumbnail · Shutter · Flip Camera
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BasicText(
-                    text = "${selectedLens?.eq35mm ?: 24}mm · ${selectedLens?.hardwareLevelLabel ?: ""}",
-                    style = TextStyle(
-                        color = ReframePalette.InkMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp
-                    )
+                // Rounded square gallery thumbnail placeholder
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1C1C1E))
+                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(10.dp))
                 )
 
+                // Iconic thick white outer ring shutter button
                 val isVideo = mode == ReframeMode.VIDEO || mode == ReframeMode.MCRAW
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(74.dp)
                         .clip(CircleShape)
-                        .border(3.dp, ReframePalette.Ink, CircleShape)
+                        .border(3.5.dp, IosCameraColors.Ink, CircleShape)
                         .padding(5.dp)
                         .clickable {
-                            if (isVideo) {
-                                isRecording = !isRecording
-                            } else {
-                                shutterFlash = true
-                            }
+                            if (isVideo) isRecording = !isRecording
+                            else shutterFlash = true
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .scale(shutterInnerScale)
+                            .scale(shutterScale)
                             .clip(if (isRecording) RoundedCornerShape(8.dp) else CircleShape)
-                            .background(if (isVideo) ReframePalette.Tally else ReframePalette.Ink)
+                            .background(if (isVideo) IosCameraColors.RecordRed else IosCameraColors.Ink)
                     )
                 }
 
-                BasicText(
-                    text = if (detectedLenses.isEmpty()) "0 lenses" else "${detectedLenses.size} lenses",
-                    style = TextStyle(
-                        color = ReframePalette.InkMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp
+                // Translucent circular Flip camera button (grayed out if only rear or front exists)
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .alpha(if (hasFrontLens && backLenses.isNotEmpty()) 1f else 0.3f)
+                        .clip(CircleShape)
+                        .background(IosCameraColors.ControlCircle)
+                        .clickable(enabled = hasFrontLens && backLenses.isNotEmpty()) {
+                            val isFront = selectedLens?.facing == CameraCharacteristics.LENS_FACING_FRONT
+                            selectedLens = if (isFront) {
+                                backLenses.firstOrNull { it.zoomLabel == "1×" } ?: backLenses.firstOrNull()
+                            } else {
+                                detectedLenses.firstOrNull {
+                                    it.facing == CameraCharacteristics.LENS_FACING_FRONT
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = "↻",
+                        style = TextStyle(color = IosCameraColors.Ink, fontSize = 20.sp)
                     )
-                )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun CapabilityToggle(
+    label: String,
+    supported: Boolean,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .alpha(if (supported) 1f else 0.28f)
+            .clickable(enabled = supported) { onClick() }
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(if (active && supported) IosCameraColors.Yellow else IosCameraColors.ControlCircle),
+            contentAlignment = Alignment.Center
+        ) {
+            BasicText(
+                text = if (supported) label.take(3) else "—",
+                style = TextStyle(
+                    color = if (active && supported) Color.Black else IosCameraColors.Ink,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        BasicText(
+            text = label,
+            style = TextStyle(
+                color = if (supported) {
+                    if (active) IosCameraColors.Yellow else IosCameraColors.InkMuted
+                } else {
+                    IosCameraColors.InkDisabled
+                },
+                fontSize = 9.sp
+            )
+        )
     }
 }

@@ -239,8 +239,8 @@ export function Viewfinder({
           maxHeight: '100%',
           maxWidth: '100%',
         }}
-        className={`relative w-full h-auto max-h-full overflow-hidden bg-[#0b0b0e] border ${
-          recording ? 'border-[#dc3b3b]/80' : 'border-white/10'
+        className={`relative w-full h-auto max-h-full overflow-hidden bg-black transition-[box-shadow] duration-150 ${
+          recording ? 'ring-1 ring-[#ff3b30]/80' : ''
         } cursor-crosshair`}
       >
         {/* Optical Sensor Image or Live Video Stream */}

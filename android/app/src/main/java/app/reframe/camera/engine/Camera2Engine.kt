@@ -35,6 +35,11 @@ data class DetectedLens(
     val zoomLabel: String,
     val supportsRaw: Boolean,
     val supportsManualSensor: Boolean,
+    val supportsManualFocus: Boolean,
+    val supportsManualWhiteBalance: Boolean,
+    val supportsEvCompensation: Boolean,
+    val supportsOis: Boolean,
+    val supportsFlash: Boolean,
     val maxOpenGateSize: Size,
     val activeArraySize: Size,
     val hardwareLevelLabel: String
@@ -54,6 +59,7 @@ data class ManualExposureState(
     val focusDistanceNormalized: Float = 0.65f,
     val manualFocus: Boolean = false,
     val aeLocked: Boolean = false,
+    val flashOn: Boolean = false,
     val noiseReductionOff: Boolean = false,
     val edgeSharpeningOff: Boolean = true,
     val oisEnabled: Boolean = true
@@ -61,8 +67,8 @@ data class ManualExposureState(
 
 /**
  * Core Camera2 engine targeting FULL/LEVEL_3 hardware devices.
- * Automatically discovers ALL logical and physical camera lenses (ultrawide, wide, tele,
- * periscope, macro, front) using SENSOR_INFO_PHYSICAL_SIZE and LENS_INFO_AVAILABLE_FOCAL_LENGTHS.
+ * Enumerates every logical and physical camera lens on the device and exposes exact
+ * per-lens capability flags so unsupported settings can be hidden or grayed out cleanly.
  */
 class Camera2Engine(private val context: Context) {
 
@@ -83,7 +89,7 @@ class Camera2Engine(private val context: Context) {
         private set
     var evRange: Range<Int> = Range(-6, 6)
         private set
-    var minFocusDistance: Float = 10f
+    var minFocusDistance: Float = 0f
         private set
 
     fun startThread() {
@@ -119,10 +125,6 @@ class Camera2Engine(private val context: Context) {
         previewRequestBuilder = null
     }
 
-    /**
-     * Enumerates ALL accessible lenses on the phone, including physical sub-cameras hidden
-     * inside logical multi-camera devices (e.g., Pixel / Samsung / Xiaomi / Sony / OnePlus).
-     */
     fun detectAllLenses(): List<DetectedLens> {
         val rawDiscovered = mutableListOf<DetectedLens>()
         val seenSignatures = mutableSetOf<String>()
@@ -137,7 +139,6 @@ class Camera2Engine(private val context: Context) {
             val facing = logicalChars.get(CameraCharacteristics.LENS_FACING) ?: continue
             val physicalIds = logicalChars.physicalCameraIds
 
-            // Inspect physical sub-cameras first so we expose true discrete UW / Wide / Tele optics
             if (physicalIds.isNotEmpty()) {
                 for (physId in physicalIds) {
                     val physChars = try {
@@ -170,7 +171,6 @@ class Camera2Engine(private val context: Context) {
             }
         }
 
-        // Compute Apple-style zoom labels relative to each facing's main (~23-28mm) sensor
         val backLenses = rawDiscovered.filter { it.facing == CameraCharacteristics.LENS_FACING_BACK }
         val mainBackEq = backLenses.minByOrNull { abs(it.eq35mm - 24) }?.eq35mm?.toFloat() ?: 24f
 
@@ -200,24 +200,38 @@ class Camera2Engine(private val context: Context) {
         chars: CameraCharacteristics,
         facing: Int
     ): DetectedLens? {
-        val focals = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-        val focalMm = focals?.firstOrNull() ?: return null
+        val focalMm = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.firstOrNull() ?: return null
         val sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
         val eq35 = if (sensorSize != null && sensorSize.width > 0f && sensorSize.height > 0f) {
             val diag = sqrt(
                 sensorSize.width * sensorSize.width + sensorSize.height * sensorSize.height
             )
-            // Full-frame 35mm sensor diagonal is 43.266mm
             (focalMm * (43.266f / diag)).roundToInt().coerceIn(10, 400)
         } else {
             24
         }
 
-        val apertures = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
-        val aperture = apertures?.firstOrNull() ?: 1.8f
+        val aperture = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+            ?.firstOrNull() ?: 1.8f
         val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
         val supportsRaw = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)
         val supportsManual = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+
+        val minFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        val supportsManualFocus = minFocus > 0f
+
+        val awbModes = chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES) ?: IntArray(0)
+        val supportsManualWb = awbModes.contains(CameraCharacteristics.CONTROL_AWB_MODE_OFF)
+
+        val evRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
+        val supportsEv = evRange.upper > evRange.lower
+
+        val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            ?: IntArray(0)
+        val supportsOis = oisModes.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON)
+
+        val supportsFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
         val rect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         val activeSize = if (rect != null) Size(rect.width(), rect.height()) else Size(4000, 3000)
@@ -249,6 +263,11 @@ class Camera2Engine(private val context: Context) {
             zoomLabel = "${eq35}mm",
             supportsRaw = supportsRaw,
             supportsManualSensor = supportsManual,
+            supportsManualFocus = supportsManualFocus,
+            supportsManualWhiteBalance = supportsManualWb,
+            supportsEvCompensation = supportsEv,
+            supportsOis = supportsOis,
+            supportsFlash = supportsFlash,
             maxOpenGateSize = maxOg,
             activeArraySize = activeSize,
             hardwareLevelLabel = hwLevel
@@ -279,8 +298,8 @@ class Camera2Engine(private val context: Context) {
         currentActiveRect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         activeArraySize = lens.activeArraySize
         isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: Range(50, 6400)
-        evRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(-6, 6)
-        minFocusDistance = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 10f
+        evRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
+        minFocusDistance = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
 
         cameraManager.openCamera(
             lens.cameraId,
@@ -371,7 +390,7 @@ class Camera2Engine(private val context: Context) {
             if (encoderSurface != null) addTarget(encoderSurface)
         }
         previewRequestBuilder = builder
-        applyManualControls(builder, exposure, mode)
+        applyManualControls(builder, exposure, mode, lens)
 
         val sessionConfig = SessionConfiguration(
             SessionConfiguration.SESSION_REGULAR,
@@ -401,10 +420,13 @@ class Camera2Engine(private val context: Context) {
         }
     }
 
-    /**
-     * Triggers tap-to-focus/expose metering rectangle cleanly at normalized (0..1, 0..1) coords.
-     */
-    fun triggerTapFocus(normX: Float, normY: Float, exposure: ManualExposureState, mode: ReframeMode) {
+    fun triggerTapFocus(
+        normX: Float,
+        normY: Float,
+        exposure: ManualExposureState,
+        mode: ReframeMode,
+        lens: DetectedLens
+    ) {
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
         val rect = currentActiveRect ?: return
@@ -425,17 +447,17 @@ class Camera2Engine(private val context: Context) {
         try {
             session.capture(builder.build(), null, backgroundHandler)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-            applyManualControls(builder, exposure, mode)
+            applyManualControls(builder, exposure, mode, lens)
             session.setRepeatingRequest(builder.build(), null, backgroundHandler)
         } catch (_: Exception) {
-            // ignore transient tap focus failure
+            // ignore
         }
     }
 
-    fun updateExposure(exposure: ManualExposureState, mode: ReframeMode) {
+    fun updateExposure(exposure: ManualExposureState, mode: ReframeMode, lens: DetectedLens) {
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
-        applyManualControls(builder, exposure, mode)
+        applyManualControls(builder, exposure, mode, lens)
         try {
             session.setRepeatingRequest(builder.build(), null, backgroundHandler)
         } catch (_: Exception) {
@@ -446,14 +468,22 @@ class Camera2Engine(private val context: Context) {
     private fun applyManualControls(
         builder: CaptureRequest.Builder,
         state: ManualExposureState,
-        mode: ReframeMode
+        mode: ReframeMode,
+        lens: DetectedLens
     ) {
         val targetFps = state.fps.toInt().coerceIn(24, 60)
         if (mode == ReframeMode.VIDEO || mode == ReframeMode.MCRAW) {
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(targetFps, targetFps))
         }
 
-        if (!state.isoAuto && !state.shutterAuto) {
+        if (lens.supportsFlash) {
+            builder.set(
+                CaptureRequest.FLASH_MODE,
+                if (state.flashOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
+            )
+        }
+
+        if (lens.supportsManualSensor && !state.isoAuto && !state.shutterAuto) {
             builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_OFF_KEEP_STATE)
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.set(
@@ -469,14 +499,16 @@ class Camera2Engine(private val context: Context) {
         } else {
             builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-            builder.set(
-                CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
-                state.evCompensation.coerceIn(evRange.lower, evRange.upper)
-            )
+            if (lens.supportsEvCompensation) {
+                builder.set(
+                    CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                    state.evCompensation.coerceIn(evRange.lower, evRange.upper)
+                )
+            }
             builder.set(CaptureRequest.CONTROL_AE_LOCK, state.aeLocked)
         }
 
-        if (!state.wbAuto) {
+        if (lens.supportsManualWhiteBalance && !state.wbAuto) {
             builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
             builder.set(
                 CaptureRequest.COLOR_CORRECTION_MODE,
@@ -490,7 +522,7 @@ class Camera2Engine(private val context: Context) {
             builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
         }
 
-        if (state.manualFocus) {
+        if (lens.supportsManualFocus && state.manualFocus) {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             val diopters = (1f - state.focusDistanceNormalized.coerceIn(0f, 1f)) * minFocusDistance
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, diopters)
@@ -514,11 +546,13 @@ class Camera2Engine(private val context: Context) {
             if (state.edgeSharpeningOff) CaptureRequest.EDGE_MODE_OFF
             else CaptureRequest.EDGE_MODE_FAST
         )
-        builder.set(
-            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-            if (state.oisEnabled) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-            else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
-        )
+        if (lens.supportsOis) {
+            builder.set(
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                if (state.oisEnabled) CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
+            )
+        }
     }
 
     private fun kelvinToRggb(kelvin: Int, tint: Int): RggbChannelVector {

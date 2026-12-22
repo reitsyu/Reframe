@@ -134,6 +134,16 @@ export interface DetectedWebLens {
   isFront: boolean;
 }
 
+export interface DeviceCapabilities {
+  torch: boolean;
+  iso: boolean;
+  shutter: boolean;
+  ev: boolean;
+  whiteBalance: boolean;
+  manualFocus: boolean;
+  zoom: boolean;
+}
+
 export interface CapturedItem {
   id: string;
   type: 'photo' | 'video';
