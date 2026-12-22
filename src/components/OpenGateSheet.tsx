@@ -74,7 +74,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
 
   const handleExportPreset = () => {
     const payload = JSON.stringify(
-      { app: 'Reframe', schemaVersion: 2, appVersion: '0.4.5', settings },
+      { app: 'Reframe', schemaVersion: 2, appVersion: '0.4.6', settings },
       null,
       2,
     );
@@ -236,7 +236,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
             <h2 className="text-[18px] font-semibold tracking-[-0.01em] text-white">
               {showInfo ? 'Camera diagnostics' : 'Settings'}
             </h2>
-            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.5</span>
+            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.6</span>
           </div>
           <button
             type="button"
@@ -1031,22 +1031,23 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 </div>
               </AccordionSection>
 
-              {/* What's new v0.4.5 */}
+              {/* What's new v0.4.6 */}
               <AccordionSection
                 title="What's new"
                 subtitle="Highlights in this release"
-                value="v0.4.5"
+                value="v0.4.6"
                 open={Boolean(openSections.gen_changelog)}
                 onToggle={() => toggleSection('gen_changelog')}
               >
                 <ul className="space-y-1.5 text-[12px] text-white/65 leading-snug">
-                  <li>Fixed Android Gradle 8.7 build failure (replaced localeFilters with resourceConfigurations).</li>
-                  <li>Added auto-detected Video encoder selector (Auto, HEVC, H.264, AV1 on Android 14+, MPEG-4 SP).</li>
-                  <li>Added Samsung Log (S-LOG) wide-dynamic-range tone curve for video.</li>
-                  <li>Moved Face detection (Group selfie auto-wide) into the Photo tab.</li>
-                  <li>Universal forward/backward JSON preset &amp; backup compatibility across versions.</li>
-                  <li>Preserved deterministic APK signing so updates install cleanly over previous builds.</li>
-                  <li>Includes all v0.4.4 improvements: natural curves, Back navigation, live AE/AF &amp; overlay tools.</li>
+                  <li>Fixed duplicate zoom pills (0.8x/0.8x), auto-hide timer, and smoother rotary arc scrubbing.</li>
+                  <li>Eliminated stale frozen lens frames on back zoom/lens switches.</li>
+                  <li>Fixed Photo to Video viewfinder stretching by keeping TextureView buffer transforms live.</li>
+                  <li>Rotated AE/AF lock banner, focus reticle, EV sun slider, and auto-wide pill with orientation.</li>
+                  <li>Added multi-step MediaRecorder fallback chain for budget devices (e.g. Samsung A07).</li>
+                  <li>Fixed dark default Auto-ISO video preview by preferring variable AE FPS ranges in auto exposure.</li>
+                  <li>Upgraded Flat, Direct Log, S-Log, and Samsung Log to genuinely flat curves with lifted toe &amp; soft shoulder.</li>
+                  <li>Refreshed Settings gear &amp; manual Reset icons and added crisp haptic feedback across controls.</li>
                 </ul>
               </AccordionSection>
 

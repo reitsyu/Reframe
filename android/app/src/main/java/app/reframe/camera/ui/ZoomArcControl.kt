@@ -18,13 +18,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -239,9 +242,19 @@ fun ZoomControlDeck(
     val latestMaxEff by rememberUpdatedState(maxEff)
     val latestStops by rememberUpdatedState(stops)
     val latestFrontScale by rememberUpdatedState(frontVirtualWideScale)
-    val lastHapticStopIdx = remember { mutableIntStateOf(-1) }
-    var isDraggingPill by remember { mutableStateOf(false) }
-    var dragZoomAccum by remember { mutableFloatStateOf(effectiveZoom) }
+    val lastHapticStopIdx = remember(activeLens.key) { mutableIntStateOf(-1) }
+    var isDraggingPill by remember(activeLens.key) { mutableStateOf(false) }
+    var isDraggingArc by remember(activeLens.key) { mutableStateOf(false) }
+    var dragZoomAccum by remember(activeLens.key) { mutableFloatStateOf(effectiveZoom) }
+    var lastArcInteractMs by remember { mutableLongStateOf(0L) }
+
+    // Auto-hide the rotary zoom arc 1.8s after the user finishes zooming or stops interacting
+    LaunchedEffect(showArc, isDraggingPill, isDraggingArc, lastArcInteractMs) {
+        if (showArc && !isDraggingPill && !isDraggingArc) {
+            delay(1800L)
+            onToggleArc(false)
+        }
+    }
 
     val dispatchEffective: (Float) -> Unit = { desiredEff ->
         val lo = latestMinEff
@@ -308,7 +321,13 @@ fun ZoomControlDeck(
                 stops = stops,
                 accent = accent,
                 iconRotationDeg = iconRotationDeg,
+                activeLensKey = activeLens.key,
+                onDragStateChange = { active ->
+                    isDraggingArc = active
+                    lastArcInteractMs = System.nanoTime()
+                },
                 onScrubZoom = { z ->
+                    lastArcInteractMs = System.nanoTime()
                     dragZoomAccum = z
                     dispatchEffective(z)
                 },
@@ -328,18 +347,26 @@ fun ZoomControlDeck(
                         onDragStart = {
                             isDraggingPill = true
                             dragZoomAccum = latestEff
+                            lastArcInteractMs = System.nanoTime()
                             onToggleArc(true)
                         },
-                        onDragEnd = { isDraggingPill = false },
-                        onDragCancel = { isDraggingPill = false },
+                        onDragEnd = {
+                            isDraggingPill = false
+                            lastArcInteractMs = System.nanoTime()
+                        },
+                        onDragCancel = {
+                            isDraggingPill = false
+                            lastArcInteractMs = System.nanoTime()
+                        },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
+                            lastArcInteractMs = System.nanoTime()
                             val lo = latestMinEff.coerceAtLeast(0.45f)
                             val hi = latestMaxEff.coerceAtLeast(lo + 0.1f)
                             val logCurr = ln(dragZoomAccum.coerceIn(lo, hi))
                             val logMin = ln(lo)
                             val logMax = ln(hi)
-                            val nextLog = (logCurr + (dragAmount / 185f) * (logMax - logMin)).coerceIn(logMin, logMax)
+                            val nextLog = (logCurr + (dragAmount / 170f) * (logMax - logMin)).coerceIn(logMin, logMax)
                             val nextZ = kotlin.math.exp(nextLog.toDouble()).toFloat()
                             dragZoomAccum = nextZ
                             dispatchEffective(nextZ)
@@ -350,11 +377,22 @@ fun ZoomControlDeck(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            stops.forEach { stop ->
-                val active = abs(displayZoom - stop.effectiveZoom) < when {
-                    stop.effectiveZoom < 0.9f -> 0.11f
-                    stop.effectiveZoom < 1.5f -> 0.18f
-                    else -> 0.65f
+            // Pick strictly ONE closest stop index so two pills can NEVER turn active or duplicate labels (e.g. "0.8×" "0.8×")
+            val activeIdx = remember(stops, displayZoom) {
+                stops.indices.minByOrNull { idx ->
+                    abs(ln(displayZoom.coerceAtLeast(0.1f)) - ln(stops[idx].effectiveZoom.coerceAtLeast(0.1f)))
+                } ?: 0
+            }
+            val liveReadout = formatZoomReadout(displayZoom)
+            val otherLabels = remember(stops, activeIdx) {
+                stops.filterIndexed { i, _ -> i != activeIdx }.map { formatZoomReadout(it.effectiveZoom) }.toSet()
+            }
+            stops.forEachIndexed { idx, stop ->
+                val active = idx == activeIdx
+                val pillText = if (active) {
+                    if (liveReadout in otherLabels) formatZoomReadout(stop.effectiveZoom) else liveReadout
+                } else {
+                    stop.label
                 }
                 val scale by animateFloatAsState(
                     targetValue = if (active) 1.06f else 0.94f,
@@ -372,16 +410,18 @@ fun ZoomControlDeck(
                             indication = null
                         ) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            lastArcInteractMs = System.nanoTime()
                             if (active) {
                                 onToggleArc(!showArc)
                             } else {
+                                dragZoomAccum = stop.effectiveZoom
                                 onSelectStop(stop)
                             }
                         },
                     contentAlignment = Alignment.Center
                 ) {
                     BasicText(
-                        text = if (active) formatZoomReadout(displayZoom) else stop.label,
+                        text = pillText,
                         modifier = Modifier.graphicsLayer { rotationZ = iconRotationDeg },
                         style = TextStyle(
                             color = if (active) accent.primary else Color.White,
@@ -405,6 +445,8 @@ private fun RotaryArcDial(
     stops: List<ZoomStop>,
     accent: ReframeAccent,
     iconRotationDeg: Float,
+    activeLensKey: String,
+    onDragStateChange: (Boolean) -> Unit,
     onScrubZoom: (Float) -> Unit,
     onClose: () -> Unit
 ) {
@@ -417,8 +459,9 @@ private fun RotaryArcDial(
     val latestMin by rememberUpdatedState(minZoom)
     val latestMax by rememberUpdatedState(maxZoom)
     val latestOnScrub by rememberUpdatedState(onScrubZoom)
-    var localNorm by remember { mutableFloatStateOf(currNorm) }
-    var dragging by remember { mutableStateOf(false) }
+    val latestOnDragState by rememberUpdatedState(onDragStateChange)
+    var localNorm by remember(activeLensKey) { mutableFloatStateOf(currNorm) }
+    var dragging by remember(activeLensKey) { mutableStateOf(false) }
 
     val drawNorm = if (dragging) localNorm else currNorm
 
@@ -427,28 +470,36 @@ private fun RotaryArcDial(
             .fillMaxWidth()
             .height(148.dp)
             .padding(bottom = 52.dp)
-            .pointerInput(Unit) {
+            .pointerInput(activeLensKey) {
                 detectTapGestures { offset ->
                     val lo = latestMin.coerceAtLeast(0.4f)
                     val hi = latestMax.coerceAtLeast(lo + 0.1f)
-                    val norm = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    val z = (lo * (hi / lo).pow(norm)).coerceIn(lo, hi)
+                    val dxNorm = (offset.x - size.width / 2f) / (size.width * 0.62f)
+                    val targetNorm = (latestNorm + dxNorm).coerceIn(0f, 1f)
+                    val z = (lo * (hi / lo).pow(targetNorm)).coerceIn(lo, hi)
                     latestOnScrub(z)
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(activeLensKey) {
                 detectHorizontalDragGestures(
                     onDragStart = {
                         dragging = true
                         localNorm = latestNorm
+                        latestOnDragState(true)
                     },
-                    onDragEnd = { dragging = false },
-                    onDragCancel = { dragging = false },
+                    onDragEnd = {
+                        dragging = false
+                        latestOnDragState(false)
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        latestOnDragState(false)
+                    },
                     onHorizontalDrag = { change, dragAmount ->
                         change.consume()
                         val lo = latestMin.coerceAtLeast(0.4f)
                         val hi = latestMax.coerceAtLeast(lo + 0.1f)
-                        val deltaNorm = -(dragAmount / (size.width.toFloat() * 0.68f))
+                        val deltaNorm = -(dragAmount / (size.width.toFloat() * 0.56f))
                         localNorm = (localNorm + deltaNorm).coerceIn(0f, 1f)
                         val nextZoom = (lo * (hi / lo).pow(localNorm)).coerceIn(lo, hi)
                         latestOnScrub(nextZoom)

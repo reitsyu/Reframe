@@ -39,7 +39,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -163,6 +165,7 @@ fun SettingsSheet(
         mutableStateOf(if (initialVideoTab) SettingsTab.VIDEO else SettingsTab.PHOTO)
     }
     var showLensInfo by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
     val detectedCodecs = remember { Camera2Engine.detectSupportedVideoCodecs() }
     val effectiveCodec = remember(exposure.videoCodec, detectedCodecs) {
@@ -192,6 +195,7 @@ fun SettingsSheet(
         )
     }
     val toggleCard: (String) -> Unit = { key ->
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         expandedCards[key] = !(expandedCards[key] ?: false)
     }
 
@@ -235,6 +239,7 @@ fun SettingsSheet(
                     .background(SettingsColors.Surface)
                     .border(0.75.dp, SettingsColors.Border, CircleShape)
                     .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (showLensInfo) showLensInfo = false else onClose()
                     },
                 contentAlignment = Alignment.Center
@@ -252,7 +257,7 @@ fun SettingsSheet(
                     )
                 )
                 BasicText(
-                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.5",
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.6",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
                         fontFamily = FontFamily.Monospace,
@@ -270,7 +275,10 @@ fun SettingsSheet(
                         color = if (showLensInfo) accent.primary else SettingsColors.Border,
                         shape = CircleShape
                     )
-                    .clickable { showLensInfo = !showLensInfo },
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showLensInfo = !showLensInfo
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 InfoCircleIcon(
@@ -310,6 +318,7 @@ fun SettingsSheet(
                         .clip(RoundedCornerShape(9.dp))
                         .background(bg)
                         .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             showLensInfo = false
                             activeTab = tab
                         },
@@ -1311,7 +1320,10 @@ fun SettingsSheet(
                                         .height(38.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(accent.primary)
-                                        .clickable(onClick = onExportPreset),
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onExportPreset()
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     BasicText(
@@ -1330,7 +1342,10 @@ fun SettingsSheet(
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(SettingsColors.SurfaceElevated)
                                         .border(0.75.dp, SettingsColors.Border, RoundedCornerShape(8.dp))
-                                        .clickable(onClick = onImportPreset),
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onImportPreset()
+                                        },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     BasicText(
@@ -1350,7 +1365,10 @@ fun SettingsSheet(
                                     .height(34.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(Color(0x14FF453A))
-                                    .clickable(onClick = onResetDefaults),
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onResetDefaults()
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 BasicText(
@@ -1369,20 +1387,21 @@ fun SettingsSheet(
                             kind = BadgeKind.SPARK,
                             title = "What's new",
                             subtitle = "Highlights in this release",
-                            value = "v0.4.5",
+                            value = "v0.4.6",
                             expanded = expandedCards["gen_changelog"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,
                             onToggle = { toggleCard("gen_changelog") }
                         ) {
                             listOf(
-                                "Fixed Android Gradle 8.7 build failure (replaced localeFilters with resourceConfigurations)",
-                                "Added auto-detected Video encoder selector (Auto, HEVC, H.264, AV1 on Android 14+, MPEG-4 SP)",
-                                "Added Samsung Log (S-LOG) wide-dynamic-range tone curve for video",
-                                "Moved Face detection (Group selfie auto-wide) into the Photo tab",
-                                "Universal forward/backward JSON preset & backup compatibility across versions",
-                                "Preserved deterministic APK signing so updates install cleanly over previous builds",
-                                "Includes all v0.4.4 improvements: natural curves, Back navigation, live AE/AF & overlay tools"
+                                "Fixed duplicate zoom pills (0.8x/0.8x), auto-hide timer, and smoother rotary arc scrubbing",
+                                "Eliminated stale frozen lens frames on back zoom/lens switches",
+                                "Fixed Photo to Video viewfinder stretching by keeping TextureView buffer transforms live",
+                                "Rotated AE/AF lock banner, focus reticle, EV sun slider, and auto-wide pill with orientation",
+                                "Added multi-step MediaRecorder fallback chain for budget devices (e.g. Samsung A07)",
+                                "Fixed dark default Auto-ISO video preview by preferring variable AE FPS ranges in auto exposure",
+                                "Upgraded Flat, Direct Log, S-Log, and Samsung Log to genuinely flat curves with lifted toe & soft shoulder",
+                                "Refreshed Settings gear & manual Reset icons and added crisp haptic feedback across controls"
                             ).forEach { note ->
                                 Row(
                                     modifier = Modifier.padding(vertical = 3.dp),
@@ -1808,6 +1827,7 @@ private fun TonalSelectRow(
     accent: ReframeAccent,
     onClick: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1819,7 +1839,10 @@ private fun TonalSelectRow(
                 color = if (selected) accent.primary else Color.Transparent,
                 shape = RoundedCornerShape(10.dp)
             )
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(horizontal = 13.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -1867,6 +1890,7 @@ private fun TonalChip(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     Box(
         modifier = modifier
             .height(36.dp)
@@ -1878,7 +1902,10 @@ private fun TonalChip(
                     else -> SettingsColors.SurfaceElevated
                 }
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
         contentAlignment = Alignment.Center
     ) {
         BasicText(
@@ -1927,10 +1954,14 @@ private fun M3SwitchRow(
         label = "switchOffset"
     )
 
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onToggle)
+            .clickable(enabled = enabled) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggle()
+            }
             .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically

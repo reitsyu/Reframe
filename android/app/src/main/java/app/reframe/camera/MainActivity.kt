@@ -543,6 +543,7 @@ private fun ReframeCameraApp(
     val latestIsRecording by rememberUpdatedState(isRecording)
     val latestSelectedLens by rememberUpdatedState(selectedLens)
     val latestPhysicalOrientation by rememberUpdatedState(physicalOrientationDeg)
+    val latestPreviewBuf by rememberUpdatedState(previewBufferSize)
 
     // Wire hardware face detection count callback from Camera2Engine
     DisposableEffect(engine) {
@@ -721,7 +722,7 @@ private fun ReframeCameraApp(
                     hadPaused = true
                     if (latestIsRecording) {
                         isRecording = false
-                        engine.stopRecording(latestExposure, latestMode) { _, _, msg ->
+                        engine.stopRecording(latestExposure, latestMode, latestPreset) { _, _, msg ->
                             scope.launch {
                                 noticeText = msg
                                 refreshMedia()
@@ -883,13 +884,16 @@ private fun ReframeCameraApp(
                 }
             } else {
                 zoomAnimJob?.cancel()
-                val scaleHint = when {
-                    current == null -> 1f
-                    target.facing != current.facing -> 0.96f
-                    target.opticalMult < current.opticalMult -> 0.95f
-                    else -> 1.05f
+                showZoomArc = false
+                val isFacingFlip = current != null && target.facing != current.facing
+                if (isFacingFlip) {
+                    captureTransitionSnapshot(0.96f)
+                } else {
+                    // Never freeze a stale previous-lens frame over same-facing optical/zoom switches
+                    snapshotVisible = false
+                    awaitingNewLensFrame = false
+                    newLensFrameCount = 0
                 }
-                captureTransitionSnapshot(scaleHint)
                 exposure = baseUpdated.copy(zoomRatio = clampedLocal)
                 selectedLens = target
             }
@@ -898,7 +902,7 @@ private fun ReframeCameraApp(
     // Fallback safety so snapshot overlay never freezes over the live stream
     LaunchedEffect(snapshotVisible) {
         if (snapshotVisible) {
-            delay(260L)
+            delay(140L)
             snapshotVisible = false
             awaitingNewLensFrame = false
         } else if (transitionSnapshot != null) {
@@ -975,6 +979,26 @@ private fun ReframeCameraApp(
         exposure.photoAspect
     }
 
+    // Keep TextureView buffer & center-crop matrix synced immediately across Photo <-> Video & aspect changes
+    LaunchedEffect(previewBufferSize, viewfinderSize, activeAspect, mode) {
+        val tv = textureViewRef ?: return@LaunchedEffect
+        val w = if (viewfinderSize.width > 0) viewfinderSize.width else tv.width
+        val h = if (viewfinderSize.height > 0) viewfinderSize.height else tv.height
+        if (w <= 0 || h <= 0 || previewBufferSize.width <= 0 || previewBufferSize.height <= 0) return@LaunchedEffect
+        try {
+            tv.surfaceTexture?.setDefaultBufferSize(previewBufferSize.width, previewBufferSize.height)
+            configureTextureTransform(
+                textureView = tv,
+                viewWidth = w,
+                viewHeight = h,
+                bufferWidth = previewBufferSize.width,
+                bufferHeight = previewBufferSize.height
+            )
+        } catch (_: Throwable) {
+            // ignore transient surface race
+        }
+    }
+
     val useNativeHlgSession = mode == ReframeMode.VIDEO &&
         exposure.videoProfile == VideoProfile.HLG10 &&
         selectedLens?.supportsHlg10 == true
@@ -1038,7 +1062,7 @@ private fun ReframeCameraApp(
             if (latestMode == ReframeMode.VIDEO) {
                 if (latestIsRecording) {
                     isRecording = false
-                    engine.stopRecording(latestExposure, latestMode) { _, _, msg ->
+                    engine.stopRecording(latestExposure, latestMode, latestPreset) { _, _, msg ->
                         scope.launch {
                             noticeText = msg
                             refreshMedia()
@@ -1218,6 +1242,7 @@ private fun ReframeCameraApp(
                                 .clip(CircleShape)
                                 .background(ReframeColors.Circle)
                                 .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showFlashBar = false
                                     settingsOpenVideoTab = (mode == ReframeMode.VIDEO)
                                     showSettings = true
@@ -1289,6 +1314,7 @@ private fun ReframeCameraApp(
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(ReframeColors.Circle)
                                 .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showFlashBar = false
                                     settingsOpenVideoTab = (mode == ReframeMode.VIDEO)
                                     showSettings = true
@@ -1412,14 +1438,15 @@ private fun ReframeCameraApp(
                                             height: Int
                                         ) {
                                             try {
-                                                surface.setDefaultBufferSize(previewBufferSize.width, previewBufferSize.height)
+                                                val buf = latestPreviewBuf
+                                                surface.setDefaultBufferSize(buf.width, buf.height)
                                                 previewSurface = Surface(surface)
                                                 configureTextureTransform(
                                                     textureView = this@apply,
                                                     viewWidth = width,
                                                     viewHeight = height,
-                                                    bufferWidth = previewBufferSize.width,
-                                                    bufferHeight = previewBufferSize.height
+                                                    bufferWidth = buf.width,
+                                                    bufferHeight = buf.height
                                                 )
                                             } catch (e: Throwable) {
                                                 errorText = "Preview init failed: ${e.message}"
@@ -1432,12 +1459,14 @@ private fun ReframeCameraApp(
                                             height: Int
                                         ) {
                                             try {
+                                                val buf = latestPreviewBuf
+                                                surface.setDefaultBufferSize(buf.width, buf.height)
                                                 configureTextureTransform(
                                                     textureView = this@apply,
                                                     viewWidth = width,
                                                     viewHeight = height,
-                                                    bufferWidth = previewBufferSize.width,
-                                                    bufferHeight = previewBufferSize.height
+                                                    bufferWidth = buf.width,
+                                                    bufferHeight = buf.height
                                                 )
                                             } catch (_: Throwable) {
                                                 // ignore transient layout race
@@ -1455,6 +1484,24 @@ private fun ReframeCameraApp(
                                                 newLensFrameCount++
                                             }
                                         }
+                                    }
+                                }
+                            },
+                            update = { tv ->
+                                textureViewRef = tv
+                                val buf = latestPreviewBuf
+                                if (tv.width > 0 && tv.height > 0 && buf.width > 0 && buf.height > 0) {
+                                    try {
+                                        tv.surfaceTexture?.setDefaultBufferSize(buf.width, buf.height)
+                                        configureTextureTransform(
+                                            textureView = tv,
+                                            viewWidth = tv.width,
+                                            viewHeight = tv.height,
+                                            bufferWidth = buf.width,
+                                            bufferHeight = buf.height
+                                        )
+                                    } catch (_: Throwable) {
+                                        // ignore transient layout race
                                     }
                                 }
                             }
@@ -1510,9 +1557,11 @@ private fun ReframeCameraApp(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 12.dp)
+                                    .graphicsLayer { rotationZ = iconRotationDeg }
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(ReframeColors.Yellow)
                                     .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         focusLocked = false
                                         focusPoint = null
                                         val lens = activeLens
@@ -1539,6 +1588,7 @@ private fun ReframeCameraApp(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 12.dp)
+                                    .graphicsLayer { rotationZ = iconRotationDeg }
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(ReframeColors.Glass)
                                     .border(0.75.dp, accentTheme.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
@@ -1563,6 +1613,7 @@ private fun ReframeCameraApp(
                                 locked = focusLocked,
                                 containerSize = viewfinderSize,
                                 accent = accentTheme,
+                                iconRotationDeg = iconRotationDeg,
                                 evRatio = run {
                                     val span = (engine.evRange.upper - engine.evRange.lower).coerceAtLeast(1)
                                     (exposure.evStepIndex - engine.evRange.lower).toFloat() / span.toFloat()
@@ -1967,6 +2018,7 @@ private fun ReframeCameraApp(
                                 .border(0.75.dp, Color(0x38FFFFFF), RoundedCornerShape(8.dp))
                                 .graphicsLayer { rotationZ = iconRotationDeg }
                                 .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     openSystemGallery(
                                         context = context,
                                         latest = recentMedia.firstOrNull(),
@@ -2263,6 +2315,7 @@ private fun QuickToolTile(
     icon: @Composable (Color) -> Unit,
     onClick: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     val fg = if (active) accent.primary else Color.White
     Column(
         modifier = modifier
@@ -2274,7 +2327,10 @@ private fun QuickToolTile(
                 color = if (active) accent.primary.copy(alpha = 0.85f) else Color(0x1AFFFFFF),
                 shape = RoundedCornerShape(9.dp)
             )
-            .clickable(onClick = onClick)
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(horizontal = 4.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -2380,6 +2436,7 @@ private fun FocusReticleWithEv(
     locked: Boolean,
     containerSize: IntSize,
     accent: ReframeAccent,
+    iconRotationDeg: Float = 0f,
     evRatio: Float,
     onDragEvDelta: (Float) -> Unit,
     onTimeout: () -> Unit
@@ -2398,6 +2455,7 @@ private fun FocusReticleWithEv(
     Row(
         modifier = Modifier
             .offset { IntOffset(leftPx, topPx) }
+            .graphicsLayer { rotationZ = iconRotationDeg }
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()

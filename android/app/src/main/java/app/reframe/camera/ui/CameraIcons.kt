@@ -163,22 +163,39 @@ fun SunIcon(modifier: Modifier, color: Color) {
 fun SettingsGearIcon(modifier: Modifier, color: Color) {
     Canvas(modifier = modifier) {
         val w = size.width
-        val c = Offset(w / 2f, size.height / 2f)
-        val s = w * 0.08f
-        drawCircle(color = color, radius = w * 0.24f, center = c, style = Stroke(width = s))
-        drawCircle(color = color, radius = w * 0.09f, center = c)
-        for (i in 0 until 8) {
-            val angle = i * (PI / 4.0)
-            val start = Offset(
-                c.x + (cos(angle) * w * 0.28f).toFloat(),
-                c.y + (sin(angle) * w * 0.28f).toFloat()
-            )
-            val end = Offset(
-                c.x + (cos(angle) * w * 0.40f).toFloat(),
-                c.y + (sin(angle) * w * 0.40f).toFloat()
-            )
-            drawLine(color, start, end, s, StrokeCap.Round)
+        val cx = w / 2f
+        val cy = size.height / 2f
+        val s = w * 0.085f
+        val teeth = 8
+        val outerR = w * 0.41f
+        val innerR = w * 0.305f
+        val step = (2.0 * PI) / teeth
+        val path = Path()
+        for (i in 0 until teeth) {
+            val a0 = i * step - step * 0.22
+            val a1 = i * step - step * 0.12
+            val a2 = i * step + step * 0.12
+            val a3 = i * step + step * 0.22
+            val a4 = i * step + step * 0.50
+            val p0x = cx + (cos(a0) * innerR).toFloat()
+            val p0y = cy + (sin(a0) * innerR).toFloat()
+            val p1x = cx + (cos(a1) * outerR).toFloat()
+            val p1y = cy + (sin(a1) * outerR).toFloat()
+            val p2x = cx + (cos(a2) * outerR).toFloat()
+            val p2y = cy + (sin(a2) * outerR).toFloat()
+            val p3x = cx + (cos(a3) * innerR).toFloat()
+            val p3y = cy + (sin(a3) * innerR).toFloat()
+            val p4x = cx + (cos(a4) * innerR).toFloat()
+            val p4y = cy + (sin(a4) * innerR).toFloat()
+            if (i == 0) path.moveTo(p0x, p0y) else path.lineTo(p0x, p0y)
+            path.lineTo(p1x, p1y)
+            path.lineTo(p2x, p2y)
+            path.lineTo(p3x, p3y)
+            path.lineTo(p4x, p4y)
         }
+        path.close()
+        drawPath(path, color = color, style = Stroke(width = s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawCircle(color = color, radius = w * 0.14f, center = Offset(cx, cy), style = Stroke(width = s))
     }
 }
 
@@ -229,22 +246,25 @@ fun ResetIcon(modifier: Modifier, color: Color) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val s = w * 0.085f
+        val s = w * 0.095f
+        // Smooth counter-clockwise circular arrow ending at top-left
         drawArc(
             color = color,
-            startAngle = -55f,
-            sweepAngle = 285f,
+            startAngle = -140f,
+            sweepAngle = 280f,
             useCenter = false,
-            topLeft = Offset(w * 0.20f, h * 0.20f),
-            size = Size(w * 0.60f, h * 0.60f),
+            topLeft = Offset(w * 0.18f, h * 0.18f),
+            size = Size(w * 0.64f, h * 0.64f),
             style = Stroke(width = s, cap = StrokeCap.Round)
         )
-        val arrow = Path().apply {
-            moveTo(w * 0.56f, h * 0.11f)
-            lineTo(w * 0.68f, h * 0.23f)
-            lineTo(w * 0.52f, h * 0.30f)
+        // Filled arrowhead pointing smoothly counter-clockwise along the arc tangent
+        val head = Path().apply {
+            moveTo(w * 0.19f, h * 0.12f)
+            lineTo(w * 0.22f, h * 0.36f)
+            lineTo(w * 0.42f, h * 0.26f)
+            close()
         }
-        drawPath(arrow, color, style = Stroke(width = s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(head, color = color)
     }
 }
 
