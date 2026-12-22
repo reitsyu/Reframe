@@ -326,6 +326,7 @@ export const DEFAULT_SETTINGS: CameraSettings = {
   noiseReduction: 'LOW',
   sharpening: 'OFF',
   oisMode: 'OPTICAL',
+  animationsEnabled: true,
   useLiveCamera: false,
   sampleSceneId: 'street-rain',
 };

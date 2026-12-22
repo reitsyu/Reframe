@@ -14,7 +14,7 @@ export function DialStrip({ activeDial, settings, onUpdate, onClose }: DialStrip
   const isCinemaMode = settings.mode === 'VIDEO' || settings.mode === 'MCRAW';
 
   return (
-    <div className="flex flex-col border-t border-white/12 bg-[#0d0d10]/95 backdrop-blur-md">
+    <div className="animate-dial-reveal flex flex-col border-t border-white/10 bg-[#0b0b0e]/92 backdrop-blur-md">
       {/* Header row with Auto/Manual toggle and close */}
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-white/8">
         <div className="flex items-center gap-3">

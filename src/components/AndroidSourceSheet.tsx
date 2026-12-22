@@ -5,6 +5,7 @@ import openGateRaw from '../../android/app/src/main/java/app/reframe/camera/engi
 import mainActivityRaw from '../../android/app/src/main/java/app/reframe/camera/MainActivity.kt?raw';
 import manifestRaw from '../../android/app/src/main/AndroidManifest.xml?raw';
 import gradleRaw from '../../android/app/build.gradle.kts?raw';
+import gradlePropsRaw from '../../android/gradle.properties?raw';
 import workflowRaw from '../../.github/workflows/android-build.yml?raw';
 
 interface SourceTab {
@@ -49,14 +50,21 @@ const SOURCE_TABS: SourceTab[] = [
     label: 'build.gradle.kts',
     path: 'android/app/build.gradle.kts',
     content: gradleRaw,
-    note: 'Targets SDK 35 (minSdk 28) with zero Material 3 dependency.',
+    note: 'Targets SDK 35 (minSdk 28) with compilerOptions JVM 17 and zero Material 3 dependency.',
+  },
+  {
+    id: 'gradle-props',
+    label: 'gradle.properties',
+    path: 'android/gradle.properties',
+    content: gradlePropsRaw,
+    note: 'Enables android.useAndroidX=true to fix the :app:checkDebugAarMetadata GitHub Actions build error.',
   },
   {
     id: 'ci',
     label: 'android-build.yml',
     path: '.github/workflows/android-build.yml',
     content: workflowRaw,
-    note: 'GitHub Actions workflow that builds and uploads reframe-debug-apk automatically when pushed to GitHub.',
+    note: 'GitHub Actions workflow pinned to Gradle 8.11.1 for AGP 8.7.2 compatibility.',
   },
 ];
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CameraSettings, OpenGatePreset, SampleScene } from '../types/camera';
+import { CameraSettings, DetectedWebLens, LensOption, OpenGatePreset, SampleScene } from '../types/camera';
 import { GUIDE_RATIOS } from '../data/presets';
 import {
   buildOpticalFilter,
@@ -15,6 +15,12 @@ interface ViewfinderProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   liveReady: boolean;
   liveError: string | null;
+  mirrorFront: boolean;
+  detectedLenses: DetectedWebLens[];
+  selectedDeviceId: string | null;
+  presetLenses: LensOption[];
+  onSelectDetectedLens: (lens: DetectedWebLens) => void;
+  onSelectPresetLens: (lensId: string) => void;
   recording: boolean;
   recordElapsed: number;
   shutterPulse: number;
@@ -34,6 +40,12 @@ export function Viewfinder({
   videoRef,
   liveReady,
   liveError,
+  mirrorFront,
+  detectedLenses,
+  selectedDeviceId,
+  presetLenses,
+  onSelectDetectedLens,
+  onSelectPresetLens,
   recording,
   recordElapsed,
   shutterPulse,
@@ -234,10 +246,10 @@ export function Viewfinder({
         {/* Optical Sensor Image or Live Video Stream */}
         <div
           style={{
-            transform: `scale(${zoomScale}) scaleX(${anamorphicScaleX})`,
+            transform: `scale(${zoomScale}) scaleX(${mirrorFront ? -anamorphicScaleX : anamorphicScaleX})`,
             filter: filterCss,
           }}
-          className="absolute inset-0 transition-transform duration-200 ease-out"
+          className="absolute inset-0 transition-transform duration-250 reframe-ease"
         >
           {settings.useLiveCamera ? (
             <video
@@ -417,24 +429,24 @@ export function Viewfinder({
           </div>
         )}
 
-        {/* Tap-to-Focus / Expose Optical Reticle */}
+        {/* Tap-to-Focus / Expose Apple-inspired Reticle */}
         {reticle && (
           <div
             style={{
               left: `${reticle.x * 100}%`,
               top: `${reticle.y * 100}%`,
             }}
-            className={`pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 transition-opacity duration-300 ${
+            className={`pointer-events-none absolute z-20 animate-focus-lock transition-opacity duration-200 ${
               reticle.active ? 'opacity-100' : 'opacity-45'
             }`}
           >
-            <div
-              className={`relative h-12 w-12 border ${
-                settings.aeLocked ? 'border-[#e5a93c]' : 'border-white/90'
-              }`}
-            >
-              <span className="absolute -top-4 left-0 font-mono text-[9px] tracking-[0.06em] text-white/90 bg-black/60 px-1">
-                {settings.aeLocked ? 'AE/AF L' : settings.afManual ? 'MF' : 'AF-S'}
+            <div className="relative h-14 w-14 border border-[#ffd60a]">
+              <span className="absolute left-1/2 top-0 h-1.5 w-px -translate-x-1/2 bg-[#ffd60a]" />
+              <span className="absolute left-1/2 bottom-0 h-1.5 w-px -translate-x-1/2 bg-[#ffd60a]" />
+              <span className="absolute top-1/2 left-0 w-1.5 h-px -translate-y-1/2 bg-[#ffd60a]" />
+              <span className="absolute top-1/2 right-0 w-1.5 h-px -translate-y-1/2 bg-[#ffd60a]" />
+              <span className="absolute -top-4 left-0 font-mono text-[9px] tracking-[0.06em] text-[#ffd60a] bg-black/55 px-1">
+                {settings.aeLocked ? 'AE/AF LOCK' : settings.afManual ? 'MF' : 'AF'}
               </span>
             </div>
           </div>
@@ -520,6 +532,50 @@ export function Viewfinder({
             </div>
           </div>
         )}
+
+        {/* Floating Apple-style Multi-Lens Zoom Switcher */}
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute bottom-2.5 left-1/2 z-20 -translate-x-1/2 flex items-center gap-0.5 rounded-full bg-black/52 backdrop-blur-md px-1.5 py-1 border border-white/10"
+        >
+          {settings.useLiveCamera && detectedLenses.length > 0
+            ? detectedLenses.map((lens) => {
+                const active = selectedDeviceId === lens.deviceId;
+                return (
+                  <button
+                    key={lens.deviceId}
+                    type="button"
+                    title={lens.label}
+                    onClick={() => onSelectDetectedLens(lens)}
+                    className={`flex h-7 min-w-[30px] px-1.5 items-center justify-center rounded-full font-mono text-[10px] transition-all duration-150 reframe-ease ${
+                      active
+                        ? 'bg-white/20 text-[#ffd60a] font-semibold scale-105'
+                        : 'text-white/80 hover:text-white scale-95'
+                    }`}
+                  >
+                    {lens.shortLabel}
+                  </button>
+                );
+              })
+            : presetLenses.map((lens) => {
+                const active = settings.lensId === lens.id;
+                return (
+                  <button
+                    key={lens.id}
+                    type="button"
+                    title={`${lens.focalMm} · ${lens.sensorName}`}
+                    onClick={() => onSelectPresetLens(lens.id)}
+                    className={`flex h-7 min-w-[30px] px-1.5 items-center justify-center rounded-full font-mono text-[10px] transition-all duration-150 reframe-ease ${
+                      active
+                        ? 'bg-white/20 text-[#ffd60a] font-semibold scale-105'
+                        : 'text-white/80 hover:text-white scale-95'
+                    }`}
+                  >
+                    {active ? lens.label : lens.label.replace('×', '')}
+                  </button>
+                );
+              })}
+        </div>
 
         {/* Bottom-left live Histogram / Waveform monitor */}
         <div

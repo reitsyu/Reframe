@@ -9,13 +9,13 @@ import {
   Monitor,
   SlidersHorizontal,
   Smartphone,
-  Square,
   Unlock,
 } from 'lucide-react';
 import {
   CameraSettings,
   CaptureMode,
   CapturedItem,
+  DetectedWebLens,
   DialParameter,
   OrientationLayout,
   ScopeMode,
@@ -82,6 +82,8 @@ export default function App() {
   const [shutterPulse, setShutterPulse] = useState(0);
   const [liveReady, setLiveReady] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
+  const [detectedLenses, setDetectedLenses] = useState<DetectedWebLens[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
   const [audioLevels, setAudioLevels] = useState<number[]>([22, 18]);
   const [tiltDeg, setTiltDeg] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
@@ -186,37 +188,109 @@ export default function App() {
     setLiveError(null);
   }, []);
 
-  // Start real webcam / Android Chrome camera stream
-  const startLiveStream = useCallback(async () => {
-    stopLiveStream();
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setLiveError('This browser does not expose camera capture APIs.');
-      return;
-    }
+  // Enumerate ALL video input lenses after camera permission is granted
+  const refreshDetectedLenses = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: activePreset.width },
-          height: { ideal: activePreset.height },
-        },
-        audio: settings.mode === 'VIDEO' || settings.mode === 'MCRAW',
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = all.filter((d) => d.kind === 'videoinput');
+      if (videoInputs.length === 0) return;
+
+      let backCounter = 0;
+      const mapped: DetectedWebLens[] = videoInputs.map((dev, idx) => {
+        const rawLabel = dev.label || `Camera ${idx + 1}`;
+        const lower = rawLabel.toLowerCase();
+        const isFront =
+          lower.includes('front') ||
+          lower.includes('selfie') ||
+          lower.includes('user') ||
+          lower.includes('facing front');
+
+        let shortLabel = isFront ? 'F' : `${backCounter === 0 ? '1' : backCounter + 1}×`;
+        if (lower.includes('ultra') || lower.includes('0.5') || lower.includes('0.6')) {
+          shortLabel = '0.5×';
+        } else if (lower.includes('tele') || lower.includes('periscope')) {
+          shortLabel = '3×';
+        } else if (lower.includes('wide') && !isFront) {
+          shortLabel = '1×';
+        } else if (!isFront) {
+          backCounter++;
+        }
+
+        return {
+          deviceId: dev.deviceId,
+          label: rawLabel,
+          shortLabel,
+          isFront,
+        };
       });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => undefined);
-      }
-      setLiveReady(true);
-      setLiveError(null);
-      showToast('Live camera active');
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Camera permission was denied or unavailable.';
-      setLiveError(msg);
-      setLiveReady(false);
+
+      setDetectedLenses(mapped);
+      setSelectedDeviceId((prev) =>
+        prev && mapped.some((l) => l.deviceId === prev)
+          ? prev
+          : (mapped.find((l) => !l.isFront && l.shortLabel === '1×')?.deviceId ??
+              mapped.find((l) => !l.isFront)?.deviceId ??
+              mapped[0].deviceId),
+      );
+    } catch {
+      // ignore enumeration errors
     }
-  }, [activePreset.height, activePreset.width, settings.mode, showToast, stopLiveStream]);
+  }, []);
+
+  // Start real webcam / Android Chrome multi-lens camera stream
+  const startLiveStream = useCallback(
+    async (explicitDeviceId?: string) => {
+      stopLiveStream();
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setLiveError('This browser does not expose camera capture APIs.');
+        return;
+      }
+      const targetId = explicitDeviceId ?? selectedDeviceId;
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: targetId
+            ? {
+                deviceId: { exact: targetId },
+                width: { ideal: activePreset.width },
+                height: { ideal: activePreset.height },
+              }
+            : {
+                facingMode: { ideal: 'environment' },
+                width: { ideal: activePreset.width },
+                height: { ideal: activePreset.height },
+              },
+          audio: settings.mode === 'VIDEO' || settings.mode === 'MCRAW',
+        });
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => undefined);
+        }
+        const activeTrack = stream.getVideoTracks()[0];
+        const trackDeviceId = activeTrack?.getSettings()?.deviceId;
+        if (trackDeviceId) setSelectedDeviceId(trackDeviceId);
+        setLiveReady(true);
+        setLiveError(null);
+        await refreshDetectedLenses();
+        showToast(explicitDeviceId ? 'Switched lens' : 'Live camera active');
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Camera permission was denied or unavailable.';
+        setLiveError(msg);
+        setLiveReady(false);
+      }
+    },
+    [
+      activePreset.height,
+      activePreset.width,
+      refreshDetectedLenses,
+      selectedDeviceId,
+      settings.mode,
+      showToast,
+      stopLiveStream,
+    ],
+  );
 
   useEffect(() => {
     if (settings.useLiveCamera) {
@@ -225,7 +299,7 @@ export default function App() {
       stopLiveStream();
     }
     return () => stopLiveStream();
-  }, [settings.useLiveCamera, startLiveStream, stopLiveStream]);
+  }, [settings.useLiveCamera, stopLiveStream]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Real audio meter via Web Audio when live mic is present, subtle floor otherwise
   useEffect(() => {
@@ -506,11 +580,23 @@ export default function App() {
 
   const isVideoMode = settings.mode === 'VIDEO' || settings.mode === 'MCRAW';
   const latestThumb = gallery[0]?.dataUrl ?? null;
+  const activeWebLens = detectedLenses.find((l) => l.deviceId === selectedDeviceId) ?? null;
+  const mirrorFront = Boolean(settings.useLiveCamera && activeWebLens?.isFront);
+
+  const handleSelectDetectedLens = (lens: DetectedWebLens) => {
+    setSelectedDeviceId(lens.deviceId);
+    if (settings.useLiveCamera) {
+      void startLiveStream(lens.deviceId);
+    }
+  };
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[#08080a] text-[#f2f2f3]">
-      {/* Top Instrument Bar */}
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#0d0d10] px-3 lg:px-4">
+    <div
+      data-motion={settings.animationsEnabled ? 'on' : 'off'}
+      className="flex h-full w-full flex-col overflow-hidden bg-[#000000] text-[#f5f5f7]"
+    >
+      {/* Top Instrument Bar (Apple Camera inspired frosted obsidian) */}
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-white/8 bg-[#0c0c0e]/88 backdrop-blur-md px-3 lg:px-4">
         {/* Left: Wordmark + Source toggle */}
         <div className="flex items-center gap-3 min-w-0">
           <span className="font-display text-lg font-semibold tracking-[0.06em] text-[#f2f2f3] whitespace-nowrap shrink-0">
@@ -577,8 +663,21 @@ export default function App() {
           <SlidersHorizontal className="h-3 w-3 text-[#8a8a94]" />
         </button>
 
-        {/* Right: Orientation switcher + Android Camera2 source */}
+        {/* Right: Motion toggle + Orientation switcher + Android Camera2 source */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            title="Toggle smooth UI animations"
+            onClick={() => updateSettings({ animationsEnabled: !settings.animationsEnabled })}
+            className={`flex h-7 items-center px-2 border text-[10px] font-mono transition-colors whitespace-nowrap ${
+              settings.animationsEnabled
+                ? 'border-white/14 text-[#f5f5f7] bg-white/8 hover:border-[#ffd60a]/60'
+                : 'border-white/8 text-[#787882] hover:text-white'
+            }`}
+          >
+            {settings.animationsEnabled ? 'Motion' : 'Static'}
+          </button>
+
           <div className="flex items-center border border-white/10">
             {(
               [
@@ -705,6 +804,12 @@ export default function App() {
                 videoRef={videoRef}
                 liveReady={liveReady}
                 liveError={liveError}
+                mirrorFront={mirrorFront}
+                detectedLenses={detectedLenses}
+                selectedDeviceId={selectedDeviceId}
+                presetLenses={LENS_OPTIONS}
+                onSelectDetectedLens={handleSelectDetectedLens}
+                onSelectPresetLens={(id) => updateSettings({ lensId: id })}
                 recording={recording}
                 recordElapsed={recordElapsed}
                 shutterPulse={shutterPulse}
@@ -755,23 +860,17 @@ export default function App() {
                   type="button"
                   onClick={handleShutterAction}
                   aria-label={isVideoMode ? (recording ? 'Stop recording' : 'Start recording') : 'Capture frame'}
-                  className={`flex h-[64px] w-[64px] items-center justify-center border-2 transition-transform active:scale-95 ${
-                    isVideoMode
-                      ? recording
-                        ? 'border-[#dc3b3b]'
-                        : 'border-[#f2f2f3]/80 hover:border-[#dc3b3b]'
-                      : 'border-[#f2f2f3]/85 hover:border-[#e5a93c]'
-                  }`}
+                  className="flex h-[68px] w-[68px] items-center justify-center rounded-full border-[3px] border-[#f5f5f7]/90 p-1.5 transition-transform duration-150 reframe-ease active:scale-92"
                 >
-                  {isVideoMode ? (
-                    recording ? (
-                      <Square className="h-6 w-6 fill-[#dc3b3b] text-[#dc3b3b]" />
-                    ) : (
-                      <span className="h-10 w-10 rounded-full bg-[#dc3b3b]" />
-                    )
-                  ) : (
-                    <span className="h-11 w-11 rounded-full bg-[#f2f2f3]" />
-                  )}
+                  <span
+                    className={`h-full w-full transition-all duration-180 reframe-ease ${
+                      isVideoMode
+                        ? recording
+                          ? 'bg-[#ff3b30] rounded-[7px] scale-[0.52]'
+                          : 'bg-[#ff3b30] rounded-full scale-100'
+                        : 'bg-[#f5f5f7] rounded-full scale-100'
+                    }`}
+                  />
                 </button>
 
                 <button
@@ -972,6 +1071,12 @@ export default function App() {
                 videoRef={videoRef}
                 liveReady={liveReady}
                 liveError={liveError}
+                mirrorFront={mirrorFront}
+                detectedLenses={detectedLenses}
+                selectedDeviceId={selectedDeviceId}
+                presetLenses={LENS_OPTIONS}
+                onSelectDetectedLens={handleSelectDetectedLens}
+                onSelectPresetLens={(id) => updateSettings({ lensId: id })}
                 recording={recording}
                 recordElapsed={recordElapsed}
                 shutterPulse={shutterPulse}
@@ -1170,23 +1275,17 @@ export default function App() {
                   type="button"
                   onClick={handleShutterAction}
                   aria-label={isVideoMode ? (recording ? 'Stop recording' : 'Start recording') : 'Capture frame'}
-                  className={`flex h-[64px] w-[64px] items-center justify-center border-2 transition-transform active:scale-95 ${
-                    isVideoMode
-                      ? recording
-                        ? 'border-[#dc3b3b]'
-                        : 'border-[#f2f2f3]/80'
-                      : 'border-[#f2f2f3]/85'
-                  }`}
+                  className="flex h-[68px] w-[68px] items-center justify-center rounded-full border-[3px] border-[#f5f5f7]/90 p-1.5 transition-transform duration-150 reframe-ease active:scale-92"
                 >
-                  {isVideoMode ? (
-                    recording ? (
-                      <Square className="h-6 w-6 fill-[#dc3b3b] text-[#dc3b3b]" />
-                    ) : (
-                      <span className="h-10 w-10 rounded-full bg-[#dc3b3b]" />
-                    )
-                  ) : (
-                    <span className="h-11 w-11 rounded-full bg-[#f2f2f3]" />
-                  )}
+                  <span
+                    className={`h-full w-full transition-all duration-180 reframe-ease ${
+                      isVideoMode
+                        ? recording
+                          ? 'bg-[#ff3b30] rounded-[7px] scale-[0.52]'
+                          : 'bg-[#ff3b30] rounded-full scale-100'
+                        : 'bg-[#f5f5f7] rounded-full scale-100'
+                    }`}
+                  />
                 </button>
 
                 <button

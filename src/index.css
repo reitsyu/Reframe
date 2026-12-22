@@ -6,17 +6,17 @@
   --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 
-  --color-chassis: #08080a;
-  --color-deck: #101013;
-  --color-bezel: #16161b;
-  --color-hairline: rgba(255, 255, 255, 0.09);
-  --color-hairline-strong: rgba(255, 255, 255, 0.18);
-  --color-ink: #f2f2f3;
-  --color-ink-muted: #9a9aa4;
-  --color-ink-dim: #64646e;
-  --color-amber-opt: #e5a93c;
-  --color-tally: #dc3b3b;
-  --color-peaking: #3be87a;
+  --color-chassis: #000000;
+  --color-deck: #0c0c0e;
+  --color-bezel: #151518;
+  --color-hairline: rgba(255, 255, 255, 0.08);
+  --color-hairline-strong: rgba(255, 255, 255, 0.16);
+  --color-ink: #f5f5f7;
+  --color-ink-muted: #9e9ea7;
+  --color-ink-dim: #666670;
+  --color-amber-opt: #ffd60a;
+  --color-tally: #ff3b30;
+  --color-peaking: #30d158;
 }
 
 @layer base {
@@ -26,8 +26,8 @@
     height: 100%;
     width: 100%;
     overflow: hidden;
-    background-color: #08080a;
-    color: #f2f2f3;
+    background-color: #000000;
+    color: #f5f5f7;
     font-family: var(--font-sans);
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
@@ -39,7 +39,65 @@
   }
 }
 
-/* Precision anodized hairline scrollbars */
+/* Smooth Apple-camera-inspired compositor-only animations (lightweight) */
+.reframe-ease {
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes shutter-blink {
+  0% {
+    opacity: 0.62;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes focus-lock {
+  0% {
+    transform: translate(-50%, -50%) scale(1.28);
+    opacity: 0.4;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes dial-reveal {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-shutter {
+  animation: shutter-blink 150ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-focus-lock {
+  animation: focus-lock 190ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-dial-reveal {
+  animation: dial-reveal 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Motion Off switch: instant response, zero transitions or keyframes */
+[data-motion="off"],
+[data-motion="off"] *,
+[data-motion="off"] *::before,
+[data-motion="off"] *::after {
+  transition-duration: 0ms !important;
+  animation-duration: 0ms !important;
+  animation-iteration-count: 1 !important;
+}
+
+/* Clean scrollbars */
 .reframe-scroll::-webkit-scrollbar {
   width: 5px;
   height: 5px;
@@ -51,14 +109,9 @@
 
 .reframe-scroll::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.16);
-  border-radius: 1px;
+  border-radius: 999px;
 }
 
-.reframe-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
-}
-
-/* Hide scrollbars for horizontal tactile dials */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -68,33 +121,11 @@
   scrollbar-width: none;
 }
 
-/* Shutter flash animation (compositor-only opacity) */
-@keyframes shutter-blink {
-  0% {
-    opacity: 0.72;
-  }
-  100% {
-    opacity: 0;
-  }
-}
-
-.animate-shutter {
-  animation: shutter-blink 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-/* Diagonal hatch pattern for subtle zebra indicator swatch */
-.zebra-swatch {
-  background-image: repeating-linear-gradient(
-    -45deg,
-    rgba(255, 255, 255, 0.9),
-    rgba(255, 255, 255, 0.9) 2px,
-    transparent 2px,
-    transparent 5px
-  );
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .animate-shutter {
-    animation-duration: 1ms;
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
   }
 }

@@ -121,9 +121,17 @@ export interface CameraSettings {
   noiseReduction: 'OFF' | 'LOW' | 'DAILY';
   sharpening: 'OFF' | 'LOW' | 'NATURAL';
   oisMode: 'OFF' | 'OPTICAL' | 'LOCKED';
-  // Source
+  // Motion & Source
+  animationsEnabled: boolean;
   useLiveCamera: boolean;
   sampleSceneId: string;
+}
+
+export interface DetectedWebLens {
+  deviceId: string;
+  label: string;
+  shortLabel: string;
+  isFront: boolean;
 }
 
 export interface CapturedItem {
