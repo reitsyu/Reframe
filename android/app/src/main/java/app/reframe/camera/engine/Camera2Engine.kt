@@ -11,11 +11,16 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.ImageReader
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import app.reframe.camera.storage.MediaStorage
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -33,6 +38,10 @@ data class DetectedLens(
     val eq35mm: Int,
     val aperture: Float,
     val zoomLabel: String,
+    val sensorOrientation: Int,
+    val minZoom: Float,
+    val maxZoom: Float,
+    val supportedFps: List<Int>,
     val supportsRaw: Boolean,
     val supportsManualSensor: Boolean,
     val supportsManualFocus: Boolean,
@@ -41,6 +50,7 @@ data class DetectedLens(
     val supportsOis: Boolean,
     val supportsFlash: Boolean,
     val maxOpenGateSize: Size,
+    val maxStillSize: Size,
     val activeArraySize: Size,
     val hardwareLevelLabel: String
 )
@@ -51,24 +61,25 @@ data class ManualExposureState(
     val shutterAngleDeg: Float = 180f,
     val shutterSpeedDenom: Int = 48,
     val shutterAuto: Boolean = true,
-    val fps: Float = 24f,
-    val evCompensation: Int = 0,
+    val fps: Int = 30,
+    val evStepIndex: Int = 0,
     val kelvin: Int = 5200,
     val tint: Int = 0,
     val wbAuto: Boolean = true,
     val focusDistanceNormalized: Float = 0.65f,
     val manualFocus: Boolean = false,
     val aeLocked: Boolean = false,
-    val flashOn: Boolean = false,
+    val flashMode: Int = 0, // 0=Off, 1=Auto, 2=On/Torch
+    val zoomRatio: Float = 1f,
     val noiseReductionOff: Boolean = false,
     val edgeSharpeningOff: Boolean = true,
     val oisEnabled: Boolean = true
 )
 
 /**
- * Core Camera2 engine targeting FULL/LEVEL_3 hardware devices.
- * Enumerates every logical and physical camera lens on the device and exposes exact
- * per-lens capability flags so unsupported settings can be hidden or grayed out cleanly.
+ * Full native Camera2 engine for Reframe.
+ * Handles multi-lens discovery, smooth optical/digital zoom, upright sensor orientation,
+ * manual controls, real JPEG/DNG still capture, and real Open Gate MP4 recording.
  */
 class Camera2Engine(private val context: Context) {
 
@@ -80,14 +91,29 @@ class Camera2Engine(private val context: Context) {
     private var captureSession: CameraCaptureSession? = null
     private var characteristics: CameraCharacteristics? = null
     private var previewRequestBuilder: CaptureRequest.Builder? = null
-    private var rawImageReader: ImageReader? = null
+    private var jpegReader: ImageReader? = null
+    private var rawReader: ImageReader? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var tempVideoFile: File? = null
     private var currentActiveRect: Rect? = null
+    private var currentPreviewSurface: Surface? = null
+    private var currentLens: DetectedLens? = null
+    private var isRecordingVideo: Boolean = false
+
+    @Volatile
+    private var onCaptureSavedCallback: ((Uri, Boolean, String) -> Unit)? = null
+    @Volatile
+    private var pendingRawCaptureResult: TotalCaptureResult? = null
+    @Volatile
+    private var pendingRawImage: android.media.Image? = null
 
     var activeArraySize: Size = Size(4000, 3000)
         private set
     var isoRange: Range<Int> = Range(50, 6400)
         private set
     var evRange: Range<Int> = Range(-6, 6)
+        private set
+    var evStep: Float = 1f / 3f
         private set
     var minFocusDistance: Float = 0f
         private set
@@ -111,6 +137,21 @@ class Camera2Engine(private val context: Context) {
     }
 
     fun closeCamera() {
+        if (isRecordingVideo) {
+            try {
+                mediaRecorder?.stop()
+            } catch (_: Exception) {
+                // ignore
+            }
+            isRecordingVideo = false
+        }
+        try {
+            mediaRecorder?.release()
+        } catch (_: Exception) {
+            // ignore
+        }
+        mediaRecorder = null
+
         try {
             captureSession?.stopRepeating()
         } catch (_: Exception) {
@@ -120,14 +161,23 @@ class Camera2Engine(private val context: Context) {
         captureSession = null
         cameraDevice?.close()
         cameraDevice = null
-        rawImageReader?.close()
-        rawImageReader = null
+        jpegReader?.close()
+        jpegReader = null
+        rawReader?.close()
+        rawReader = null
+        pendingRawImage?.close()
+        pendingRawImage = null
+        pendingRawCaptureResult = null
         previewRequestBuilder = null
     }
 
+    /**
+     * Enumerates ALL accessible lenses across both standalone camera IDs and physical
+     * multi-camera sub-devices, deduplicating only exact identical optical signatures.
+     */
     fun detectAllLenses(): List<DetectedLens> {
-        val rawDiscovered = mutableListOf<DetectedLens>()
-        val seenSignatures = mutableSetOf<String>()
+        val discovered = mutableListOf<DetectedLens>()
+        val seenKeys = mutableSetOf<String>()
 
         for (logicalId in cameraManager.cameraIdList) {
             val logicalChars = try {
@@ -135,63 +185,67 @@ class Camera2Engine(private val context: Context) {
             } catch (_: Exception) {
                 continue
             }
-
             val facing = logicalChars.get(CameraCharacteristics.LENS_FACING) ?: continue
             val physicalIds = logicalChars.physicalCameraIds
 
-            if (physicalIds.isNotEmpty()) {
-                for (physId in physicalIds) {
-                    val physChars = try {
-                        cameraManager.getCameraCharacteristics(physId)
-                    } catch (_: Exception) {
-                        continue
-                    }
-                    val lens = buildLensDescriptor(
-                        cameraId = logicalId,
-                        physicalCameraId = physId,
-                        chars = physChars,
-                        facing = physChars.get(CameraCharacteristics.LENS_FACING) ?: facing
-                    ) ?: continue
-                    val sig = "${lens.facing}:${lens.eq35mm}:${lens.maxOpenGateSize.width}x${lens.maxOpenGateSize.height}"
-                    if (seenSignatures.add(sig)) {
-                        rawDiscovered.add(lens)
-                    }
+            // Always include the logical camera itself first (supports smooth multi-cam zoom ratio!)
+            buildLensDescriptor(logicalId, null, logicalChars, facing)?.let { logicalLens ->
+                val sig = "${logicalLens.facing}:${logicalLens.eq35mm}:${logicalLens.cameraId}"
+                if (seenKeys.add(sig)) {
+                    discovered.add(logicalLens)
                 }
-            } else {
-                val lens = buildLensDescriptor(
-                    cameraId = logicalId,
-                    physicalCameraId = null,
-                    chars = logicalChars,
-                    facing = facing
-                ) ?: continue
-                val sig = "${lens.facing}:${lens.eq35mm}:${lens.maxOpenGateSize.width}x${lens.maxOpenGateSize.height}"
-                if (seenSignatures.add(sig)) {
-                    rawDiscovered.add(lens)
+            }
+
+            // Also inspect discrete physical sub-cameras when exposed (UW / Tele / Macro)
+            for (physId in physicalIds) {
+                val physChars = try {
+                    cameraManager.getCameraCharacteristics(physId)
+                } catch (_: Exception) {
+                    continue
+                }
+                val physFacing = physChars.get(CameraCharacteristics.LENS_FACING) ?: facing
+                buildLensDescriptor(logicalId, physId, physChars, physFacing)?.let { physLens ->
+                    val sig = "${physLens.facing}:eq${physLens.eq35mm}:ap${(physLens.aperture * 10).roundToInt()}"
+                    if (discovered.none { it.facing == physLens.facing && abs(it.eq35mm - physLens.eq35mm) <= 2 } &&
+                        seenKeys.add(sig)
+                    ) {
+                        discovered.add(physLens)
+                    }
                 }
             }
         }
 
-        val backLenses = rawDiscovered.filter { it.facing == CameraCharacteristics.LENS_FACING_BACK }
-        val mainBackEq = backLenses.minByOrNull { abs(it.eq35mm - 24) }?.eq35mm?.toFloat() ?: 24f
-
-        return rawDiscovered.map { lens ->
-            if (lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                lens.copy(zoomLabel = "F")
-            } else {
-                val mult = lens.eq35mm / mainBackEq
-                val label = when {
-                    mult < 0.72f -> "0.5×"
-                    mult < 0.9f -> String.format("%.1f×", mult)
-                    mult <= 1.18f -> "1×"
-                    mult < 1.8f -> String.format("%.1f×", mult)
-                    else -> "${mult.roundToInt()}×"
-                }
-                lens.copy(zoomLabel = label)
+        // Deduplicate back lenses sharing nearly identical focal length (prefer logical with wider zoomRange)
+        val backSorted = discovered
+            .filter { it.facing == CameraCharacteristics.LENS_FACING_BACK }
+            .sortedByDescending { if (it.physicalCameraId == null) 1 else 0 }
+        val uniqueBack = mutableListOf<DetectedLens>()
+        for (l in backSorted) {
+            if (uniqueBack.none { abs(it.eq35mm - l.eq35mm) <= 2 }) {
+                uniqueBack.add(l)
             }
-        }.sortedWith(
-            compareBy<DetectedLens> { if (it.facing == CameraCharacteristics.LENS_FACING_BACK) 0 else 1 }
-                .thenBy { it.eq35mm }
-        )
+        }
+
+        val frontLenses = discovered
+            .filter { it.facing == CameraCharacteristics.LENS_FACING_FRONT }
+            .take(1)
+
+        val mainBackEq = uniqueBack.minByOrNull { abs(it.eq35mm - 24) }?.eq35mm?.toFloat() ?: 24f
+
+        val labeledBack = uniqueBack.sortedBy { it.eq35mm }.map { lens ->
+            val mult = lens.eq35mm / mainBackEq
+            val label = when {
+                mult < 0.72f -> "0.5×"
+                mult < 0.90f -> String.format("%.1f×", mult)
+                mult <= 1.18f -> "1×"
+                mult < 1.85f -> String.format("%.1f×", mult)
+                else -> "${mult.roundToInt()}×"
+            }
+            lens.copy(zoomLabel = label)
+        }
+
+        val labeledFront = frontLenses.map { it.copy(zoomLabel = "F") }
+        return labeledBack + labeledFront
     }
 
     private fun buildLensDescriptor(
@@ -224,26 +278,52 @@ class Camera2Engine(private val context: Context) {
         val awbModes = chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES) ?: IntArray(0)
         val supportsManualWb = awbModes.contains(CameraCharacteristics.CONTROL_AWB_MODE_OFF)
 
-        val evRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
-        val supportsEv = evRange.upper > evRange.lower
+        val evCompRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
+        val supportsEv = evCompRange.upper > evCompRange.lower
 
         val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
             ?: IntArray(0)
         val supportsOis = oisModes.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON)
 
         val supportsFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+
+        val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: Range(1f, 8f)
+        } else {
+            val maxDigital = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 4f
+            Range(1f, maxDigital.coerceAtLeast(1f))
+        }
+
+        val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?: emptyArray()
+        val fpsList = buildList {
+            listOf(24, 25, 30, 60).forEach { target ->
+                if (fpsRanges.any { it.upper >= target && it.lower <= target }) add(target)
+            }
+            if (isEmpty()) add(30)
+        }
 
         val rect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         val activeSize = if (rect != null) Size(rect.width(), rect.height()) else Size(4000, 3000)
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val sizes = map?.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
-        val openGate43 = sizes.filter { s ->
+        val previewSizes = map?.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
+        val openGate43 = previewSizes.filter { s ->
             val ratio = s.width.toDouble() / s.height.toDouble()
             abs(ratio - (4.0 / 3.0)) < 0.05
         }
-        val maxOg = (openGate43.ifEmpty { sizes.toList() })
+        val maxOg = (openGate43.ifEmpty { previewSizes.toList() })
+            .filter { it.width <= 4096 }
             .maxByOrNull { it.width * it.height } ?: Size(1920, 1440)
+
+        val jpegSizes = map?.getOutputSizes(ImageFormat.JPEG) ?: emptyArray()
+        val jpeg43 = jpegSizes.filter { s ->
+            val ratio = s.width.toDouble() / s.height.toDouble()
+            abs(ratio - (4.0 / 3.0)) < 0.05
+        }
+        val maxStill = (jpeg43.ifEmpty { jpegSizes.toList() })
+            .maxByOrNull { it.width * it.height } ?: maxOg
 
         val hwLevel = when (chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) {
             CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "LEVEL 3"
@@ -261,6 +341,10 @@ class Camera2Engine(private val context: Context) {
             eq35mm = eq35,
             aperture = aperture,
             zoomLabel = "${eq35}mm",
+            sensorOrientation = sensorOrientation,
+            minZoom = zoomRange.lower.coerceAtLeast(0.45f),
+            maxZoom = zoomRange.upper.coerceIn(1f, 20f),
+            supportedFps = fpsList,
             supportsRaw = supportsRaw,
             supportsManualSensor = supportsManual,
             supportsManualFocus = supportsManualFocus,
@@ -269,6 +353,7 @@ class Camera2Engine(private val context: Context) {
             supportsOis = supportsOis,
             supportsFlash = supportsFlash,
             maxOpenGateSize = maxOg,
+            maxStillSize = maxStill,
             activeArraySize = activeSize,
             hardwareLevelLabel = hwLevel
         )
@@ -279,13 +364,14 @@ class Camera2Engine(private val context: Context) {
         lens: DetectedLens,
         mode: ReframeMode,
         previewSurface: Surface,
-        encoderSurface: Surface?,
         exposure: ManualExposureState,
         onReady: (Size) -> Unit,
         onError: (String) -> Unit
     ) {
         closeCamera()
         startThread()
+        currentPreviewSurface = previewSurface
+        currentLens = lens
 
         val activeId = lens.physicalCameraId ?: lens.cameraId
         val chars = try {
@@ -299,6 +385,7 @@ class Camera2Engine(private val context: Context) {
         activeArraySize = lens.activeArraySize
         isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: Range(50, 6400)
         evRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
+        evStep = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 3f)
         minFocusDistance = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
 
         cameraManager.openCamera(
@@ -306,16 +393,7 @@ class Camera2Engine(private val context: Context) {
             object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     cameraDevice = camera
-                    createSession(
-                        camera = camera,
-                        lens = lens,
-                        mode = mode,
-                        previewSurface = previewSurface,
-                        encoderSurface = encoderSurface,
-                        exposure = exposure,
-                        onReady = onReady,
-                        onError = onError
-                    )
+                    createPreviewSession(camera, lens, mode, previewSurface, exposure, null, onReady, onError)
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
@@ -326,68 +404,95 @@ class Camera2Engine(private val context: Context) {
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
                     cameraDevice = null
-                    onError("Camera2 open error ($error)")
+                    onError("Camera error ($error)")
                 }
             },
             backgroundHandler
         )
     }
 
-    private fun createSession(
+    private fun createPreviewSession(
         camera: CameraDevice,
         lens: DetectedLens,
         mode: ReframeMode,
         previewSurface: Surface,
-        encoderSurface: Surface?,
         exposure: ManualExposureState,
+        recorderSurface: Surface?,
         onReady: (Size) -> Unit,
         onError: (String) -> Unit
     ) {
-        val previewConfig = OutputConfiguration(previewSurface).apply {
-            if (lens.physicalCameraId != null) {
-                setPhysicalCameraId(lens.physicalCameraId)
-            }
-        }
-        val outputs = mutableListOf(previewConfig)
+        val outputs = mutableListOf<OutputConfiguration>()
 
-        if (encoderSurface != null) {
-            val encoderConfig = OutputConfiguration(encoderSurface).apply {
-                if (lens.physicalCameraId != null) {
-                    setPhysicalCameraId(lens.physicalCameraId)
-                }
+        outputs.add(OutputConfiguration(previewSurface).apply {
+            if (lens.physicalCameraId != null) setPhysicalCameraId(lens.physicalCameraId)
+        })
+
+        // Always configure a JPEG still reader for Photo mode
+        if (recorderSurface == null) {
+            jpegReader?.close()
+            jpegReader = ImageReader.newInstance(
+                lens.maxStillSize.width.coerceAtMost(4096),
+                lens.maxStillSize.height.coerceAtMost(3072),
+                ImageFormat.JPEG,
+                2
+            ).apply {
+                setOnImageAvailableListener({ reader ->
+                    val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    try {
+                        val buffer = image.planes[0].buffer
+                        val bytes = ByteArray(buffer.remaining())
+                        buffer.get(bytes)
+                        val name = MediaStorage.timestampName("REFRAME", "jpg")
+                        val uri = MediaStorage.saveBytes(context, bytes, name, "image/jpeg")
+                        if (uri != null) {
+                            onCaptureSavedCallback?.invoke(uri, false, "Saved $name")
+                        }
+                    } finally {
+                        image.close()
+                    }
+                }, backgroundHandler)
             }
-            outputs.add(encoderConfig)
+            outputs.add(OutputConfiguration(jpegReader!!.surface).apply {
+                if (lens.physicalCameraId != null) setPhysicalCameraId(lens.physicalCameraId)
+            })
         }
 
-        if ((mode == ReframeMode.RAW || mode == ReframeMode.MCRAW) && lens.supportsRaw) {
+        // Attach 12-bit RAW reader if lens supports RAW
+        if (recorderSurface == null && (mode == ReframeMode.RAW || mode == ReframeMode.MCRAW) && lens.supportsRaw) {
             val map = characteristics?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val rawSize = map?.getOutputSizes(ImageFormat.RAW_SENSOR)
                 ?.maxByOrNull { it.width * it.height }
             if (rawSize != null) {
-                rawImageReader?.close()
-                rawImageReader = ImageReader.newInstance(
-                    rawSize.width,
-                    rawSize.height,
-                    ImageFormat.RAW_SENSOR,
-                    6
-                )
-                val rawConfig = OutputConfiguration(rawImageReader!!.surface).apply {
-                    if (lens.physicalCameraId != null) {
-                        setPhysicalCameraId(lens.physicalCameraId)
-                    }
+                rawReader?.close()
+                rawReader = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 2).apply {
+                    setOnImageAvailableListener({ reader ->
+                        val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+                        pendingRawImage?.close()
+                        pendingRawImage = image
+                        tryFlushRawDng()
+                    }, backgroundHandler)
                 }
-                outputs.add(rawConfig)
+                outputs.add(OutputConfiguration(rawReader!!.surface).apply {
+                    if (lens.physicalCameraId != null) setPhysicalCameraId(lens.physicalCameraId)
+                })
             }
         }
 
-        val template = when (mode) {
-            ReframeMode.VIDEO, ReframeMode.MCRAW -> CameraDevice.TEMPLATE_RECORD
-            ReframeMode.PHOTO, ReframeMode.RAW -> CameraDevice.TEMPLATE_PREVIEW
+        if (recorderSurface != null) {
+            outputs.add(OutputConfiguration(recorderSurface).apply {
+                if (lens.physicalCameraId != null) setPhysicalCameraId(lens.physicalCameraId)
+            })
+        }
+
+        val template = if (recorderSurface != null || mode == ReframeMode.VIDEO || mode == ReframeMode.MCRAW) {
+            CameraDevice.TEMPLATE_RECORD
+        } else {
+            CameraDevice.TEMPLATE_PREVIEW
         }
 
         val builder = camera.createCaptureRequest(template).apply {
             addTarget(previewSurface)
-            if (encoderSurface != null) addTarget(encoderSurface)
+            if (recorderSurface != null) addTarget(recorderSurface)
         }
         previewRequestBuilder = builder
         applyManualControls(builder, exposure, mode, lens)
@@ -408,7 +513,7 @@ class Camera2Engine(private val context: Context) {
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
-                    onError("Camera2 session configuration failed for ${lens.zoomLabel}")
+                    onError("Session failed for ${lens.zoomLabel}")
                 }
             }
         )
@@ -416,7 +521,204 @@ class Camera2Engine(private val context: Context) {
         try {
             camera.createCaptureSession(sessionConfig)
         } catch (e: Exception) {
-            onError("Could not create session: ${e.message}")
+            onError("Cannot create session: ${e.message}")
+        }
+    }
+
+    private fun tryFlushRawDng() {
+        val img = pendingRawImage ?: return
+        val res = pendingRawCaptureResult ?: return
+        val chars = characteristics ?: return
+        pendingRawImage = null
+        pendingRawCaptureResult = null
+        try {
+            val name = MediaStorage.timestampName("REFRAME_RAW", "dng")
+            val uri = MediaStorage.createOutputStreamUri(context, name, "image/x-adobe-dng", isVideo = false)
+            if (uri != null) {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    DngCreator(chars, res).use { creator ->
+                        creator.writeImage(out, img)
+                    }
+                }
+                MediaStorage.finalizePendingUri(context, uri)
+                onCaptureSavedCallback?.invoke(uri, false, "Saved DNG")
+            }
+        } catch (_: Exception) {
+            // ignore
+        } finally {
+            img.close()
+        }
+    }
+
+    fun captureStill(
+        mode: ReframeMode,
+        exposure: ManualExposureState,
+        displayRotationDeg: Int,
+        onSaved: (Uri, Boolean, String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val camera = cameraDevice ?: return onError("Camera not ready")
+        val session = captureSession ?: return onError("Session not ready")
+        val lens = currentLens ?: return onError("Lens not ready")
+        val wantRaw = mode == ReframeMode.RAW && lens.supportsRaw && rawReader != null
+        val targetSurface = (if (wantRaw) rawReader?.surface else jpegReader?.surface)
+            ?: return onError("Capture output unavailable")
+
+        onCaptureSavedCallback = onSaved
+
+        val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+            addTarget(targetSurface)
+            set(CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens, displayRotationDeg))
+            set(CaptureRequest.JPEG_QUALITY, 96.toByte())
+        }
+        applyManualControls(builder, exposure, mode, lens)
+
+        try {
+            session.capture(
+                builder.build(),
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        result: TotalCaptureResult
+                    ) {
+                        if (wantRaw) {
+                            pendingRawCaptureResult = result
+                            tryFlushRawDng()
+                        }
+                    }
+
+                    override fun onCaptureFailed(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        failure: CaptureFailure
+                    ) {
+                        onError("Capture failed (${failure.reason})")
+                    }
+                },
+                backgroundHandler
+            )
+        } catch (e: Exception) {
+            onError("Capture error: ${e.message}")
+        }
+    }
+
+    fun startRecording(
+        preset: OpenGatePreset,
+        exposure: ManualExposureState,
+        displayRotationDeg: Int,
+        onSaved: (Uri, Boolean, String) -> Unit,
+        onStarted: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        val camera = cameraDevice ?: return onError("Camera not ready")
+        val lens = currentLens ?: return onError("Lens not ready")
+        val previewSurface = currentPreviewSurface ?: return onError("Preview unavailable")
+        onCaptureSavedCallback = onSaved
+
+        val videoSize = pickSupportedVideoSize(lens, preset)
+        val outFile = MediaStorage.createTempVideoFile(context)
+        tempVideoFile = outFile
+
+        try {
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            recorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setOutputFile(outFile.absolutePath)
+                setVideoEncodingBitRate((preset.baseBitrateMbps * 450_000).coerceIn(8_000_000, 120_000_000))
+                setVideoFrameRate(exposure.fps.coerceIn(24, 60))
+                setVideoSize(videoSize.width, videoSize.height)
+                setVideoEncoder(MediaRecorder.VideoEncoder.HEVC)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(192_000)
+                setAudioSamplingRate(48_000)
+                setOrientationHint(computeJpegOrientation(lens, displayRotationDeg))
+                prepare()
+            }
+            mediaRecorder = recorder
+            createPreviewSession(
+                camera = camera,
+                lens = lens,
+                mode = ReframeMode.VIDEO,
+                previewSurface = previewSurface,
+                exposure = exposure,
+                recorderSurface = recorder.surface,
+                onReady = {
+                    try {
+                        recorder.start()
+                        isRecordingVideo = true
+                        onStarted()
+                    } catch (e: Exception) {
+                        onError("Record start failed: ${e.message}")
+                    }
+                },
+                onError = onError
+            )
+        } catch (e: Exception) {
+            onError("Recorder setup failed: ${e.message}")
+        }
+    }
+
+    fun stopRecording(
+        exposure: ManualExposureState,
+        mode: ReframeMode,
+        onSaved: (Uri, Boolean, String) -> Unit
+    ) {
+        val recorder = mediaRecorder
+        mediaRecorder = null
+        val file = tempVideoFile
+        tempVideoFile = null
+        if (isRecordingVideo && recorder != null) {
+            isRecordingVideo = false
+            try {
+                recorder.stop()
+            } catch (_: Exception) {
+                // ignore short clip stop
+            }
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+                // ignore
+            }
+            if (file != null) {
+                val uri = MediaStorage.moveTempVideoToGallery(context, file)
+                if (uri != null) onSaved(uri, true, "Saved clip")
+            }
+        }
+        val camera = cameraDevice ?: return
+        val lens = currentLens ?: return
+        val previewSurface = currentPreviewSurface ?: return
+        createPreviewSession(camera, lens, mode, previewSurface, exposure, null, {}, {})
+    }
+
+    private fun pickSupportedVideoSize(lens: DetectedLens, preset: OpenGatePreset): Size {
+        val map = characteristics?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val sizes = map?.getOutputSizes(MediaRecorder::class.java) ?: emptyArray()
+        if (sizes.isEmpty()) return Size(1920, 1440)
+        val targetAspect = if (preset == OpenGatePreset.CROP_4K_169) 16.0 / 9.0 else 4.0 / 3.0
+        val matchingAspect = sizes.filter { s ->
+            abs((s.width.toDouble() / s.height.toDouble()) - targetAspect) < 0.08
+        }.ifEmpty { sizes.toList() }
+
+        return matchingAspect
+            .filter { it.width <= preset.outputWidth + 64 }
+            .maxByOrNull { it.width * it.height }
+            ?: matchingAspect.minByOrNull { abs(it.width - preset.outputWidth) }
+            ?: Size(1920, 1440)
+    }
+
+    private fun computeJpegOrientation(lens: DetectedLens, displayRotationDeg: Int): Int {
+        return if (lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+            (lens.sensorOrientation + displayRotationDeg) % 360
+        } else {
+            (lens.sensorOrientation - displayRotationDeg + 360) % 360
         }
     }
 
@@ -471,19 +773,45 @@ class Camera2Engine(private val context: Context) {
         mode: ReframeMode,
         lens: DetectedLens
     ) {
-        val targetFps = state.fps.toInt().coerceIn(24, 60)
+        // Smooth optical/digital zoom ratio (Android 11+) or SCALER_CROP_REGION fallback
+        val clampedZoom = state.zoomRatio.coerceIn(lens.minZoom, lens.maxZoom)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clampedZoom)
+        } else {
+            currentActiveRect?.let { rect ->
+                val cropW = (rect.width() / clampedZoom.coerceAtLeast(1f)).toInt()
+                val cropH = (rect.height() / clampedZoom.coerceAtLeast(1f)).toInt()
+                val left = (rect.width() - cropW) / 2
+                val top = (rect.height() - cropH) / 2
+                builder.set(
+                    CaptureRequest.SCALER_CROP_REGION,
+                    Rect(left, top, left + cropW, top + cropH)
+                )
+            }
+        }
+
         if (mode == ReframeMode.VIDEO || mode == ReframeMode.MCRAW) {
-            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(targetFps, targetFps))
+            val fps = if (state.fps in lens.supportedFps) state.fps else lens.supportedFps.first()
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
         }
 
         if (lens.supportsFlash) {
-            builder.set(
-                CaptureRequest.FLASH_MODE,
-                if (state.flashOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
-            )
+            when (state.flashMode) {
+                2 -> {
+                    builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                    builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+                }
+                1 -> {
+                    builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH)
+                    builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+                }
+                else -> {
+                    builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
+                }
+            }
         }
 
-        if (lens.supportsManualSensor && !state.isoAuto && !state.shutterAuto) {
+        if (lens.supportsManualSensor && (!state.isoAuto || !state.shutterAuto)) {
             builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_OFF_KEEP_STATE)
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.set(
@@ -491,18 +819,20 @@ class Camera2Engine(private val context: Context) {
                 state.iso.coerceIn(isoRange.lower, isoRange.upper)
             )
             val exposureNs = if (mode == ReframeMode.VIDEO || mode == ReframeMode.MCRAW) {
-                ((state.shutterAngleDeg / 360f) / state.fps * 1_000_000_000f).roundToLong()
+                ((state.shutterAngleDeg / 360f) / state.fps.coerceAtLeast(24) * 1_000_000_000f).roundToLong()
             } else {
                 (1_000_000_000.0 / state.shutterSpeedDenom.coerceAtLeast(1)).roundToLong()
             }
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs)
         } else {
+            if (state.flashMode != 1) {
+                builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            }
             builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             if (lens.supportsEvCompensation) {
                 builder.set(
                     CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
-                    state.evCompensation.coerceIn(evRange.lower, evRange.upper)
+                    state.evStepIndex.coerceIn(evRange.lower, evRange.upper)
                 )
             }
             builder.set(CaptureRequest.CONTROL_AE_LOCK, state.aeLocked)

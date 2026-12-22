@@ -3,6 +3,9 @@ import { Check, Copy, X } from 'lucide-react';
 import camera2Raw from '../../android/app/src/main/java/app/reframe/camera/engine/Camera2Engine.kt?raw';
 import openGateRaw from '../../android/app/src/main/java/app/reframe/camera/engine/OpenGatePipeline.kt?raw';
 import mainActivityRaw from '../../android/app/src/main/java/app/reframe/camera/MainActivity.kt?raw';
+import settingsSheetRaw from '../../android/app/src/main/java/app/reframe/camera/ui/SettingsSheet.kt?raw';
+import cameraIconsRaw from '../../android/app/src/main/java/app/reframe/camera/ui/CameraIcons.kt?raw';
+import mediaStorageRaw from '../../android/app/src/main/java/app/reframe/camera/storage/MediaStorage.kt?raw';
 import manifestRaw from '../../android/app/src/main/AndroidManifest.xml?raw';
 import gradleRaw from '../../android/app/build.gradle.kts?raw';
 import gradlePropsRaw from '../../android/gradle.properties?raw';
@@ -18,25 +21,46 @@ interface SourceTab {
 
 const SOURCE_TABS: SourceTab[] = [
   {
+    id: 'activity',
+    label: 'MainActivity.kt',
+    path: 'android/app/src/main/java/app/reframe/camera/MainActivity.kt',
+    content: mainActivityRaw,
+    note: 'Native iOS-styled Camera2 Compose UI with safe cutout/status bar insets, upright TextureView transform, pinch/slider zoom, tap-to-focus EV drag, ruler dials, real capture, and gallery viewer.',
+  },
+  {
     id: 'camera2',
     label: 'Camera2Engine.kt',
     path: 'android/app/src/main/java/app/reframe/camera/engine/Camera2Engine.kt',
     content: camera2Raw,
-    note: 'Full 4:3 Open Gate sensor readout, manual shutter angle/ISO, RGGB white balance, MF distance, 12-bit RAW ImageReader, and zero-sharpening ISP flags.',
+    note: 'Full multi-lens detection, CONTROL_ZOOM_RATIO / SCALER_CROP_REGION zoom, real JPEG + 12-bit DNG RAW capture, and Open Gate MP4 MediaRecorder recording.',
+  },
+  {
+    id: 'settings',
+    label: 'SettingsSheet.kt',
+    path: 'android/app/src/main/java/app/reframe/camera/ui/SettingsSheet.kt',
+    content: settingsSheetRaw,
+    note: 'Open Gate downscale ladder, framing guides, grid modes, ISP tuning, and per-lens Camera2 hardware capability report.',
+  },
+  {
+    id: 'storage',
+    label: 'MediaStorage.kt',
+    path: 'android/app/src/main/java/app/reframe/camera/storage/MediaStorage.kt',
+    content: mediaStorageRaw,
+    note: 'Saves JPEG, DNG, and MP4 captures directly to DCIM/Reframe via MediaStore and decodes recent thumbnails.',
+  },
+  {
+    id: 'icons',
+    label: 'CameraIcons.kt',
+    path: 'android/app/src/main/java/app/reframe/camera/ui/CameraIcons.kt',
+    content: cameraIconsRaw,
+    note: 'Custom crisp Compose Canvas vector icons with zero Material icon dependency.',
   },
   {
     id: 'opengate',
     label: 'OpenGatePipeline.kt',
     path: 'android/app/src/main/java/app/reframe/camera/engine/OpenGatePipeline.kt',
     content: openGateRaw,
-    note: 'Downscales full 4:3 open gate frames into 3.2K, 2.8K, 2K, 1440p, or 1080p HEVC 10-bit via MediaCodec Surface input — keeping 100% vertical height.',
-  },
-  {
-    id: 'activity',
-    label: 'MainActivity.kt',
-    path: 'android/app/src/main/java/app/reframe/camera/MainActivity.kt',
-    content: mainActivityRaw,
-    note: 'Minimalist Jetpack Compose shell without Material 3. Uses matte obsidian geometry and tabular monospace readouts.',
+    note: 'Open Gate 4:3 downscale presets (4K, 3.2K, 2.8K, 2K, 1440p, 1080p) and MediaCodec HEVC surface encoder.',
   },
   {
     id: 'manifest',

@@ -63,6 +63,8 @@ export function Viewfinder({
   const [scopeRev, setScopeRev] = useState(0);
   const [reticle, setReticle] = useState<{ x: number; y: number; active: boolean } | null>(null);
   const [imageBroken, setImageBroken] = useState(false);
+  const [customZoom, setCustomZoom] = useState<number>(1.0);
+  const [showZoomSlider, setShowZoomSlider] = useState(false);
 
   const filterCss = useMemo(() => buildOpticalFilter(settings), [settings]);
   const wbCast = useMemo(() => getWbColorCast(settings), [settings]);
@@ -77,8 +79,8 @@ export function Viewfinder({
           : settings.lensId === 'tele'
             ? 2.2
             : 1.0;
-    return Math.max(1.0, lensZoom);
-  }, [settings.lensId]);
+    return Math.max(0.92, lensZoom * customZoom);
+  }, [settings.lensId, customZoom]);
 
   const isWideUw = settings.lensId === 'uw';
 
@@ -533,48 +535,90 @@ export function Viewfinder({
           </div>
         )}
 
-        {/* Floating Apple-style Multi-Lens Zoom Switcher */}
+        {/* Floating Apple-style Multi-Lens Zoom Switcher + Expandable Zoom Slider */}
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute bottom-2.5 left-1/2 z-20 -translate-x-1/2 flex items-center gap-0.5 rounded-full bg-black/52 backdrop-blur-md px-1.5 py-1 border border-white/10"
+          className="absolute bottom-2.5 left-1/2 z-20 -translate-x-1/2 flex flex-col items-center gap-1.5"
         >
-          {settings.useLiveCamera && detectedLenses.length > 0
-            ? detectedLenses.map((lens) => {
-                const active = selectedDeviceId === lens.deviceId;
-                return (
-                  <button
-                    key={lens.deviceId}
-                    type="button"
-                    title={lens.label}
-                    onClick={() => onSelectDetectedLens(lens)}
-                    className={`flex h-7 min-w-[30px] px-1.5 items-center justify-center rounded-full font-mono text-[10px] transition-all duration-150 reframe-ease ${
-                      active
-                        ? 'bg-white/20 text-[#ffd60a] font-semibold scale-105'
-                        : 'text-white/80 hover:text-white scale-95'
-                    }`}
-                  >
-                    {lens.shortLabel}
-                  </button>
-                );
-              })
-            : presetLenses.map((lens) => {
-                const active = settings.lensId === lens.id;
-                return (
-                  <button
-                    key={lens.id}
-                    type="button"
-                    title={`${lens.focalMm} · ${lens.sensorName}`}
-                    onClick={() => onSelectPresetLens(lens.id)}
-                    className={`flex h-7 min-w-[30px] px-1.5 items-center justify-center rounded-full font-mono text-[10px] transition-all duration-150 reframe-ease ${
-                      active
-                        ? 'bg-white/20 text-[#ffd60a] font-semibold scale-105'
-                        : 'text-white/80 hover:text-white scale-95'
-                    }`}
-                  >
-                    {active ? lens.label : lens.label.replace('×', '')}
-                  </button>
-                );
-              })}
+          {showZoomSlider && (
+            <div className="animate-dial-reveal flex items-center gap-2.5 rounded-full bg-black/72 backdrop-blur-md px-3.5 py-1.5 border border-white/12">
+              <span className="font-mono text-[10px] tabular-nums text-[#ffd60a] w-8">
+                {customZoom.toFixed(1)}×
+              </span>
+              <input
+                type="range"
+                min={1}
+                max={5}
+                step={0.1}
+                value={customZoom}
+                onChange={(e) => setCustomZoom(Number(e.target.value))}
+                className="w-32 accent-[#ffd60a] h-1 bg-white/20 appearance-none cursor-pointer"
+              />
+              <button
+                type="button"
+                onClick={() => setShowZoomSlider(false)}
+                className="text-[10px] text-white/75 hover:text-white"
+              >
+                Done
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center gap-0.5 rounded-full bg-black/52 backdrop-blur-md px-1.5 py-1 border border-white/10">
+            {settings.useLiveCamera && detectedLenses.length > 0
+              ? detectedLenses.map((lens) => {
+                  const active = selectedDeviceId === lens.deviceId;
+                  return (
+                    <button
+                      key={lens.deviceId}
+                      type="button"
+                      title={lens.label}
+                      onClick={() => {
+                        if (active) setShowZoomSlider((v) => !v);
+                        else {
+                          setCustomZoom(1.0);
+                          onSelectDetectedLens(lens);
+                        }
+                      }}
+                      className={`flex h-7 min-w-[30px] px-1.5 items-center justify-center rounded-full font-mono text-[10px] transition-all duration-150 reframe-ease ${
+                        active
+                          ? 'bg-white/20 text-[#ffd60a] font-semibold scale-105'
+                          : 'text-white/80 hover:text-white scale-95'
+                      }`}
+                    >
+                      {active && customZoom > 1.05 ? `${customZoom.toFixed(1)}×` : lens.shortLabel}
+                    </button>
+                  );
+                })
+              : presetLenses.map((lens) => {
+                  const active = settings.lensId === lens.id;
+                  return (
+                    <button
+                      key={lens.id}
+                      type="button"
+                      title={`${lens.focalMm} · ${lens.sensorName}`}
+                      onClick={() => {
+                        if (active) setShowZoomSlider((v) => !v);
+                        else {
+                          setCustomZoom(1.0);
+                          onSelectPresetLens(lens.id);
+                        }
+                      }}
+                      className={`flex h-7 min-w-[30px] px-1.5 items-center justify-center rounded-full font-mono text-[10px] transition-all duration-150 reframe-ease ${
+                        active
+                          ? 'bg-white/20 text-[#ffd60a] font-semibold scale-105'
+                          : 'text-white/80 hover:text-white scale-95'
+                      }`}
+                    >
+                      {active
+                        ? customZoom > 1.05
+                          ? `${customZoom.toFixed(1)}×`
+                          : lens.label
+                        : lens.label.replace('×', '')}
+                    </button>
+                  );
+                })}
+          </div>
         </div>
 
         {/* Bottom-left live Histogram / Waveform monitor */}
