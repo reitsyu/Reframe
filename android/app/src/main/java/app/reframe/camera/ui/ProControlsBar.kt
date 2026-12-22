@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -298,20 +299,38 @@ private fun ParameterAdjustmentRuler(
 
         if (param == ProParameter.EV) {
             val evMin = engine.evRange.lower
-            val evMax = engine.evRange.upper
+            val evMax = engine.evRange.upper.coerceAtLeast(evMin)
             val latestExposure by rememberUpdatedState(exposure)
             val latestOnChange by rememberUpdatedState(onChange)
+            val hapticEv = LocalHapticFeedback.current
             val span = (evMax - evMin).coerceAtLeast(1)
+
+            val mapXToStep: (Float, Float) -> Int = { xPx, widthPx ->
+                val pad = 12f
+                val usable = (widthPx - pad * 2f).coerceAtLeast(1f)
+                val norm = ((xPx - pad) / usable).coerceIn(0f, 1f)
+                (evMin + (norm * span).roundToInt()).coerceIn(evMin, evMax)
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(32.dp)
+                    .height(40.dp)
                     .pointerInput(evMin, evMax) {
-                        detectHorizontalDragGestures { change, dragAmount ->
+                        detectTapGestures { offset ->
+                            val next = mapXToStep(offset.x, size.width.toFloat())
+                            if (next != latestExposure.evStepIndex) {
+                                hapticEv.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                latestOnChange(latestExposure.copy(evStepIndex = next, isoAuto = true, shutterAuto = true))
+                            }
+                        }
+                    }
+                    .pointerInput(evMin, evMax) {
+                        detectHorizontalDragGestures { change, _ ->
                             change.consume()
-                            val delta = (dragAmount / 24f).roundToInt()
-                            if (delta != 0) {
-                                val next = (latestExposure.evStepIndex + delta).coerceIn(evMin, evMax)
+                            val next = mapXToStep(change.position.x, size.width.toFloat())
+                            if (next != latestExposure.evStepIndex) {
+                                hapticEv.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 latestOnChange(latestExposure.copy(evStepIndex = next, isoAuto = true, shutterAuto = true))
                             }
                         }

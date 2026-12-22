@@ -71,8 +71,13 @@ private enum class SettingsTab(val label: String) {
 }
 
 private enum class BadgeKind {
-    CAMERA, SLIDERS, FRAME, FILM, SPEED, RATIO, SOUND, GRID, MOTION, PALETTE, FACES, INFO, SPARK
+    CAMERA, SLIDERS, FRAME, FILM, SPEED, RATIO, SOUND, GRID, MOTION, PALETTE, FACES, GALLERY, INFO, SPARK, HEART
 }
+
+data class GalleryAppOption(
+    val packageName: String?,
+    val label: String
+)
 
 private object SettingsColors {
     val Bg = Color(0xFF0C0C0F)
@@ -113,6 +118,8 @@ fun SettingsSheet(
     keepScreenOn: Boolean,
     autoWideSelfie: Boolean,
     frontWideAvailable: Boolean,
+    galleryApps: List<GalleryAppOption>,
+    preferredGalleryPackage: String?,
     accent: ReframeAccent,
     exposure: ManualExposureState,
     onSelectPreset: (OpenGatePreset) -> Unit,
@@ -128,6 +135,7 @@ fun SettingsSheet(
     onToggleVolumeShutter: () -> Unit,
     onToggleKeepScreenOn: () -> Unit,
     onToggleAutoWideSelfie: () -> Unit,
+    onSelectGalleryApp: (String?) -> Unit,
     onSelectAccent: (ReframeAccent) -> Unit,
     onUpdateExposure: (ManualExposureState) -> Unit,
     onToggleOis: () -> Unit,
@@ -186,7 +194,7 @@ fun SettingsSheet(
                     )
                 )
                 BasicText(
-                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.0",
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.1",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
                         fontFamily = FontFamily.Monospace,
@@ -879,6 +887,33 @@ fun SettingsSheet(
                             )
                         }
 
+                        // Default External Gallery App Picker
+                        TonalSettingsCard {
+                            val activeGalleryLabel = remember(galleryApps, preferredGalleryPackage) {
+                                galleryApps.firstOrNull { it.packageName == preferredGalleryPackage }?.label
+                                    ?: "System"
+                            }
+                            CardTitleHeader(
+                                kind = BadgeKind.GALLERY,
+                                title = "Default gallery app",
+                                subtitle = "Choose which app opens when tapping the last-shot thumbnail",
+                                value = activeGalleryLabel.take(12),
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            galleryApps.forEach { app ->
+                                val selected = app.packageName == preferredGalleryPackage
+                                TonalSelectRow(
+                                    title = app.label,
+                                    subtitle = app.packageName ?: "Use Android default viewer",
+                                    trailing = if (selected) "ACTIVE" else "USE",
+                                    selected = selected,
+                                    enabled = true,
+                                    accent = accent
+                                ) { onSelectGalleryApp(app.packageName) }
+                            }
+                        }
+
                         // Viewfinder Overlays
                         TonalSettingsCard {
                             CardTitleHeader(
@@ -995,18 +1030,18 @@ fun SettingsSheet(
                                 kind = BadgeKind.SPARK,
                                 title = "What's new",
                                 subtitle = "Highlights in this release",
-                                value = "v0.4.0",
+                                value = "v0.4.1",
                                 accent = accent
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             listOf(
-                                "Seamless animated 0.6× ↔ 1× lens transitions with crossfade",
-                                "Front-camera wide detection + face-triggered group auto-wide",
-                                "6 customizable accent color themes in General settings",
-                                "Material 3–inspired tonal settings & Open Camera–style icon",
-                                "Upgraded ARRI LogC3, Sony S-Log3 & Rec.2100 HLG video curves",
-                                "Default video bitrate set to 30 Mbps HEVC",
-                                "Consistent APK signing key so future updates install in place"
+                                "Fixed GitHub Actions build error inside viewfinder overlay",
+                                "Faster, smoother crossfade & scale lens transitions (back & front)",
+                                "Fixed stiff/stuck EV ruler, focus EV drag, and zoom arc scrubbing",
+                                "Fixed 2× zoom monochrome preview bug & filtered mono aux sensors",
+                                "Cleaner Open Camera–style low-light still processing in Natural mode",
+                                "Added external gallery app picker in General (Google Photos, etc.)",
+                                "Same APK signing key as v0.4.0 for smooth in-place updates"
                             ).forEach { note ->
                                 Row(
                                     modifier = Modifier.padding(vertical = 3.dp),
@@ -1023,6 +1058,49 @@ fun SettingsSheet(
                                         text = note,
                                         style = TextStyle(color = SettingsColors.Muted, fontSize = 12.sp)
                                     )
+                                }
+                            }
+                        }
+
+                        // Special Thanks
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.HEART,
+                                title = "Special thanks",
+                                subtitle = "People helping shape Reframe",
+                                value = "CREDITS",
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            listOf(
+                                "@rdnmgh" to "Developer · Core app & Camera2 engine",
+                                "@lezexlied" to "Testing, photo comparisons & feedback"
+                            ).forEach { (handle, role) ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(SettingsColors.SurfaceElevated)
+                                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        BasicText(
+                                            text = handle,
+                                            style = TextStyle(
+                                                color = accent.primary,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        )
+                                        BasicText(
+                                            text = role,
+                                            style = TextStyle(color = SettingsColors.Muted, fontSize = 11.sp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1599,16 +1677,29 @@ private fun TonalIconBadge(kind: BadgeKind, accent: ReframeAccent) {
                     drawArc(c, 200f, 140f, false, Offset(w * 0.14f, h * 0.56f), Size(w * 0.44f, h * 0.38f), style = Stroke(s, cap = StrokeCap.Round))
                     drawArc(c, 200f, 140f, false, Offset(w * 0.46f, h * 0.60f), Size(w * 0.40f, h * 0.32f), style = Stroke(s, cap = StrokeCap.Round))
                 }
+                BadgeKind.GALLERY -> {
+                    drawRoundRect(c, Offset(w * 0.14f, h * 0.18f), Size(w * 0.72f, h * 0.64f), CornerRadius(w * 0.10f), Stroke(s))
+                    drawCircle(c, w * 0.08f, Offset(w * 0.34f, h * 0.38f))
+                    drawLine(c, Offset(w * 0.22f, h * 0.72f), Offset(w * 0.44f, h * 0.50f), s, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.44f, h * 0.50f), Offset(w * 0.60f, h * 0.64f), s, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.60f, h * 0.64f), Offset(w * 0.76f, h * 0.48f), s, StrokeCap.Round)
+                }
                 BadgeKind.INFO -> {
                     drawCircle(c, w * 0.38f, Offset(w * 0.50f, h * 0.50f), style = Stroke(s))
                     drawCircle(c, w * 0.06f, Offset(w * 0.50f, h * 0.32f))
                     drawLine(c, Offset(w * 0.50f, h * 0.46f), Offset(w * 0.50f, h * 0.70f), s, StrokeCap.Round)
                 }
                 BadgeKind.SPARK -> {
-                    drawLine(c, Offset(w * 0.50f, h * 0.14f), Offset(w * 0.50f, h * 0.86f), s, StrokeCap.Round, )
+                    drawLine(c, Offset(w * 0.50f, h * 0.14f), Offset(w * 0.50f, h * 0.86f), s, StrokeCap.Round)
                     drawLine(c, Offset(w * 0.14f, h * 0.50f), Offset(w * 0.86f, h * 0.50f), s, StrokeCap.Round)
                     drawLine(c, Offset(w * 0.28f, h * 0.28f), Offset(w * 0.72f, h * 0.72f), s * 0.75f, StrokeCap.Round)
                     drawLine(c, Offset(w * 0.72f, h * 0.28f), Offset(w * 0.28f, h * 0.72f), s * 0.75f, StrokeCap.Round)
+                }
+                BadgeKind.HEART -> {
+                    drawCircle(c, w * 0.19f, Offset(w * 0.34f, h * 0.38f), style = Stroke(s))
+                    drawCircle(c, w * 0.19f, Offset(w * 0.66f, h * 0.38f), style = Stroke(s))
+                    drawLine(c, Offset(w * 0.19f, h * 0.50f), Offset(w * 0.50f, h * 0.82f), s, StrokeCap.Round)
+                    drawLine(c, Offset(w * 0.81f, h * 0.50f), Offset(w * 0.50f, h * 0.82f), s, StrokeCap.Round)
                 }
             }
         }

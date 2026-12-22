@@ -68,7 +68,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
             <h2 className="text-[18px] font-semibold tracking-[-0.01em] text-white">
               {showInfo ? 'Camera diagnostics' : 'Settings'}
             </h2>
-            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.0</span>
+            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.1</span>
           </div>
           <button
             type="button"
@@ -640,6 +640,21 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 />
               </section>
 
+              {/* Default Gallery App (Android APK) */}
+              <section className="rounded-[24px] bg-[#18181d] border border-white/10 p-4 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[15px] font-semibold text-white">Default gallery app</h3>
+                  <span className="rounded-[10px] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
+                    Android
+                  </span>
+                </div>
+                <p className="text-[12px] text-white/60 leading-snug">
+                  On the Android APK, choose your preferred gallery viewer (System default, Google
+                  Photos, or any installed gallery app) to open directly from the last-shot
+                  thumbnail.
+                </p>
+              </section>
+
               {/* Framing Guides & Grid Card */}
               <section className="rounded-[24px] bg-[#18181d] border border-white/10 p-4 space-y-4">
                 <div>
@@ -763,23 +778,51 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 </div>
               </section>
 
-              {/* What's new v0.4.0 */}
+              {/* What's new v0.4.1 */}
               <section className="rounded-[24px] bg-[#18181d] border border-white/10 p-4 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h3 className="text-[15px] font-semibold text-white">What&apos;s new</h3>
                   <span className="rounded-[10px] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
-                    v0.4.0
+                    v0.4.1
                   </span>
                 </div>
                 <ul className="space-y-1.5 text-[12px] text-white/65 leading-snug">
-                  <li>Seamless animated 0.6× ↔ 1× lens transitions with crossfade.</li>
-                  <li>Front-camera wide detection + face-triggered group auto-wide.</li>
-                  <li>6 customizable accent color themes in General settings.</li>
-                  <li>Material 3–inspired tonal settings &amp; Open Camera–style icon.</li>
-                  <li>Upgraded ARRI LogC3, Sony S-Log3 &amp; Rec.2100 HLG video curves.</li>
-                  <li>Default video bitrate set to 30 Mbps HEVC.</li>
-                  <li>Consistent APK signing key so future updates install in place.</li>
+                  <li>Fixed GitHub Actions build error inside viewfinder overlay.</li>
+                  <li>Faster, smoother crossfade &amp; scale lens transitions (back &amp; front).</li>
+                  <li>Fixed stiff/stuck EV ruler, focus EV drag, and zoom arc scrubbing.</li>
+                  <li>Fixed 2× zoom monochrome preview bug &amp; filtered mono aux sensors.</li>
+                  <li>Cleaner Open Camera–style low-light still processing in Natural mode.</li>
+                  <li>Added external gallery app picker in General (Google Photos, etc.).</li>
+                  <li>Same APK signing key as v0.4.0 for smooth in-place updates.</li>
                 </ul>
+              </section>
+
+              {/* Special thanks */}
+              <section className="rounded-[24px] bg-[#18181d] border border-white/10 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[15px] font-semibold text-white">Special thanks</h3>
+                  <span className="rounded-[10px] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--accent)]">
+                    CREDITS
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  <div className="rounded-[14px] bg-[#222229] px-3.5 py-2.5">
+                    <div className="font-mono text-[13px] font-semibold text-[var(--accent)]">
+                      @rdnmgh
+                    </div>
+                    <div className="text-[11px] text-white/60">
+                      Developer · Core app &amp; Camera2 engine
+                    </div>
+                  </div>
+                  <div className="rounded-[14px] bg-[#222229] px-3.5 py-2.5">
+                    <div className="font-mono text-[13px] font-semibold text-[var(--accent)]">
+                      @lezexlied
+                    </div>
+                    <div className="text-[11px] text-white/60">
+                      Testing, photo comparisons &amp; feedback
+                    </div>
+                  </div>
+                </div>
               </section>
             </>
           )}

@@ -98,6 +98,7 @@ import app.reframe.camera.ui.ChevronIcon
 import app.reframe.camera.ui.FlashIcon
 import app.reframe.camera.ui.FlipCameraIcon
 import app.reframe.camera.ui.FrameGuide
+import app.reframe.camera.ui.GalleryAppOption
 import app.reframe.camera.ui.GridIcon
 import app.reframe.camera.ui.GridMode
 import app.reframe.camera.ui.ProControlsBar
@@ -275,38 +276,74 @@ private fun configureTextureTransform(
 }
 
 /**
- * Opens the device's built-in Gallery/Photos app pointing directly at the latest Reframe capture.
+ * Lists installed gallery/photos apps (requires <queries> in AndroidManifest.xml on Android 11+).
  */
-private fun openSystemGallery(context: Context, latest: SavedMediaItem?, onFallbackMessage: (String) -> Unit) {
-    if (latest != null) {
-        try {
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(latest.uri, latest.mimeType)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+private fun queryGalleryApps(context: Context): List<GalleryAppOption> {
+    val result = mutableListOf(GalleryAppOption(null, "System default"))
+    try {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_VIEW).apply { type = "image/*" }
+        val resolved = pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        val seen = mutableSetOf<String>()
+        resolved.forEach { info ->
+            val pkg = info.activityInfo?.packageName ?: return@forEach
+            if (pkg == context.packageName || !seen.add(pkg)) return@forEach
+            val label = try {
+                info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+            } catch (_: Throwable) {
+                pkg
             }
-            context.startActivity(viewIntent)
-            return
+            result.add(GalleryAppOption(pkg, label))
+        }
+    } catch (_: Throwable) {
+        // Keep System default if query fails
+    }
+    return result
+}
+
+/**
+ * Opens the user's preferred external Gallery/Photos app (or system default) pointing at the latest Reframe capture.
+ */
+private fun openSystemGallery(
+    context: Context,
+    latest: SavedMediaItem?,
+    preferredPackage: String?,
+    onFallbackMessage: (String) -> Unit
+) {
+    val tryLaunch: (Intent) -> Boolean = { intent ->
+        try {
+            context.startActivity(intent)
+            true
         } catch (_: ActivityNotFoundException) {
-            // Fall through to generic gallery intent
+            false
         } catch (_: Exception) {
-            // Fall through to generic gallery intent
+            false
         }
     }
 
-    try {
-        val mediaIntent = Intent(Intent.ACTION_VIEW).apply {
-            type = "image/*"
+    if (latest != null) {
+        val direct = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(latest.uri, latest.mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(mediaIntent)
-        return
-    } catch (_: Exception) {
-        // Fall through to MediaStore collection
+        if (preferredPackage != null) {
+            val targeted = Intent(direct).setPackage(preferredPackage)
+            if (tryLaunch(targeted)) return
+        }
+        if (tryLaunch(direct)) return
     }
 
-    try {
-        val storeIntent = Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-        context.startActivity(storeIntent)
-    } catch (_: Exception) {
+    val mediaIntent = Intent(Intent.ACTION_VIEW).apply { type = "image/*" }
+    if (preferredPackage != null && tryLaunch(Intent(mediaIntent).setPackage(preferredPackage))) return
+    if (tryLaunch(mediaIntent)) return
+
+    if (preferredPackage != null) {
+        val launchPkg = try { context.packageManager.getLaunchIntentForPackage(preferredPackage) } catch (_: Throwable) { null }
+        if (launchPkg != null && tryLaunch(launchPkg)) return
+    }
+
+    val storeIntent = Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+    if (!tryLaunch(storeIntent)) {
         onFallbackMessage("No gallery app found")
     }
 }
@@ -424,18 +461,23 @@ private fun ReframeCameraApp(
     var keepScreenOn by remember { mutableStateOf(initial.keepScreenOn) }
     var autoWideSelfie by remember { mutableStateOf(initial.autoWideSelfie) }
     var accentTheme by remember { mutableStateOf(initial.accentTheme) }
+    var preferredGalleryPackage by remember { mutableStateOf(initial.preferredGalleryPackage) }
+    val galleryApps = remember(context) { queryGalleryApps(context) }
 
     // Face detection auto-wide state (never overrides manual front zoom selection)
     var detectedFaceCount by remember { mutableStateOf(0) }
     var frontManualOverride by remember { mutableStateOf(false) }
     var autoWideActive by remember { mutableStateOf(false) }
 
-    // Smooth lens switch snapshot crossfade + animated logical zoom job
+    // Smooth GPU lens switch snapshot crossfade + scale + throttled HAL zoom updates
     var transitionSnapshot by remember { mutableStateOf<Bitmap?>(null) }
     var snapshotVisible by remember { mutableStateOf(false) }
+    var snapshotScaleTarget by remember { mutableStateOf(1f) }
     var awaitingNewLensFrame by remember { mutableStateOf(false) }
     var newLensFrameCount by remember { mutableStateOf(0) }
     var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
+    val lastZoomHalMs = remember { mutableStateOf(0L) }
+    val lastEvAccumY = remember { mutableFloatStateOf(0f) }
 
     var drawerExpanded by remember { mutableStateOf(false) }
     var selectedProParam by remember { mutableStateOf<ProParameter?>(null) }
@@ -507,7 +549,7 @@ private fun ReframeCameraApp(
     LaunchedEffect(
         mode, preset, frameGuide, gridMode, showHistogram, showLevel,
         animationsEnabled, showProBarInPhoto, volumeShutterEnabled, keepScreenOn,
-        autoWideSelfie, accentTheme, userPickedProfile, selectedLens?.key, exposure
+        autoWideSelfie, accentTheme, preferredGalleryPackage, userPickedProfile, selectedLens?.key, exposure
     ) {
         prefs.save(
             PersistedAppState(
@@ -525,6 +567,7 @@ private fun ReframeCameraApp(
                 accentTheme = accentTheme,
                 userPickedProfile = userPickedProfile,
                 lastLensKey = selectedLens?.key,
+                preferredGalleryPackage = preferredGalleryPackage,
                 exposure = exposure
             )
         )
@@ -664,34 +707,36 @@ private fun ReframeCameraApp(
             engine.updateExposure(next, mode, target)
         } else {
             zoomAnimJob = scope.launch {
-                val durationMs = 220L
+                val durationMs = 175L
                 val startTime = SystemClock.uptimeMillis()
                 while (true) {
                     val elapsed = (SystemClock.uptimeMillis() - startTime).coerceAtLeast(0L)
                     val t = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-                    // Smooth cubic ease-out for HyperOS/iOS-like optical zoom ramp
+                    // Snappy cubic ease-out tuned for HyperOS/iOS optical zoom feel
                     val eased = 1f - (1f - t).pow(3)
                     val current = startZoom + (endZoom - startZoom) * eased
                     val updated = latestExposure.copy(zoomRatio = current)
                     exposure = updated
                     engine.updateExposure(updated, latestMode, target)
                     if (t >= 1f) break
-                    delay(14L)
+                    delay(20L)
                 }
             }
         }
     }
 
-    val captureTransitionSnapshot: () -> Unit = {
+    val captureTransitionSnapshot: (Float) -> Unit = { scaleHint ->
         if (animationsEnabled) {
             try {
                 val tv = textureViewRef
                 if (tv != null && tv.width > 0 && tv.height > 0 && tv.isAvailable) {
-                    val snapW = (tv.width / 2).coerceIn(180, 540)
-                    val snapH = (tv.height / 2).coerceIn(180, 720)
+                    // Lightweight 1/4-res bitmap makes snapshot capture near-instant on UI thread
+                    val snapW = (tv.width / 4).coerceIn(120, 320)
+                    val snapH = (tv.height / 4).coerceIn(160, 420)
                     val bmp = tv.getBitmap(snapW, snapH)
                     if (bmp != null) {
                         transitionSnapshot = bmp
+                        snapshotScaleTarget = scaleHint
                         snapshotVisible = true
                         awaitingNewLensFrame = true
                         newLensFrameCount = 0
@@ -729,11 +774,22 @@ private fun ReframeCameraApp(
                     zoomAnimJob?.cancel()
                     val instant = baseUpdated.copy(zoomRatio = clampedLocal)
                     exposure = instant
-                    engine.updateExposure(instant, mode, target)
+                    // Throttle repeating requests during rapid scrubbing so Camera2 HAL stays smooth
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastZoomHalMs.value >= 28L || abs(clampedLocal - target.minZoom) < 0.02f || abs(clampedLocal - target.maxZoom) < 0.02f) {
+                        lastZoomHalMs.value = now
+                        engine.updateExposure(instant, mode, target)
+                    }
                 }
             } else {
                 zoomAnimJob?.cancel()
-                captureTransitionSnapshot()
+                val scaleHint = when {
+                    current == null -> 1f
+                    target.facing != current.facing -> 0.96f
+                    target.opticalMult < current.opticalMult -> 0.95f
+                    else -> 1.05f
+                }
+                captureTransitionSnapshot(scaleHint)
                 exposure = baseUpdated.copy(zoomRatio = clampedLocal)
                 selectedLens = target
             }
@@ -1303,24 +1359,32 @@ private fun ReframeCameraApp(
                             }
                         )
 
-                        // Smooth snapshot crossfade overlay during physical camera ID switches
-                        AnimatedVisibility(
-                            visible = snapshotVisible && transitionSnapshot != null,
-                            enter = fadeIn(tween(0)),
-                            exit = fadeOut(tween(if (animationsEnabled) 220 else 0))
-                        ) {
-                            transitionSnapshot?.let { bmp ->
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            alpha = 0.92f
-                                        }
-                                )
-                            }
+                        // GPU alpha+scale snapshot crossfade overlay during physical back/front camera switches
+                        // (avoids ColumnScope.AnimatedVisibility receiver conflict & delivers smooth HyperOS/iOS cuts)
+                        val snapAlpha by animateFloatAsState(
+                            targetValue = if (snapshotVisible && transitionSnapshot != null) 0.96f else 0f,
+                            animationSpec = tween(durationMillis = if (snapshotVisible) 0 else if (animationsEnabled) 150 else 0),
+                            label = "snapAlpha"
+                        )
+                        val snapScale by animateFloatAsState(
+                            targetValue = if (snapshotVisible) snapshotScaleTarget else 1f,
+                            animationSpec = tween(durationMillis = if (animationsEnabled) 180 else 0),
+                            label = "snapScale"
+                        )
+                        val snapBmp = transitionSnapshot
+                        if (snapBmp != null && snapAlpha > 0.01f) {
+                            Image(
+                                bitmap = snapBmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        alpha = snapAlpha
+                                        scaleX = snapScale
+                                        scaleY = snapScale
+                                    }
+                            )
                         }
 
                         CompositionOverlay(gridMode = gridMode, frameGuide = frameGuide)
@@ -1403,11 +1467,18 @@ private fun ReframeCameraApp(
                                     (exposure.evStepIndex - engine.evRange.lower).toFloat() / span.toFloat()
                                 },
                                 onDragEvDelta = { deltaY ->
-                                    val deltaStep = (-deltaY / 28f).roundToInt()
-                                    if (deltaStep != 0) {
-                                        val nextEv = (exposure.evStepIndex + deltaStep)
+                                    // Fractional accumulator prevents dropping slow smooth vertical drag deltas
+                                    lastEvAccumY.floatValue += -deltaY
+                                    val stepPx = 18f
+                                    val steps = (lastEvAccumY.floatValue / stepPx).toInt()
+                                    if (steps != 0) {
+                                        lastEvAccumY.floatValue -= steps * stepPx
+                                        val nextEv = (exposure.evStepIndex + steps)
                                             .coerceIn(engine.evRange.lower, engine.evRange.upper)
-                                        applyExposure(exposure.copy(evStepIndex = nextEv, isoAuto = true, shutterAuto = true))
+                                        if (nextEv != exposure.evStepIndex) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            applyExposure(exposure.copy(evStepIndex = nextEv, isoAuto = true, shutterAuto = true))
+                                        }
                                     }
                                 },
                                 onTimeout = {
@@ -1554,6 +1625,7 @@ private fun ReframeCameraApp(
                                     openSystemGallery(
                                         context = context,
                                         latest = recentMedia.firstOrNull(),
+                                        preferredPackage = preferredGalleryPackage,
                                         onFallbackMessage = { msg -> noticeText = msg }
                                     )
                                 },
@@ -1661,6 +1733,8 @@ private fun ReframeCameraApp(
                 keepScreenOn = keepScreenOn,
                 autoWideSelfie = autoWideSelfie,
                 frontWideAvailable = frontWideAvailable,
+                galleryApps = galleryApps,
+                preferredGalleryPackage = preferredGalleryPackage,
                 accent = accentTheme,
                 exposure = exposure,
                 onSelectPreset = { preset = it },
@@ -1685,6 +1759,7 @@ private fun ReframeCameraApp(
                     frontManualOverride = false
                     if (!autoWideSelfie) autoWideActive = false
                 },
+                onSelectGalleryApp = { pkg -> preferredGalleryPackage = pkg },
                 onSelectAccent = { accentTheme = it },
                 onUpdateExposure = { next -> applyExposure(next) },
                 onToggleOis = { applyExposure(exposure.copy(oisEnabled = !exposure.oisEnabled)) },

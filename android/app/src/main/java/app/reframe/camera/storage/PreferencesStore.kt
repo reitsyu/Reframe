@@ -28,6 +28,7 @@ data class PersistedAppState(
     val accentTheme: ReframeAccent,
     val userPickedProfile: Boolean,
     val lastLensKey: String?,
+    val preferredGalleryPackage: String?,
     val exposure: ManualExposureState
 )
 
@@ -92,6 +93,7 @@ class PreferencesStore(context: Context) {
                 accentTheme = accentTheme,
                 userPickedProfile = prefs.getBoolean("user_picked_profile", false),
                 lastLensKey = prefs.getString("last_lens_key", null),
+                preferredGalleryPackage = prefs.getString("preferred_gallery_pkg", null),
                 exposure = exposure
             )
         } catch (_: Throwable) {
@@ -110,6 +112,7 @@ class PreferencesStore(context: Context) {
                 accentTheme = ReframeAccent.AMBER,
                 userPickedProfile = false,
                 lastLensKey = null,
+                preferredGalleryPackage = null,
                 exposure = ManualExposureState()
             )
         }
@@ -133,6 +136,7 @@ class PreferencesStore(context: Context) {
                 .putString("accent_theme", state.accentTheme.name)
                 .putBoolean("user_picked_profile", state.userPickedProfile)
                 .putString("last_lens_key", state.lastLensKey)
+                .putString("preferred_gallery_pkg", state.preferredGalleryPackage)
                 .putInt("fps", e.fps)
                 .putInt("flash_mode", e.flashMode)
                 .putBoolean("ois_enabled", e.oisEnabled)

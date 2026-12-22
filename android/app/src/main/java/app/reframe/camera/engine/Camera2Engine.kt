@@ -180,6 +180,9 @@ data class DetectedLens(
     val supportedHotPixelModes: IntArray,
     val supportedAberrationModes: IntArray,
     val supportedColorModes: IntArray,
+    val supportedEffectModes: IntArray,
+    val supportedSceneModes: IntArray,
+    val supportedAntibandingModes: IntArray,
     val recommendedVideoProfile: VideoProfile,
     val maxOpenGateSize: Size,
     val maxStillSize: Size,
@@ -540,6 +543,17 @@ class Camera2Engine(private val context: Context) {
         val aperture = safeCharGet(chars, CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
             ?.firstOrNull() ?: 1.8f
         val caps = safeCharGet(chars, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+        // Skip monochrome-only auxiliary/depth sensors so 0.6x/1x/2x never land on a B&W sensor
+        val isMonoCap = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MONOCHROME)
+        val isMonoFilter = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val colorFilter = safeCharGet(chars, CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
+            colorFilter == CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_MONO ||
+                colorFilter == CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_NIR
+        } else {
+            false
+        }
+        if (isMonoCap || isMonoFilter) return null
+
         val supportsRaw = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)
         val supportsManual = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
         val isLogicalMultiCam = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA)
@@ -601,6 +615,9 @@ class Camera2Engine(private val context: Context) {
             CameraMetadata.COLOR_CORRECTION_MODE_FAST,
             CameraMetadata.COLOR_CORRECTION_MODE_HIGH_QUALITY
         )
+        val effectModes = safeCharGet(chars, CameraCharacteristics.CONTROL_AVAILABLE_EFFECTS) ?: IntArray(0)
+        val sceneModes = safeCharGet(chars, CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES) ?: IntArray(0)
+        val antibandingModes = safeCharGet(chars, CameraCharacteristics.CONTROL_AE_AVAILABLE_ANTIBANDING_MODES) ?: IntArray(0)
 
         val rawZoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             safeCharGet(chars, CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: Range(1f, 8f)
@@ -711,6 +728,9 @@ class Camera2Engine(private val context: Context) {
             supportedHotPixelModes = hotPixelModes,
             supportedAberrationModes = aberrationModes,
             supportedColorModes = colorModes,
+            supportedEffectModes = effectModes,
+            supportedSceneModes = sceneModes,
+            supportedAntibandingModes = antibandingModes,
             recommendedVideoProfile = recommendedProfile,
             maxOpenGateSize = maxOg,
             maxStillSize = maxStill,
@@ -810,7 +830,8 @@ class Camera2Engine(private val context: Context) {
         activeArraySize = lens.activeArraySize
         isoRange = safeCharGet(chars, CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: Range(50, 6400)
         evRange = safeCharGet(chars, CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
-        evStep = safeCharGet(chars, CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 3f)
+        val rawStep = safeCharGet(chars, CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 3f)
+        evStep = if (rawStep > 0.001f) rawStep else (1f / 3f)
         minFocusDistance = safeCharGet(chars, CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         maxToneMapCurvePoints = (safeCharGet(chars, CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 32).coerceIn(16, 64)
 
@@ -1082,7 +1103,8 @@ class Camera2Engine(private val context: Context) {
                 safeSet(this, CaptureRequest.JPEG_QUALITY, exposure.jpegQuality.coerceIn(85, 100).toByte())
             }
             // Apply exact same ISP, tone curve, WB, zoom, NR, edge, shading, distortion -> TRUE WYSIWYG!
-            applyManualControls(builder, exposure, mode, lens)
+            // In NATURAL mode, still captures get HQ noise reduction (Open Camera–style clean low-light) when supported.
+            applyManualControls(builder, exposure, mode, lens, isStillCapture = true)
 
             session.capture(
                 builder.build(),
@@ -1432,7 +1454,8 @@ class Camera2Engine(private val context: Context) {
         builder: CaptureRequest.Builder,
         state: ManualExposureState,
         mode: ReframeMode,
-        lens: DetectedLens
+        lens: DetectedLens,
+        isStillCapture: Boolean = false
     ) {
         val clampedZoom = state.zoomRatio.coerceIn(lens.minZoom, lens.maxZoom.coerceAtLeast(lens.minZoom))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -1510,6 +1533,14 @@ class Camera2Engine(private val context: Context) {
             safeSet(builder, CaptureRequest.CONTROL_AE_LOCK, state.aeLocked)
         }
 
+        // Always pin color effect OFF and scene mode DISABLED so switching lenses or zooming to 2x
+        // can never inherit a stray monochrome/B&W vendor effect mode.
+        applyIfSupported(builder, CaptureRequest.CONTROL_EFFECT_MODE, CameraMetadata.CONTROL_EFFECT_MODE_OFF, lens.supportedEffectModes)
+        if (state.isoAuto && state.shutterAuto) {
+            applyIfSupported(builder, CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED, lens.supportedSceneModes)
+        }
+        applyIfSupported(builder, CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO, lens.supportedAntibandingModes)
+
         if (lens.supportsManualWhiteBalance && !state.wbAuto) {
             safeSet(builder, CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
             safeSet(
@@ -1524,7 +1555,9 @@ class Camera2Engine(private val context: Context) {
             )
         } else {
             safeSet(builder, CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
-            val ccMode = if (state.colorCorrectionMode == IspLevel.HIGH_QUALITY) {
+            val ccMode = if (state.colorCorrectionMode == IspLevel.HIGH_QUALITY ||
+                (isStillCapture && state.processingPreset == ProcessingPreset.NATURAL)
+            ) {
                 CaptureRequest.COLOR_CORRECTION_MODE_HIGH_QUALITY
             } else {
                 CaptureRequest.COLOR_CORRECTION_MODE_FAST
@@ -1584,7 +1617,17 @@ class Camera2Engine(private val context: Context) {
         }
 
         // Strict hardware-gated Camera2 ISP pipeline controls (resolve against supported modes)
-        val nrInt = mapNrMode(resolveSupportedIspLevel(state.noiseReductionMode, lens.supportedNrModes, ::mapNrMode))
+        // Open Camera–style clean low-light still processing: upgrade FAST NR to HQ on still capture in NATURAL mode
+        val desiredNr = if (isStillCapture &&
+            state.processingPreset == ProcessingPreset.NATURAL &&
+            state.noiseReductionMode == IspLevel.FAST &&
+            CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY in lens.supportedNrModes
+        ) {
+            IspLevel.HIGH_QUALITY
+        } else {
+            state.noiseReductionMode
+        }
+        val nrInt = mapNrMode(resolveSupportedIspLevel(desiredNr, lens.supportedNrModes, ::mapNrMode))
         // Keep edge sharpening OFF during Log video recording to prevent halo ringing in grading
         val desiredEdge = if (useVideoLogCurve) IspLevel.OFF else state.edgeMode
         val edgeInt = mapEdgeMode(resolveSupportedIspLevel(desiredEdge, lens.supportedEdgeModes, ::mapEdgeMode))
