@@ -74,7 +74,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
 
   const handleExportPreset = () => {
     const payload = JSON.stringify(
-      { app: 'Reframe', schemaVersion: 2, appVersion: '0.4.6', settings },
+      { app: 'Reframe', schemaVersion: 3, appVersion: '0.4.67', settings },
       null,
       2,
     );
@@ -236,7 +236,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
             <h2 className="text-[18px] font-semibold tracking-[-0.01em] text-white">
               {showInfo ? 'Camera diagnostics' : 'Settings'}
             </h2>
-            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.6</span>
+            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.67</span>
           </div>
           <button
             type="button"
@@ -1031,23 +1031,25 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 </div>
               </AccordionSection>
 
-              {/* What's new v0.4.6 */}
+              {/* What's new v0.4.67 */}
               <AccordionSection
                 title="What's new"
                 subtitle="Highlights in this release"
-                value="v0.4.6"
+                value="v0.4.67"
                 open={Boolean(openSections.gen_changelog)}
                 onToggle={() => toggleSection('gen_changelog')}
               >
                 <ul className="space-y-1.5 text-[12px] text-white/65 leading-snug">
-                  <li>Fixed duplicate zoom pills (0.8x/0.8x), auto-hide timer, and smoother rotary arc scrubbing.</li>
-                  <li>Eliminated stale frozen lens frames on back zoom/lens switches.</li>
-                  <li>Fixed Photo to Video viewfinder stretching by keeping TextureView buffer transforms live.</li>
-                  <li>Rotated AE/AF lock banner, focus reticle, EV sun slider, and auto-wide pill with orientation.</li>
-                  <li>Added multi-step MediaRecorder fallback chain for budget devices (e.g. Samsung A07).</li>
-                  <li>Fixed dark default Auto-ISO video preview by preferring variable AE FPS ranges in auto exposure.</li>
-                  <li>Upgraded Flat, Direct Log, S-Log, and Samsung Log to genuinely flat curves with lifted toe &amp; soft shoulder.</li>
-                  <li>Refreshed Settings gear &amp; manual Reset icons and added crisp haptic feedback across controls.</li>
+                  <li>Added Sony S-Log3 10-bit profile and a Log lift / brightness slider to tune flatness per device.</li>
+                  <li>Fixed Photo-to-Video viewfinder stretch, removed stale frozen frames on lens switches, and smoothed Video zoom.</li>
+                  <li>Fixed zoom arc dragging getting stuck when crossing between 1× and 0.6× lenses.</li>
+                  <li>Improved Auto exposure accuracy by disabling vendor Auto-Night brightening boosts.</li>
+                  <li>Fixed built-in Gallery detection and filtered out scanner and office apps like CamScanner &amp; OnlyOffice.</li>
+                  <li>Added live recording MB size, post-capture file sizes, and remaining storage duration / shot count.</li>
+                  <li>Added Vocal clarity mic tuning and Lock WB &amp; exposure while recording in Video settings.</li>
+                  <li>Unified Camera2 ISP Processing in General with plain-English notes and removed the quick Look preset bar.</li>
+                  <li>Upgraded tactile haptics for HyperOS/MIUI, rotated all top-bar badges, and collapsed settings cards by default.</li>
+                  <li>Improved front camera wide face detection on single-sensor selfie lenses and reduced idle battery usage.</li>
                 </ul>
               </AccordionSection>
 
@@ -1074,6 +1076,14 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     </div>
                     <div className="text-[11px] text-white/60">
                       Testing, photo comparisons &amp; feedback
+                    </div>
+                  </div>
+                  <div className="rounded-[10px] bg-[#222229] px-3.5 py-2.5">
+                    <div className="font-mono text-[13px] font-semibold text-[var(--accent)]">
+                      @aarrcz
+                    </div>
+                    <div className="text-[11px] text-white/60">
+                      Storage &amp; file size feedback
                     </div>
                   </div>
                 </div>

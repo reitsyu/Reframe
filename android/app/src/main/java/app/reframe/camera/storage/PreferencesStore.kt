@@ -85,7 +85,10 @@ class PreferencesStore(context: Context) {
                 hotPixelMode = hotPixelMode,
                 aberrationMode = aberrationMode,
                 colorCorrectionMode = colorMode,
-                jpegQuality = prefs.getInt("jpeg_quality", 96).coerceIn(85, 100)
+                jpegQuality = prefs.getInt("jpeg_quality", 96).coerceIn(85, 100),
+                vocalClarityAudio = prefs.getBoolean("vocal_clarity_audio", false),
+                lockWbExposureOnRecord = prefs.getBoolean("lock_wb_exp_rec", false),
+                logLift = prefs.getFloat("log_lift", 0.0f).coerceIn(-0.25f, 0.45f)
             )
 
             PersistedAppState(
@@ -150,6 +153,9 @@ class PreferencesStore(context: Context) {
                 .putString("aberration_mode", e.aberrationMode.name)
                 .putString("color_mode", e.colorCorrectionMode.name)
                 .putInt("jpeg_quality", e.jpegQuality)
+                .putBoolean("vocal_clarity_audio", e.vocalClarityAudio)
+                .putBoolean("lock_wb_exp_rec", e.lockWbExposureOnRecord)
+                .putFloat("log_lift", e.logLift.coerceIn(-0.25f, 0.45f))
                 .apply()
         } catch (_: Throwable) {
             // ignore storage errors
@@ -171,8 +177,8 @@ class PreferencesStore(context: Context) {
         val e = state.exposure
         return JSONObject().apply {
             put("app", "Reframe")
-            put("schemaVersion", 2)
-            put("appVersion", "0.4.6")
+            put("schemaVersion", 3)
+            put("appVersion", "0.4.67")
             put("mode", state.mode.name)
             put("preset", state.preset.name)
             put("frame_guide", state.frameGuide.name)
@@ -214,6 +220,9 @@ class PreferencesStore(context: Context) {
                     put("aberration_mode", e.aberrationMode.name)
                     put("color_mode", e.colorCorrectionMode.name)
                     put("jpeg_quality", e.jpegQuality)
+                    put("vocal_clarity_audio", e.vocalClarityAudio)
+                    put("lock_wb_exp_rec", e.lockWbExposureOnRecord)
+                    put("log_lift", e.logLift.toDouble())
                 }
             )
         }.toString(2)
@@ -305,7 +314,28 @@ class PreferencesStore(context: Context) {
                     eFallback.jpegQuality,
                     "jpeg_quality",
                     "jpegQuality"
-                ).coerceIn(85, 100)
+                ).coerceIn(85, 100),
+                vocalClarityAudio = optBoolAny(
+                    expObj,
+                    root,
+                    eFallback.vocalClarityAudio,
+                    "vocal_clarity_audio",
+                    "vocalClarityAudio"
+                ),
+                lockWbExposureOnRecord = optBoolAny(
+                    expObj,
+                    root,
+                    eFallback.lockWbExposureOnRecord,
+                    "lock_wb_exp_rec",
+                    "lockWbExposureOnRecord"
+                ),
+                logLift = optFloatAny(
+                    expObj,
+                    root,
+                    eFallback.logLift,
+                    "log_lift",
+                    "logLift"
+                ).coerceIn(-0.25f, 0.45f)
             )
 
             val imported = fallback.copy(
@@ -413,6 +443,21 @@ class PreferencesStore(context: Context) {
         return fallback
     }
 
+    private fun optFloatAny(primary: JSONObject, secondary: JSONObject, fallback: Float, vararg keys: String): Float {
+        for (obj in arrayOf(primary, secondary)) {
+            for (k in keys) {
+                if (obj.has(k) && !obj.isNull(k)) {
+                    val v = obj.opt(k)
+                    when (v) {
+                        is Number -> return v.toFloat()
+                        is String -> v.trim().toFloatOrNull()?.let { return it }
+                    }
+                }
+            }
+        }
+        return fallback
+    }
+
     private fun parseVideoProfile(raw: String?, fallback: VideoProfile): VideoProfile {
         return when (normalize(raw)) {
             "STANDARD", "REC709", "709" -> VideoProfile.STANDARD
@@ -420,6 +465,7 @@ class PreferencesStore(context: Context) {
             "DIRECT_LOG", "LOG" -> VideoProfile.DIRECT_LOG
             "S_LOG_STYLE", "S_LOG", "CLOG", "C_LOG", "CINEMA_LOG" -> VideoProfile.S_LOG_STYLE
             "SAMSUNG_LOG", "SAMSUNG", "SLOG" -> VideoProfile.SAMSUNG_LOG
+            "SLOG3_10BIT", "SLOG3", "SONY_SLOG3", "SONY_SLOG3_10BIT", "S_LOG3" -> VideoProfile.SLOG3_10BIT
             "HLG10", "HLG", "HLG_10" -> VideoProfile.HLG10
             else -> parseEnumCaseInsensitive(raw, fallback)
         }

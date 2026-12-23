@@ -32,6 +32,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.ln
+import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -93,6 +94,7 @@ enum class VideoProfile(
     DIRECT_LOG("direct_log", "DirectLog", "LOG", "Wide-latitude Open Camera–style log curve for grading."),
     S_LOG_STYLE("s_log", "Cinema Log", "C-LOG", "High-latitude flat log curve with soft highlight rolloff."),
     SAMSUNG_LOG("samsung_log", "Samsung Log", "S-LOG", "Samsung Log–inspired wide-dynamic-range curve with lifted shadows & soft highlights."),
+    SLOG3_10BIT("slog3_10bit", "Sony S-Log3 10-bit", "S-LOG3", "Sony S-Log3 curve; uses 10-bit capture when the lens supports HDR10/HLG10."),
     HLG10("hlg10", "HLG 10-bit", "HLG10", "Native 10-bit HLG HDR on Android 13+ supported lenses.")
 }
 
@@ -257,7 +259,10 @@ data class ManualExposureState(
     val zoomRatio: Float = 1f,
     val oisEnabled: Boolean = true,
     val audioEnabled: Boolean = true,
+    val vocalClarityAudio: Boolean = false,
+    val lockWbExposureOnRecord: Boolean = false,
     val videoProfile: VideoProfile = VideoProfile.STANDARD,
+    val logLift: Float = 0.0f, // -0.25..+0.45 fine-tune brightness/flatness of Log curves per device
     val videoCodec: VideoCodec = VideoCodec.AUTO,
     val videoBitrateMbps: Int = 30,
     // Photo format, filename prefix, aspect ratio & chosen resolution ("WxH", null = largest supported for aspect)
@@ -265,7 +270,7 @@ data class ManualExposureState(
     val filePrefix: String = "RF",
     val photoAspect: PhotoAspect = PhotoAspect.RATIO_4_3,
     val selectedPhotoSizeKey: String? = null,
-    // Natural Open Camera–style Camera2 ISP processing (strictly capability-gated)
+    // Natural Open Camera–style Camera2 ISP processing (applies to BOTH Photo & Video; strictly capability-gated)
     val processingPreset: ProcessingPreset = ProcessingPreset.NATURAL,
     val noiseReductionMode: IspLevel = IspLevel.FAST,
     val edgeMode: IspLevel = IspLevel.OFF,
@@ -310,9 +315,19 @@ class Camera2Engine(private val context: Context) {
     @Volatile
     var onFaceCountChanged: ((Int) -> Unit)? = null
     @Volatile
+    var faceDetectActive: Boolean = true
+    @Volatile
     private var lastFaceCount: Int = -1
     @Volatile
     private var lastFaceReportMs: Long = 0L
+
+    fun getCurrentVideoFileSizeBytes(): Long {
+        return try {
+            tempVideoFile?.takeIf { it.exists() }?.length() ?: 0L
+        } catch (_: Throwable) {
+            0L
+        }
+    }
     @Volatile
     private var lastAutoTelemetryMs: Long = 0L
     @Volatile
@@ -902,6 +917,7 @@ class Camera2Engine(private val context: Context) {
         mode: ReframeMode,
         previewSurface: Surface,
         exposure: ManualExposureState,
+        activeAspect: PhotoAspect = exposure.photoAspect,
         retryAttempt: Int = 0,
         onReady: (Size) -> Unit,
         onError: (String) -> Unit
@@ -936,7 +952,7 @@ class Camera2Engine(private val context: Context) {
         minFocusDistance = safeCharGet(chars, CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         maxToneMapCurvePoints = (safeCharGet(chars, CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 32).coerceIn(16, 64)
 
-        val optimalPreview = pickOptimalPreviewSize(lens, exposure.photoAspect)
+        val optimalPreview = pickOptimalPreviewSize(lens, activeAspect)
 
         try {
             cameraManager.openCamera(
@@ -979,7 +995,7 @@ class Camera2Engine(private val context: Context) {
                         ) {
                             backgroundHandler?.postDelayed({
                                 if (gen == sessionGeneration && previewSurface.isValid) {
-                                    openLens(lens, mode, previewSurface, exposure, retryAttempt + 1, onReady, onError)
+                                    openLens(lens, mode, previewSurface, exposure, activeAspect, retryAttempt + 1, onReady, onError)
                                 }
                             }, 350L * (retryAttempt + 1))
                         } else {
@@ -993,7 +1009,7 @@ class Camera2Engine(private val context: Context) {
             if (retryAttempt < 2) {
                 backgroundHandler?.postDelayed({
                     if (gen == sessionGeneration && previewSurface.isValid) {
-                        openLens(lens, mode, previewSurface, exposure, retryAttempt + 1, onReady, onError)
+                        openLens(lens, mode, previewSurface, exposure, activeAspect, retryAttempt + 1, onReady, onError)
                     }
                 }, 400L)
             } else {
@@ -1019,7 +1035,7 @@ class Camera2Engine(private val context: Context) {
             val outputs = mutableListOf<OutputConfiguration>()
             val useHlg10 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 mode == ReframeMode.VIDEO &&
-                exposure.videoProfile == VideoProfile.HLG10 &&
+                (exposure.videoProfile == VideoProfile.HLG10 || exposure.videoProfile == VideoProfile.SLOG3_10BIT) &&
                 lens.supportsHlg10
 
             val previewOut = OutputConfiguration(previewSurface).apply {
@@ -1072,7 +1088,8 @@ class Camera2Engine(private val context: Context) {
                                 val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "heic")
                                 val uri = MediaStorage.saveBytes(context, bytes, name, "image/heic")
                                 if (uri != null) {
-                                    onCaptureSavedCallback?.invoke(uri, false, "Saved $name")
+                                    val sizeTag = MediaStorage.formatBytesMb(bytes.size.toLong())
+                                    onCaptureSavedCallback?.invoke(uri, false, "Saved HEIC · $sizeTag")
                                 }
                             } catch (_: Throwable) {
                                 // ignore save error
@@ -1118,20 +1135,23 @@ class Camera2Engine(private val context: Context) {
                                         val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "png")
                                         val uri = MediaStorage.saveBytes(context, pngBytes, name, "image/png")
                                         if (uri != null) {
-                                            onCaptureSavedCallback?.invoke(uri, false, "Saved $name")
+                                            val sizeTag = MediaStorage.formatBytesMb(pngBytes.size.toLong())
+                                            onCaptureSavedCallback?.invoke(uri, false, "Saved PNG · $sizeTag")
                                         }
                                     } else {
                                         val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "jpg")
                                         val uri = MediaStorage.saveBytes(context, bytes, name, "image/jpeg")
                                         if (uri != null) {
-                                            onCaptureSavedCallback?.invoke(uri, false, "PNG fallback · $name")
+                                            val sizeTag = MediaStorage.formatBytesMb(bytes.size.toLong())
+                                            onCaptureSavedCallback?.invoke(uri, false, "Saved JPG · $sizeTag")
                                         }
                                     }
                                 } else {
                                     val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "jpg")
                                     val uri = MediaStorage.saveBytes(context, bytes, name, "image/jpeg")
                                     if (uri != null) {
-                                        onCaptureSavedCallback?.invoke(uri, false, "Saved $name")
+                                        val sizeTag = MediaStorage.formatBytesMb(bytes.size.toLong())
+                                        onCaptureSavedCallback?.invoke(uri, false, "Saved JPG · $sizeTag")
                                     }
                                 }
                             } catch (_: Throwable) {
@@ -1249,7 +1269,13 @@ class Camera2Engine(private val context: Context) {
                     }
                 }
                 MediaStorage.finalizePendingUri(context, uri)
-                onCaptureSavedCallback?.invoke(uri, false, "Saved $name")
+                val sizeBytes = try {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+                } catch (_: Throwable) {
+                    0L
+                }
+                val msg = if (sizeBytes > 0L) "Saved RAW DNG · ${MediaStorage.formatBytesMb(sizeBytes)}" else "Saved $name"
+                onCaptureSavedCallback?.invoke(uri, false, msg)
             }
         } catch (_: Exception) {
             // ignore
@@ -1507,18 +1533,32 @@ class Camera2Engine(private val context: Context) {
             val size: Size,
             val bitrateBps: Int,
             val includeFps: Boolean,
-            val includeAudio: Boolean
+            val audioSource: Int?
         )
 
-        val attempts = linkedSetOf(
-            RecorderAttempt(chosenCodec, videoSize, targetBitrateBps, true, recordAudio),
-            RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), true, recordAudio),
-            RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), false, recordAudio),
-            RecorderAttempt(VideoCodec.H264, fallback720, safeBitrateFor(fallback720), false, recordAudio)
-        ).toMutableList()
+        val preferredAudioSrc = if (exposure.vocalClarityAudio) {
+            MediaRecorder.AudioSource.VOICE_RECOGNITION
+        } else {
+            MediaRecorder.AudioSource.CAMCORDER
+        }
+        val audioBitrate = if (exposure.vocalClarityAudio) 256_000 else 192_000
+
+        val attempts = linkedSetOf<RecorderAttempt>()
         if (recordAudio) {
-            attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), false, false))
-            attempts.add(RecorderAttempt(VideoCodec.H264, fallback720, safeBitrateFor(fallback720), false, false))
+            attempts.add(RecorderAttempt(chosenCodec, videoSize, targetBitrateBps, true, preferredAudioSrc))
+            if (preferredAudioSrc != MediaRecorder.AudioSource.MIC) {
+                attempts.add(RecorderAttempt(chosenCodec, videoSize, targetBitrateBps, true, MediaRecorder.AudioSource.MIC))
+            }
+            attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), true, MediaRecorder.AudioSource.MIC))
+            attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), false, MediaRecorder.AudioSource.MIC))
+            attempts.add(RecorderAttempt(VideoCodec.H264, fallback720, safeBitrateFor(fallback720), false, MediaRecorder.AudioSource.MIC))
+            attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), false, null))
+            attempts.add(RecorderAttempt(VideoCodec.H264, fallback720, safeBitrateFor(fallback720), false, null))
+        } else {
+            attempts.add(RecorderAttempt(chosenCodec, videoSize, targetBitrateBps, true, null))
+            attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), true, null))
+            attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), false, null))
+            attempts.add(RecorderAttempt(VideoCodec.H264, fallback720, safeBitrateFor(fallback720), false, null))
         }
 
         var preparedRecorder: MediaRecorder? = null
@@ -1534,8 +1574,8 @@ class Camera2Engine(private val context: Context) {
             }
             try {
                 candidate.apply {
-                    if (attempt.includeAudio) {
-                        setAudioSource(MediaRecorder.AudioSource.MIC)
+                    if (attempt.audioSource != null) {
+                        setAudioSource(attempt.audioSource)
                     }
                     setVideoSource(MediaRecorder.VideoSource.SURFACE)
                     setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
@@ -1546,16 +1586,16 @@ class Camera2Engine(private val context: Context) {
                     }
                     setVideoSize(attempt.size.width, attempt.size.height)
                     setVideoEncoder(resolveEncoderConstant(attempt.codec))
-                    if (attempt.includeAudio) {
+                    if (attempt.audioSource != null) {
                         setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                        setAudioEncodingBitRate(192_000)
+                        setAudioEncodingBitRate(if (attempt.audioSource == MediaRecorder.AudioSource.VOICE_RECOGNITION) audioBitrate else 192_000)
                         setAudioSamplingRate(48_000)
                     }
                     setOrientationHint(orientHint)
                     prepare()
                 }
                 preparedRecorder = candidate
-                usedFallbackAudioOff = recordAudio && !attempt.includeAudio
+                usedFallbackAudioOff = recordAudio && attempt.audioSource == null
                 break
             } catch (e: Exception) {
                 lastSetupError = e
@@ -1585,6 +1625,11 @@ class Camera2Engine(private val context: Context) {
         }
 
         val previewAspect = if (preset.isOpenGate) PhotoAspect.RATIO_4_3 else PhotoAspect.RATIO_16_9
+        val recordExposure = if (exposure.lockWbExposureOnRecord) {
+            exposure.copy(aeLocked = true)
+        } else {
+            exposure
+        }
         mediaRecorder = recorder
         createPreviewSession(
             camera = camera,
@@ -1593,10 +1638,17 @@ class Camera2Engine(private val context: Context) {
             mode = ReframeMode.VIDEO,
             previewSurface = previewSurface,
             previewSize = pickOptimalPreviewSize(lens, previewAspect),
-            exposure = exposure,
+            exposure = recordExposure,
             recorderSurface = recorder.surface,
             onReady = {
                 try {
+                    if (exposure.lockWbExposureOnRecord) {
+                        previewRequestBuilder?.let { b ->
+                            safeSet(b, CaptureRequest.CONTROL_AE_LOCK, true)
+                            safeSet(b, CaptureRequest.CONTROL_AWB_LOCK, true)
+                            captureSession?.setRepeatingRequest(b.build(), repeatingCaptureCallback, backgroundHandler)
+                        }
+                    }
                     recorder.start()
                     isRecordingVideo = true
                     onStarted()
@@ -1676,9 +1728,12 @@ class Camera2Engine(private val context: Context) {
                 // ignore
             }
             if (file != null) {
-                if (stoppedCleanly && file.length() > 0L) {
+                val clipBytes = file.length()
+                if (stoppedCleanly && clipBytes > 0L) {
                     val uri = MediaStorage.moveTempVideoToGallery(context, file)
-                    if (uri != null) onSaved(uri, true, "Saved clip")
+                    if (uri != null) {
+                        onSaved(uri, true, "Saved clip · ${MediaStorage.formatBytesMb(clipBytes)}")
+                    }
                 } else {
                     try {
                         if (file.exists()) file.delete()
@@ -1696,6 +1751,7 @@ class Camera2Engine(private val context: Context) {
         } else {
             exposure.photoAspect
         }
+        val unlockedExposure = exposure.copy(aeLocked = false)
         createPreviewSession(
             camera = camera,
             gen = sessionGeneration,
@@ -1703,9 +1759,14 @@ class Camera2Engine(private val context: Context) {
             mode = mode,
             previewSurface = previewSurface,
             previewSize = pickOptimalPreviewSize(lens, previewAspect),
-            exposure = exposure,
+            exposure = unlockedExposure,
             recorderSurface = null,
-            onReady = {},
+            onReady = {
+                previewRequestBuilder?.let { b ->
+                    safeSet(b, CaptureRequest.CONTROL_AWB_LOCK, false)
+                    safeSet(b, CaptureRequest.CONTROL_AE_LOCK, false)
+                }
+            },
             onError = {}
         )
     }
@@ -1865,8 +1926,9 @@ class Camera2Engine(private val context: Context) {
             }
 
             val cb = onFaceCountChanged ?: return
+            if (!faceDetectActive) return
             if (currentLens?.facing != CameraCharacteristics.LENS_FACING_FRONT) return
-            if (now - lastFaceReportMs < 220L) return
+            if (now - lastFaceReportMs < 350L) return
             val faces = try { result.get(CaptureResult.STATISTICS_FACES) } catch (_: Throwable) { null }
             val count = faces?.size ?: 0
             if (count != lastFaceCount) {
@@ -2063,6 +2125,26 @@ class Camera2Engine(private val context: Context) {
                 safeSet(builder, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             }
             safeSet(builder, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+            // Match Open Camera: disable vendor Auto-Night/Scene brighten overrides so indoor Auto shots
+            // preserve realistic room lighting instead of blowing out highlights and adding noise.
+            if (lens.supportedSceneModes.isNotEmpty()) {
+                safeSet(builder, CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED)
+            }
+            safeSet(
+                builder,
+                CaptureRequest.CONTROL_CAPTURE_INTENT,
+                when {
+                    isStillCapture -> CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
+                    mode == ReframeMode.VIDEO -> CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
+                    else -> CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW
+                }
+            )
+            applyIfSupported(
+                builder,
+                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+                CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO,
+                lens.supportedAntibandingModes
+            )
             if (lens.supportsEvCompensation) {
                 safeSet(
                     builder,
@@ -2119,8 +2201,8 @@ class Camera2Engine(private val context: Context) {
             }
         }
 
-        // Enable hardware Face Detection on front camera for smart group-selfie auto-widen
-        if (lens.supportsFaceDetect && lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+        // Enable hardware Face Detection on front camera only when active (saves battery in Settings/back cam)
+        if (faceDetectActive && lens.supportsFaceDetect && lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
             safeSet(builder, CaptureRequest.STATISTICS_FACE_DETECT_MODE, lens.maxFaceDetectMode)
         } else {
             safeSet(builder, CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF)
@@ -2128,18 +2210,21 @@ class Camera2Engine(private val context: Context) {
 
         // Clean Open Camera–style tone handling:
         // NEVER override the phone ISP's adaptive tone curve in Photo/RAW, Rec.709 Video, or native HLG10.
-        // Explicitly reset TONEMAP_MODE in the else branch so switching back from FLAT/LOG/C-LOG
-        // immediately clears any stale TONEMAP_MODE_CONTRAST_CURVE on previewRequestBuilder.
         val useVideoLogCurve = mode == ReframeMode.VIDEO &&
             lens.supportsToneMapCurve &&
             (state.videoProfile == VideoProfile.FLAT ||
                 state.videoProfile == VideoProfile.DIRECT_LOG ||
                 state.videoProfile == VideoProfile.S_LOG_STYLE ||
                 state.videoProfile == VideoProfile.SAMSUNG_LOG ||
+                (state.videoProfile == VideoProfile.SLOG3_10BIT && !lens.supportsHlg10) ||
                 (state.videoProfile == VideoProfile.HLG10 && !lens.supportsHlg10))
 
         if (useVideoLogCurve) {
-            val curve = buildToneMapCurve(profile = state.videoProfile, maxPoints = maxToneMapCurvePoints)
+            val curve = buildToneMapCurve(
+                profile = state.videoProfile,
+                maxPoints = maxToneMapCurvePoints,
+                logLift = state.logLift
+            )
             if (curve != null) {
                 try {
                     builder.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
@@ -2165,11 +2250,9 @@ class Camera2Engine(private val context: Context) {
             }
         }
 
-        // Strict hardware-gated Camera2 ISP pipeline controls (resolve against supported modes, true WYSIWYG)
+        // Unified Camera2 ISP processing (applies identically to BOTH Photo & Video — strictly hardware-gated)
         val nrInt = mapNrMode(resolveSupportedIspLevel(state.noiseReductionMode, lens.supportedNrModes, ::mapNrMode))
-        // Keep edge sharpening OFF during Log video recording to prevent halo ringing in grading
-        val desiredEdge = if (useVideoLogCurve) IspLevel.OFF else state.edgeMode
-        val edgeInt = mapEdgeMode(resolveSupportedIspLevel(desiredEdge, lens.supportedEdgeModes, ::mapEdgeMode))
+        val edgeInt = mapEdgeMode(resolveSupportedIspLevel(state.edgeMode, lens.supportedEdgeModes, ::mapEdgeMode))
         val shadingInt = mapShadingMode(resolveSupportedIspLevel(state.shadingMode, lens.supportedShadingModes, ::mapShadingMode))
         val hotPixelInt = mapHotPixelMode(resolveSupportedIspLevel(state.hotPixelMode, lens.supportedHotPixelModes, ::mapHotPixelMode))
         val aberrationInt = mapAberrationMode(resolveSupportedIspLevel(state.aberrationMode, lens.supportedAberrationModes, ::mapAberrationMode))
@@ -2195,15 +2278,17 @@ class Camera2Engine(private val context: Context) {
     }
 
     /**
-     * Generates hardware-safe, strictly monotonic cinema Log transfer curves.
-     * Log profiles preserve an authentic lifted black toe and gentle highlight roll-off shoulder
-     * instead of re-normalizing to (0,0)->(1,1), giving genuinely flat grading latitude.
-     * Samples are denser in the shadows (t^1.85) to prevent banding in the toe region.
+     * Generates hardware-safe, strictly monotonic cinema Log transfer curves (including authentic Sony S-Log3).
+     * Balanced midtones prevent Qualcomm/Snapdragon ISPs (e.g. POCO F7) from rendering darker than Flat,
+     * while the user-adjustable [logLift] slider lets any device dial in exact shadow lift & flatness.
      */
-    private fun buildToneMapCurve(profile: VideoProfile, maxPoints: Int): TonemapCurve? {
+    private fun buildToneMapCurve(profile: VideoProfile, maxPoints: Int, logLift: Float = 0f): TonemapCurve? {
         val count = maxPoints.coerceIn(16, 48)
         val points = FloatArray(count * 2)
         var prevY = 0f
+        val safeLift = logLift.coerceIn(-0.25f, 0.45f)
+        val liftGamma = (1f + safeLift * 1.45f).coerceIn(0.65f, 1.75f)
+        val toeBoost = (safeLift * 0.14f).coerceIn(-0.04f, 0.08f)
 
         val srgb: (Float) -> Float = { x ->
             if (x <= 0.0031308f) 12.92f * x
@@ -2213,30 +2298,47 @@ class Camera2Engine(private val context: Context) {
             (ln(1f + a * x) / ln(1f + a)).coerceIn(0f, 1f)
         }
         val liftRange: (Float, Float, Float) -> Float = { v, toe, peak ->
-            (toe + v.coerceIn(0f, 1f) * (peak - toe)).coerceIn(0f, 1f)
+            val adjToe = (toe + toeBoost).coerceIn(0.01f, 0.20f)
+            val gammaOut = v.coerceIn(0f, 1f).pow(1f / liftGamma)
+            (adjToe + gammaOut * (peak - adjToe)).coerceIn(0f, 1f)
+        }
+        // Official Sony S-Log3 OETF (normalized 10-bit code values 0..1023 -> 0..1)
+        val sonySLog3: (Float) -> Float = { x ->
+            val raw = if (x >= 0.01125000f) {
+                (420.0 + log10((x + 0.01) / (0.18 + 0.01)) * 261.5) / 1023.0
+            } else {
+                (x * (171.2102946929 - 95.0) / 0.01125000 + 95.0) / 1023.0
+            }
+            raw.toFloat().coerceIn(0f, 1f)
         }
 
         val evalCurve: (Float) -> Float = { x ->
             when (profile) {
                 VideoProfile.FLAT -> {
-                    // Subtle flat neutral curve with slight toe lift (0.03) and soft shoulder (0.97)
-                    val base = 0.55f * srgb(x) + 0.45f * ocLog(12f, x)
-                    liftRange(base, 0.03f, 0.97f)
+                    // Balanced flat neutral curve slightly above sRGB with gentle toe lift
+                    val base = 0.48f * srgb(x) + 0.52f * ocLog(16f, x)
+                    liftRange(base, 0.035f, 0.97f)
                 }
                 VideoProfile.DIRECT_LOG -> {
-                    // True neutral Log curve with lifted shadows (0.065) and smooth roll-off (0.94)
-                    val logBase = 0.72f * ocLog(36f, x) + 0.28f * x.pow(1f / 2.8f)
-                    liftRange(logBase, 0.065f, 0.94f)
+                    // Open neutral Log curve with brighter 18% mid-grey so Snapdragon ISPs never crush darker
+                    val logBase = 0.68f * ocLog(32f, x) + 0.32f * x.pow(1f / 2.65f)
+                    liftRange(logBase, 0.06f, 0.95f)
                 }
                 VideoProfile.S_LOG_STYLE -> {
-                    // Classic cinema S-Log–style flat transfer curve: lifted toe (0.095), rolled shoulder (0.92)
-                    val logBase = 0.80f * ocLog(65f, x) + 0.20f * x.pow(1f / 3.2f)
-                    liftRange(logBase, 0.095f, 0.92f)
+                    // Filmic cinema Log with uncrushed shadow toe and smooth highlight roll-off
+                    val logBase = 0.72f * ocLog(48f, x) + 0.28f * x.pow(1f / 2.95f)
+                    liftRange(logBase, 0.08f, 0.94f)
                 }
                 VideoProfile.SAMSUNG_LOG -> {
-                    // Samsung Log–style wide-latitude curve: clean uncrushed toe (0.085), soft peak (0.93)
-                    val logBase = 0.76f * ocLog(52f, x) + 0.24f * x.pow(1f / 3.0f)
-                    liftRange(logBase, 0.085f, 0.93f)
+                    // Samsung Log–style wide-latitude curve with healthy shadow placement
+                    val logBase = 0.70f * ocLog(42f, x) + 0.30f * x.pow(1f / 2.85f)
+                    liftRange(logBase, 0.075f, 0.94f)
+                }
+                VideoProfile.SLOG3_10BIT -> {
+                    // Authentic Sony S-Log3 normalized gently to keep usable highlights & midtones on mobile sensors
+                    val base = sonySLog3(x * 1.35f)
+                    val sNorm = (base - sonySLog3(0f)) / (sonySLog3(1.35f) - sonySLog3(0f)).coerceAtLeast(0.01f)
+                    liftRange(0.75f * sNorm + 0.25f * ocLog(40f, x), 0.085f, 0.94f)
                 }
                 VideoProfile.HLG10 -> {
                     // Rec.2100 HLG OETF fallback for devices without native 10-bit HLG session support

@@ -38,9 +38,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -212,11 +212,13 @@ fun ZoomControlDeck(
     onToggleArc: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val view = LocalView.current
+    val isFront = activeLens.facing == CameraCharacteristics.LENS_FACING_FRONT
+    val dragGroupKey = if (isFront) "front" else "back"
     val stops = remember(backLenses, frontLenses, activeLens.key) {
         buildZoomStops(backLenses, frontLenses, activeLens)
     }
-    val isFront = activeLens.facing == CameraCharacteristics.LENS_FACING_FRONT
     val frontVirtualWideScale = if (
         isFront &&
         frontLenses.none { it.opticalMult < 0.92f } &&
@@ -238,14 +240,18 @@ fun ZoomControlDeck(
     val latestOnScrub by rememberUpdatedState(onScrubEffectiveZoom)
     val latestBack by rememberUpdatedState(backLenses)
     val latestFront by rememberUpdatedState(frontLenses)
+    val latestActiveLens by rememberUpdatedState(activeLens)
     val latestMinEff by rememberUpdatedState(minEff)
     val latestMaxEff by rememberUpdatedState(maxEff)
     val latestStops by rememberUpdatedState(stops)
     val latestFrontScale by rememberUpdatedState(frontVirtualWideScale)
-    val lastHapticStopIdx = remember(activeLens.key) { mutableIntStateOf(-1) }
-    var isDraggingPill by remember(activeLens.key) { mutableStateOf(false) }
-    var isDraggingArc by remember(activeLens.key) { mutableStateOf(false) }
-    var dragZoomAccum by remember(activeLens.key) { mutableFloatStateOf(effectiveZoom) }
+    val latestIsFront by rememberUpdatedState(isFront)
+    // Key drag states on facing ("front"/"back") rather than activeLens.key so switching
+    // separate physical cameras (1× ↔ 0.6×) mid-drag never kills the gesture!
+    val lastHapticStopIdx = remember(dragGroupKey) { mutableIntStateOf(-1) }
+    var isDraggingPill by remember(dragGroupKey) { mutableStateOf(false) }
+    var isDraggingArc by remember(dragGroupKey) { mutableStateOf(false) }
+    var dragZoomAccum by remember(dragGroupKey) { mutableFloatStateOf(effectiveZoom) }
     var lastArcInteractMs by remember { mutableLongStateOf(0L) }
 
     // Auto-hide the rotary zoom arc 1.8s after the user finishes zooming or stops interacting
@@ -260,12 +266,13 @@ fun ZoomControlDeck(
         val lo = latestMinEff
         val hi = latestMaxEff
         val clamped = desiredEff.coerceIn(lo, hi)
-        val isFrontNow = activeLens.facing == CameraCharacteristics.LENS_FACING_FRONT
+        val isFrontNow = latestIsFront
+        val currLens = latestActiveLens
         val chosenLens: DetectedLens
         val local: Float
         if (isFrontNow) {
             val fWide = latestFront.firstOrNull { it.opticalMult < 0.92f }
-            val fMain = latestFront.firstOrNull { it.opticalMult >= 0.92f } ?: activeLens
+            val fMain = latestFront.firstOrNull { it.opticalMult >= 0.92f } ?: currLens
             if (fWide != null && clamped < 0.92f) {
                 chosenLens = fWide
                 local = (clamped / chosenLens.opticalMult).coerceIn(chosenLens.minZoom, chosenLens.maxZoom)
@@ -275,16 +282,20 @@ fun ZoomControlDeck(
             }
         } else {
             val back = latestBack
-            val main = back.firstOrNull { it.opticalMult in 0.88f..1.16f } ?: activeLens
+            val main = back.firstOrNull { it.opticalMult in 0.88f..1.16f } ?: currLens
             val uw = back.firstOrNull { it.opticalMult < 0.78f }
             val tele = back.filter { it.opticalMult >= 1.7f }.maxByOrNull {
                 if (clamped >= it.opticalMult * 0.98f) it.opticalMult else 0f
             }?.takeIf { clamped >= it.opticalMult * 0.98f }
 
+            // Hysteresis when UW and Main are separate physical camera IDs prevents oscillating/freezing
+            val currentlyOnUw = uw != null && currLens.key == uw.key && main.minZoom >= 0.85f
+            val switchToUwThreshold = if (currentlyOnUw) 0.94f else 0.84f
+
             // Keep 2x on the main color sensor unless a genuine optical tele lens matches
             chosenLens = when {
                 main.minZoom < 0.85f && clamped < 0.92f -> main
-                uw != null && clamped < 0.92f -> uw
+                uw != null && clamped < switchToUwThreshold -> uw
                 tele != null && !(main.isLogicalMultiCam && tele.opticalMult <= main.maxZoom) -> tele
                 else -> main
             }
@@ -293,7 +304,7 @@ fun ZoomControlDeck(
         val hitIdx = latestStops.indexOfFirst { abs(clamped - it.effectiveZoom) < 0.08f }
         if (hitIdx >= 0 && hitIdx != lastHapticStopIdx.intValue) {
             lastHapticStopIdx.intValue = hitIdx
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            ReframeHaptics.tick(context, view)
         } else if (hitIdx < 0) {
             lastHapticStopIdx.intValue = -1
         }
@@ -321,7 +332,7 @@ fun ZoomControlDeck(
                 stops = stops,
                 accent = accent,
                 iconRotationDeg = iconRotationDeg,
-                activeLensKey = activeLens.key,
+                dragGroupKey = dragGroupKey,
                 onDragStateChange = { active ->
                     isDraggingArc = active
                     lastArcInteractMs = System.nanoTime()
@@ -342,7 +353,7 @@ fun ZoomControlDeck(
                 .clip(CircleShape)
                 .background(Color(0x8A000000))
                 .border(0.5.dp, Color(0x30FFFFFF), CircleShape)
-                .pointerInput(activeLens.key) {
+                .pointerInput(dragGroupKey) {
                     detectHorizontalDragGestures(
                         onDragStart = {
                             isDraggingPill = true
@@ -409,7 +420,7 @@ fun ZoomControlDeck(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            ReframeHaptics.tick(context, view)
                             lastArcInteractMs = System.nanoTime()
                             if (active) {
                                 onToggleArc(!showArc)
@@ -445,7 +456,7 @@ private fun RotaryArcDial(
     stops: List<ZoomStop>,
     accent: ReframeAccent,
     iconRotationDeg: Float,
-    activeLensKey: String,
+    dragGroupKey: String,
     onDragStateChange: (Boolean) -> Unit,
     onScrubZoom: (Float) -> Unit,
     onClose: () -> Unit
@@ -460,8 +471,8 @@ private fun RotaryArcDial(
     val latestMax by rememberUpdatedState(maxZoom)
     val latestOnScrub by rememberUpdatedState(onScrubZoom)
     val latestOnDragState by rememberUpdatedState(onDragStateChange)
-    var localNorm by remember(activeLensKey) { mutableFloatStateOf(currNorm) }
-    var dragging by remember(activeLensKey) { mutableStateOf(false) }
+    var localNorm by remember(dragGroupKey) { mutableFloatStateOf(currNorm) }
+    var dragging by remember(dragGroupKey) { mutableStateOf(false) }
 
     val drawNorm = if (dragging) localNorm else currNorm
 
@@ -470,7 +481,7 @@ private fun RotaryArcDial(
             .fillMaxWidth()
             .height(148.dp)
             .padding(bottom = 52.dp)
-            .pointerInput(activeLensKey) {
+            .pointerInput(dragGroupKey) {
                 detectTapGestures { offset ->
                     val lo = latestMin.coerceAtLeast(0.4f)
                     val hi = latestMax.coerceAtLeast(lo + 0.1f)
@@ -480,7 +491,7 @@ private fun RotaryArcDial(
                     latestOnScrub(z)
                 }
             }
-            .pointerInput(activeLensKey) {
+            .pointerInput(dragGroupKey) {
                 detectHorizontalDragGestures(
                     onDragStart = {
                         dragging = true

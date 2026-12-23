@@ -3,6 +3,7 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
@@ -13,6 +14,11 @@
     <uses-feature android:name="android.hardware.camera.capability.manual_post_processing" android:required="false" />
 
     <queries>
+        <!-- Dedicated gallery category so Android 11+ surfaces OEM built-in galleries -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_GALLERY" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="image/*" />
@@ -21,6 +27,26 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="video/*" />
         </intent>
+        <!-- Common OEM & popular gallery packages that may omit generic APP_GALLERY visibility -->
+        <package android:name="com.miui.gallery" />
+        <package android:name="com.sec.android.gallery3d" />
+        <package android:name="com.google.android.apps.photos" />
+        <package android:name="com.google.android.apps.photosgo" />
+        <package android:name="com.coloros.gallery3d" />
+        <package android:name="com.oplus.gallery" />
+        <package android:name="com.oneplus.gallery" />
+        <package android:name="com.vivo.gallery" />
+        <package android:name="com.huawei.photos" />
+        <package android:name="com.hihonor.photos" />
+        <package android:name="com.sonyericsson.album" />
+        <package android:name="com.asus.gallery" />
+        <package android:name="com.android.gallery3d" />
+        <package android:name="com.google.android.gallery3d" />
+        <package android:name="org.fossify.gallery" />
+        <package android:name="com.simplemobiletools.gallery.pro" />
+        <package android:name="com.simplemobiletools.gallery" />
+        <package android:name="com.alensw.PicFolder" />
+        <package android:name="com.motorola.gallery" />
     </queries>
 
     <application

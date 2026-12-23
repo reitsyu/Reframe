@@ -9,6 +9,7 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -26,6 +27,77 @@ data class SavedMediaItem(
 
 object MediaStorage {
     private const val RELATIVE_ALBUM = "DCIM/Reframe"
+
+    fun formatBytesMb(bytes: Long): String {
+        val safe = bytes.coerceAtLeast(0L)
+        val mb = safe / (1024.0 * 1024.0)
+        return when {
+            mb >= 1024.0 -> String.format(Locale.US, "%.2f GB", mb / 1024.0)
+            mb >= 100.0 -> String.format(Locale.US, "%.0f MB", mb)
+            mb >= 10.0 -> String.format(Locale.US, "%.1f MB", mb)
+            mb >= 0.1 -> String.format(Locale.US, "%.1f MB", mb)
+            else -> String.format(Locale.US, "%.0f KB", (safe / 1024.0).coerceAtLeast(0.0))
+        }
+    }
+
+    fun getAvailableStorageBytes(context: Context): Long {
+        return try {
+            val target = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
+            val path = if (target.exists()) target.absolutePath else context.filesDir.absolutePath
+            StatFs(path).availableBytes
+        } catch (_: Throwable) {
+            try {
+                StatFs(context.filesDir.absolutePath).availableBytes
+            } catch (_: Throwable) {
+                0L
+            }
+        }
+    }
+
+    fun estimatePhotoSizeBytes(
+        ext: String,
+        width: Int,
+        height: Int,
+        jpegQuality: Int
+    ): Long {
+        val pixels = width.coerceAtLeast(640).toLong() * height.coerceAtLeast(480).toLong()
+        return when (ext.lowercase(Locale.US)) {
+            "dng" -> (pixels * 2L).coerceAtLeast(6_000_000L) // ~16-bit packed sensor RAW estimate
+            "png" -> (pixels * 1.45).toLong().coerceAtLeast(2_000_000L)
+            "heic" -> {
+                val qScale = (jpegQuality.coerceIn(85, 100) / 96.0)
+                (pixels * 0.22 * qScale).toLong().coerceAtLeast(500_000L)
+            }
+            else -> {
+                val qScale = (jpegQuality.coerceIn(85, 100) / 96.0)
+                (pixels * 0.36 * qScale).toLong().coerceAtLeast(800_000L)
+            }
+        }
+    }
+
+    fun estimateRemainingShots(freeBytes: Long, estimatedShotBytes: Long): Int {
+        if (freeBytes <= 0L || estimatedShotBytes <= 0L) return 0
+        return (freeBytes / estimatedShotBytes).coerceIn(0L, 99_999L).toInt()
+    }
+
+    fun estimateRemainingVideoSeconds(freeBytes: Long, bitrateMbps: Int): Long {
+        if (freeBytes <= 0L) return 0L
+        val bytesPerSec = (bitrateMbps.coerceIn(10, 200) * 1_000_000.0) / 8.0
+        return (freeBytes / bytesPerSec).toLong().coerceAtLeast(0L)
+    }
+
+    fun formatDurationShort(totalSeconds: Long): String {
+        val s = totalSeconds.coerceAtLeast(0L)
+        val hours = s / 3600L
+        val mins = (s % 3600L) / 60L
+        val secs = s % 60L
+        return when {
+            hours >= 10L -> "${hours}h"
+            hours >= 1L -> "${hours}h ${String.format(Locale.US, "%02d", mins)}m"
+            mins >= 1L -> "${mins}m"
+            else -> "${secs}s"
+        }
+    }
 
     fun sanitizePrefix(raw: String): String {
         val cleaned = raw.trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9_-]"), "")

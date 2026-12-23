@@ -25,9 +25,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,7 +68,8 @@ fun ProControlsBar(
     onResetToAuto: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val view = LocalView.current
     val evSupported = activeLens?.supportsEvCompensation == true
     val manualSensor = activeLens?.supportsManualSensor == true
     val wbSupported = activeLens?.supportsManualWhiteBalance == true
@@ -134,7 +135,7 @@ fun ProControlsBar(
                     .clip(CircleShape)
                     .alpha(if (hasAnyManualOverride) 1f else 0.35f)
                     .clickable(enabled = hasAnyManualOverride) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        ReframeHaptics.heavy(context, view)
                         resetSpinCount++
                         onSelectParam(null)
                         onResetToAuto()
@@ -159,7 +160,7 @@ fun ProControlsBar(
                 iconRotationDeg = iconRotationDeg,
                 modifier = Modifier.weight(1f)
             ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                ReframeHaptics.tick(context, view)
                 onSelectParam(if (selectedParam == ProParameter.EV) null else ProParameter.EV)
             }
 
@@ -173,7 +174,7 @@ fun ProControlsBar(
                 iconRotationDeg = iconRotationDeg,
                 modifier = Modifier.weight(1f)
             ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                ReframeHaptics.tick(context, view)
                 onSelectParam(if (selectedParam == ProParameter.S) null else ProParameter.S)
             }
 
@@ -187,7 +188,7 @@ fun ProControlsBar(
                 iconRotationDeg = iconRotationDeg,
                 modifier = Modifier.weight(1f)
             ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                ReframeHaptics.tick(context, view)
                 onSelectParam(if (selectedParam == ProParameter.ISO) null else ProParameter.ISO)
             }
 
@@ -201,7 +202,7 @@ fun ProControlsBar(
                 iconRotationDeg = iconRotationDeg,
                 modifier = Modifier.weight(1f)
             ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                ReframeHaptics.tick(context, view)
                 onSelectParam(if (selectedParam == ProParameter.WB) null else ProParameter.WB)
             }
 
@@ -223,7 +224,7 @@ fun ProControlsBar(
                 iconRotationDeg = iconRotationDeg,
                 modifier = Modifier.weight(1f)
             ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                ReframeHaptics.tick(context, view)
                 onSelectParam(if (selectedParam == ProParameter.MF) null else ProParameter.MF)
             }
         }
@@ -292,7 +293,8 @@ private fun HyperOsScrollingRuler(
     iconRotationDeg: Float,
     onChange: (ManualExposureState) -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val view = LocalView.current
 
     val evMin = engine.evRange.lower
     val evMax = engine.evRange.upper.coerceAtLeast(evMin)
@@ -506,7 +508,7 @@ private fun HyperOsScrollingRuler(
                         shape = CircleShape
                     )
                     .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        ReframeHaptics.click(context, view)
                         when (param) {
                             ProParameter.EV -> onChange(exposure.copy(evStepIndex = 0))
                             ProParameter.S -> onChange(exposure.copy(shutterAuto = true))
@@ -541,7 +543,7 @@ private fun HyperOsScrollingRuler(
                             val deltaSteps = ((offset.x - cx) / spacingPx).roundToInt()
                             val next = (latestIndex + deltaSteps).coerceIn(0, maxIdx)
                             if (next != latestIndex) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                ReframeHaptics.tick(context, view)
                                 applyIndex(next)
                             }
                         }
@@ -565,10 +567,8 @@ private fun HyperOsScrollingRuler(
                                     latestDefaultIdx
                                 } else rawNext
                                 if (next != latestIndex) {
-                                    haptic.performHapticFeedback(
-                                        if (next == latestDefaultIdx) HapticFeedbackType.LongPress
-                                        else HapticFeedbackType.TextHandleMove
-                                    )
+                                    if (next == latestDefaultIdx) ReframeHaptics.click(context, view)
+                                    else ReframeHaptics.tick(context, view)
                                     applyIndex(next)
                                 }
                             }

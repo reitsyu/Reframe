@@ -39,9 +39,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -54,7 +54,6 @@ import app.reframe.camera.engine.ManualExposureState
 import app.reframe.camera.engine.OpenGatePreset
 import app.reframe.camera.engine.PhotoAspect
 import app.reframe.camera.engine.PhotoFormat
-import app.reframe.camera.engine.ProcessingPreset
 import app.reframe.camera.engine.VideoCodec
 import app.reframe.camera.engine.VideoProfile
 import app.reframe.camera.storage.MediaStorage
@@ -155,6 +154,9 @@ fun SettingsSheet(
     onUpdateExposure: (ManualExposureState) -> Unit,
     onToggleOis: () -> Unit,
     onToggleAudio: () -> Unit,
+    onToggleVocalAudio: () -> Unit,
+    onToggleLockWbExposureOnRecord: () -> Unit,
+    onChangeLogLift: (Float) -> Unit,
     onForceSelectLens: (DetectedLens) -> Unit,
     onExportPreset: () -> Unit,
     onImportPreset: () -> Unit,
@@ -165,27 +167,28 @@ fun SettingsSheet(
         mutableStateOf(if (initialVideoTab) SettingsTab.VIDEO else SettingsTab.PHOTO)
     }
     var showLensInfo by remember { mutableStateOf(false) }
-    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val view = LocalView.current
 
     val detectedCodecs = remember { Camera2Engine.detectSupportedVideoCodecs() }
     val effectiveCodec = remember(exposure.videoCodec, detectedCodecs) {
         Camera2Engine.resolveEffectiveVideoCodec(exposure.videoCodec, detectedCodecs)
     }
 
-    // Collapsible accordion state — keeps primary card expanded per tab so screen stays clean
+    // Collapsible accordion state — ALL cards start collapsed so Settings stays compact & scannable
     val expandedCards = remember {
         mutableStateMapOf(
-            "photo_aspect" to true,
+            "photo_aspect" to false,
             "photo_format" to false,
-            "photo_isp" to false,
             "photo_front" to false,
             "photo_guides" to false,
-            "video_profile" to true,
+            "video_profile" to false,
             "video_codec" to false,
             "video_bitrate" to false,
             "video_size" to false,
             "video_audio" to false,
-            "gen_theme" to true,
+            "gen_theme" to false,
+            "gen_isp" to false,
             "gen_gallery" to false,
             "gen_comp" to false,
             "gen_behavior" to false,
@@ -195,7 +198,7 @@ fun SettingsSheet(
         )
     }
     val toggleCard: (String) -> Unit = { key ->
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        ReframeHaptics.tick(context, view)
         expandedCards[key] = !(expandedCards[key] ?: false)
     }
 
@@ -239,7 +242,7 @@ fun SettingsSheet(
                     .background(SettingsColors.Surface)
                     .border(0.75.dp, SettingsColors.Border, CircleShape)
                     .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        ReframeHaptics.tick(context, view)
                         if (showLensInfo) showLensInfo = false else onClose()
                     },
                 contentAlignment = Alignment.Center
@@ -257,7 +260,7 @@ fun SettingsSheet(
                     )
                 )
                 BasicText(
-                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.6",
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.67",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
                         fontFamily = FontFamily.Monospace,
@@ -276,7 +279,7 @@ fun SettingsSheet(
                         shape = CircleShape
                     )
                     .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        ReframeHaptics.tick(context, view)
                         showLensInfo = !showLensInfo
                     },
                 contentAlignment = Alignment.Center
@@ -318,7 +321,7 @@ fun SettingsSheet(
                         .clip(RoundedCornerShape(9.dp))
                         .background(bg)
                         .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            ReframeHaptics.tick(context, view)
                             showLensInfo = false
                             activeTab = tab
                         },
@@ -397,7 +400,7 @@ fun SettingsSheet(
                             title = "Aspect & resolution",
                             subtitle = currentSizeLabel,
                             value = if (isDng) "RAW" else activeAspect.label,
-                            expanded = expandedCards["photo_aspect"] ?: true,
+                            expanded = expandedCards["photo_aspect"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,
                             enabled = !isDng,
@@ -560,184 +563,43 @@ fun SettingsSheet(
                                     )
                                 )
                             }
-                        }
 
-                        // Camera2 ISP Processing (collapsible; disabled for RAW DNG, quality disabled for PNG/DNG)
-                        CollapsibleSettingsCard(
-                            kind = BadgeKind.SLIDERS,
-                            title = "Processing",
-                            subtitle = if (isDng) {
-                                "RAW DNG bypasses Camera2 ISP processing"
-                            } else {
-                                "Natural sensor curve — unsupported modes are skipped"
-                            },
-                            value = if (isDng) "BYPASS" else exposure.processingPreset.shortLabel,
-                            expanded = expandedCards["photo_isp"] ?: false,
-                            animationsEnabled = animationsEnabled,
-                            accent = accent,
-                            enabled = !isDng,
-                            onToggle = { toggleCard("photo_isp") }
-                        ) {
-                            Column(modifier = Modifier.alpha(if (isDng) 0.40f else 1f)) {
+                            val qualityEnabled = !isPng && !isDng
+                            val qualityLabel = if (isHeic) "HEIC quality" else "JPEG quality"
+                            Spacer(modifier = Modifier.height(12.dp))
+                            CardDivider()
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Column(modifier = Modifier.alpha(if (qualityEnabled) 1f else 0.42f)) {
+                                CardValueRow(
+                                    qualityLabel,
+                                    when {
+                                        isPng -> "Lossless"
+                                        isDng -> "N/A"
+                                        else -> "${exposure.jpegQuality}%"
+                                    },
+                                    accent
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                if (!qualityEnabled) {
+                                    BasicText(
+                                        text = if (isPng) "Lossless PNG ignores compression quality" else "RAW DNG is uncompressed sensor data",
+                                        style = TextStyle(color = SettingsColors.Subtle, fontSize = 11.sp)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    ProcessingPreset.entries.forEach { pp ->
+                                    listOf(92, 95, 98, 100).forEach { q ->
                                         TonalChip(
-                                            label = pp.shortLabel,
-                                            active = exposure.processingPreset == pp && !isDng,
+                                            label = "$q%",
+                                            active = exposure.jpegQuality == q && qualityEnabled,
                                             accent = accent,
                                             modifier = Modifier.weight(1f),
-                                            enabled = !isDng
+                                            enabled = qualityEnabled
                                         ) {
-                                            onUpdateExposure(
-                                                Camera2Engine.resolvePresetForLens(pp, activeLens, exposure)
-                                            )
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                BasicText(
-                                    text = if (isDng) {
-                                        "Noise reduction, sharpening, lens fixes, and compression do not apply to RAW DNG captures."
-                                    } else {
-                                        exposure.processingPreset.description
-                                    },
-                                    style = TextStyle(color = SettingsColors.Subtle, fontSize = 11.sp)
-                                )
-
-                                Spacer(modifier = Modifier.height(10.dp))
-                                CardDivider()
-
-                                IspModeRow(
-                                    title = "Noise reduction",
-                                    selected = exposure.noiseReductionMode,
-                                    options = listOf(IspLevel.OFF, IspLevel.MINIMAL, IspLevel.FAST, IspLevel.HIGH_QUALITY),
-                                    supported = if (isDng) intArrayOf() else (activeLens?.supportedNrModes ?: intArrayOf()),
-                                    accent = accent,
-                                    mapToInt = {
-                                        when (it) {
-                                            IspLevel.OFF -> CameraMetadata.NOISE_REDUCTION_MODE_OFF
-                                            IspLevel.MINIMAL -> CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL
-                                            IspLevel.FAST -> CameraMetadata.NOISE_REDUCTION_MODE_FAST
-                                            IspLevel.HIGH_QUALITY -> CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
-                                        }
-                                    }
-                                ) { onUpdateExposure(exposure.copy(noiseReductionMode = it)) }
-
-                                IspModeRow(
-                                    title = "Edge sharpening",
-                                    selected = exposure.edgeMode,
-                                    options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
-                                    supported = if (isDng) intArrayOf() else (activeLens?.supportedEdgeModes ?: intArrayOf()),
-                                    accent = accent,
-                                    mapToInt = {
-                                        when (it) {
-                                            IspLevel.OFF -> CameraMetadata.EDGE_MODE_OFF
-                                            IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.EDGE_MODE_FAST
-                                            IspLevel.HIGH_QUALITY -> CameraMetadata.EDGE_MODE_HIGH_QUALITY
-                                        }
-                                    }
-                                ) { onUpdateExposure(exposure.copy(edgeMode = it)) }
-
-                                IspModeRow(
-                                    title = "Lens distortion fix",
-                                    selected = exposure.distortionMode,
-                                    options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
-                                    supported = if (isDng) intArrayOf() else (activeLens?.supportedDistortionModes ?: intArrayOf()),
-                                    accent = accent,
-                                    mapToInt = {
-                                        when (it) {
-                                            IspLevel.OFF -> CameraMetadata.DISTORTION_CORRECTION_MODE_OFF
-                                            IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.DISTORTION_CORRECTION_MODE_FAST
-                                            IspLevel.HIGH_QUALITY -> CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
-                                        }
-                                    }
-                                ) { onUpdateExposure(exposure.copy(distortionMode = it)) }
-
-                                IspModeRow(
-                                    title = "Lens shading fix",
-                                    selected = exposure.shadingMode,
-                                    options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
-                                    supported = if (isDng) intArrayOf() else (activeLens?.supportedShadingModes ?: intArrayOf()),
-                                    accent = accent,
-                                    mapToInt = {
-                                        when (it) {
-                                            IspLevel.OFF -> CameraMetadata.SHADING_MODE_OFF
-                                            IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.SHADING_MODE_FAST
-                                            IspLevel.HIGH_QUALITY -> CameraMetadata.SHADING_MODE_HIGH_QUALITY
-                                        }
-                                    }
-                                ) { onUpdateExposure(exposure.copy(shadingMode = it)) }
-
-                                IspModeRow(
-                                    title = "Hot pixel removal",
-                                    selected = exposure.hotPixelMode,
-                                    options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
-                                    supported = if (isDng) intArrayOf() else (activeLens?.supportedHotPixelModes ?: intArrayOf()),
-                                    accent = accent,
-                                    mapToInt = {
-                                        when (it) {
-                                            IspLevel.OFF -> CameraMetadata.HOT_PIXEL_MODE_OFF
-                                            IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.HOT_PIXEL_MODE_FAST
-                                            IspLevel.HIGH_QUALITY -> CameraMetadata.HOT_PIXEL_MODE_HIGH_QUALITY
-                                        }
-                                    }
-                                ) { onUpdateExposure(exposure.copy(hotPixelMode = it)) }
-
-                                IspModeRow(
-                                    title = "Color aberration",
-                                    selected = exposure.aberrationMode,
-                                    options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
-                                    supported = if (isDng) intArrayOf() else (activeLens?.supportedAberrationModes ?: intArrayOf()),
-                                    accent = accent,
-                                    mapToInt = {
-                                        when (it) {
-                                            IspLevel.OFF -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_OFF
-                                            IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_FAST
-                                            IspLevel.HIGH_QUALITY -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
-                                        }
-                                    }
-                                ) { onUpdateExposure(exposure.copy(aberrationMode = it)) }
-
-                                val qualityEnabled = !isPng && !isDng
-                                val qualityLabel = if (isHeic) "HEIC quality" else "JPEG quality"
-                                Spacer(modifier = Modifier.height(6.dp))
-                                CardDivider()
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Column(modifier = Modifier.alpha(if (qualityEnabled) 1f else 0.42f)) {
-                                    CardValueRow(
-                                        qualityLabel,
-                                        when {
-                                            isPng -> "Lossless"
-                                            isDng -> "N/A"
-                                            else -> "${exposure.jpegQuality}%"
-                                        },
-                                        accent
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    if (!qualityEnabled) {
-                                        BasicText(
-                                            text = if (isPng) "Lossless PNG ignores JPEG quality" else "RAW DNG is uncompressed sensor data",
-                                            style = TextStyle(color = SettingsColors.Subtle, fontSize = 11.sp)
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        listOf(92, 95, 98, 100).forEach { q ->
-                                            TonalChip(
-                                                label = "$q%",
-                                                active = exposure.jpegQuality == q && qualityEnabled,
-                                                accent = accent,
-                                                modifier = Modifier.weight(1f),
-                                                enabled = qualityEnabled
-                                            ) {
-                                                onUpdateExposure(exposure.copy(jpegQuality = q))
-                                            }
+                                            onUpdateExposure(exposure.copy(jpegQuality = q))
                                         }
                                     }
                                 }
@@ -778,12 +640,12 @@ fun SettingsSheet(
                             }
                         }
 
-                        // Group Selfie Face-Detection Auto-Wide (moved into Photo tab)
+                        // Group Selfie Face-Detection Auto-Wide (Photo tab)
                         CollapsibleSettingsCard(
                             kind = BadgeKind.FACES,
                             title = "Face detection",
                             subtitle = "Automatic wide selfie framing for group shots",
-                            value = if (!frontWideAvailable) "N/A" else if (autoWideSelfie) "ON" else "OFF",
+                            value = if (!frontWideAvailable) "1× ONLY" else if (autoWideSelfie) "ON" else "OFF",
                             expanded = expandedCards["photo_front"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,
@@ -794,7 +656,7 @@ fun SettingsSheet(
                                 subtitle = if (frontWideAvailable) {
                                     "Auto-switch to wide (0.8× / 0.6×) when 2+ faces appear. Manual zoom overrides it."
                                 } else {
-                                    "Device HAL only exposes a single 1× front field of view"
+                                    "Front camera does not expose face detection or a wide field of view"
                                 },
                                 checked = autoWideSelfie && frontWideAvailable,
                                 enabled = frontWideAvailable,
@@ -822,9 +684,9 @@ fun SettingsSheet(
                         CollapsibleSettingsCard(
                             kind = BadgeKind.FILM,
                             title = "Log & color profiles",
-                            subtitle = "Natural lifted Flat, Log, C-Log, Samsung Log & HLG10 curves",
+                            subtitle = "Flat, Log, S-Log3 10-bit, Samsung Log & HLG10 curves",
                             value = exposure.videoProfile.shortLabel,
-                            expanded = expandedCards["video_profile"] ?: true,
+                            expanded = expandedCards["video_profile"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,
                             onToggle = { toggleCard("video_profile") }
@@ -834,6 +696,7 @@ fun SettingsSheet(
                                 val isBest = profile == rec
                                 val supportNote = when (profile) {
                                     VideoProfile.HLG10 -> if (activeLens?.supportsHlg10 == true) "Native 10-bit HLG" else "Rec.2100 HLG curve"
+                                    VideoProfile.SLOG3_10BIT -> if (activeLens?.supportsHlg10 == true) "Native 10-bit S-Log3" else "Sony S-Log3 curve"
                                     VideoProfile.STANDARD -> "Native ISP Rec.709"
                                     VideoProfile.DIRECT_LOG -> if (activeLens?.supportsToneMapCurve == true) "Wide-latitude log" else "Best-effort curve"
                                     VideoProfile.S_LOG_STYLE -> if (activeLens?.supportsToneMapCurve == true) "Flat cinema log" else "Best-effort curve"
@@ -911,6 +774,63 @@ fun SettingsSheet(
                                         )
                                     }
                                 }
+                            }
+                            if (exposure.videoProfile != VideoProfile.STANDARD && exposure.videoProfile != VideoProfile.HLG10) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                CardDivider()
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    BasicText(
+                                        text = "Log lift / brightness",
+                                        style = TextStyle(color = SettingsColors.Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        BasicText(
+                                            text = String.format("%+.2f", exposure.logLift),
+                                            style = TextStyle(
+                                                color = accent.primary,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        )
+                                        if (abs(exposure.logLift) > 0.005f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(SettingsColors.SurfaceElevated)
+                                                    .clickable {
+                                                        ReframeHaptics.tick(context, view)
+                                                        onChangeLogLift(0f)
+                                                    }
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                            ) {
+                                                BasicText(
+                                                    text = "Reset",
+                                                    style = TextStyle(color = SettingsColors.Muted, fontSize = 10.sp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                BasicText(
+                                    text = "Raise shadows/midtones if Log looks too dark on your device.",
+                                    style = TextStyle(color = SettingsColors.Subtle, fontSize = 10.5.sp)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                ExpressiveLogLiftSlider(
+                                    lift = exposure.logLift,
+                                    accent = accent,
+                                    onChange = onChangeLogLift
+                                )
                             }
                         }
 
@@ -1087,6 +1007,25 @@ fun SettingsSheet(
                             )
                             CardDivider()
                             M3SwitchRow(
+                                title = "Vocal clarity mic",
+                                subtitle = "Prefer voice-recognition tuning (48 kHz / 256 kbps) for clearer speech",
+                                checked = exposure.vocalClarityAudio && exposure.audioEnabled,
+                                enabled = exposure.audioEnabled,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
+                                onToggle = onToggleVocalAudio
+                            )
+                            CardDivider()
+                            M3SwitchRow(
+                                title = "Lock WB & exposure on record",
+                                subtitle = "Keep white balance and exposure steady while recording video",
+                                checked = exposure.lockWbExposureOnRecord,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
+                                onToggle = onToggleLockWbExposureOnRecord
+                            )
+                            CardDivider()
+                            M3SwitchRow(
                                 title = "Optical stabilization (OIS)",
                                 subtitle = if (activeLens?.supportsOis == true) {
                                     "Reduce handheld shake on supported lenses"
@@ -1109,7 +1048,7 @@ fun SettingsSheet(
                             title = "Accent theme",
                             subtitle = "Updates active controls and settings (AF/AE lock stays yellow)",
                             value = accent.label,
-                            expanded = expandedCards["gen_theme"] ?: true,
+                            expanded = expandedCards["gen_theme"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,
                             onToggle = { toggleCard("gen_theme") }
@@ -1157,6 +1096,140 @@ fun SettingsSheet(
                                     }
                                 }
                             }
+                        }
+
+                        // Unified Camera2 ISP Processing (applies to BOTH Photo and Video)
+                        CollapsibleSettingsCard(
+                            kind = BadgeKind.SLIDERS,
+                            title = "Processing",
+                            subtitle = "Camera2 ISP controls shared across Photo & Video",
+                            value = "ISP",
+                            expanded = expandedCards["gen_isp"] ?: false,
+                            animationsEnabled = animationsEnabled,
+                            accent = accent,
+                            onToggle = { toggleCard("gen_isp") }
+                        ) {
+                            BasicText(
+                                text = "Applies directly to JPG/HEIC/PNG photos and recorded video. RAW DNG always bypasses ISP processing. Tip: keep Edge sharpening Off for cleaner Log video grading.",
+                                style = TextStyle(color = SettingsColors.Subtle, fontSize = 11.sp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            CardDivider()
+
+                            IspModeRow(
+                                title = "Noise reduction",
+                                description = "Smooths digital grain in low light; Off keeps raw texture.",
+                                selected = exposure.noiseReductionMode,
+                                options = listOf(IspLevel.OFF, IspLevel.MINIMAL, IspLevel.FAST, IspLevel.HIGH_QUALITY),
+                                supported = activeLens?.supportedNrModes ?: intArrayOf(),
+                                accent = accent,
+                                mapToInt = {
+                                    when (it) {
+                                        IspLevel.OFF -> CameraMetadata.NOISE_REDUCTION_MODE_OFF
+                                        IspLevel.MINIMAL -> CameraMetadata.NOISE_REDUCTION_MODE_MINIMAL
+                                        IspLevel.FAST -> CameraMetadata.NOISE_REDUCTION_MODE_FAST
+                                        IspLevel.HIGH_QUALITY -> CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                                    }
+                                }
+                            ) { onUpdateExposure(exposure.copy(noiseReductionMode = it)) }
+
+                            IspModeRow(
+                                title = "Edge sharpening",
+                                description = "Adds crispness to edges; Off avoids digital halos.",
+                                selected = exposure.edgeMode,
+                                options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
+                                supported = activeLens?.supportedEdgeModes ?: intArrayOf(),
+                                accent = accent,
+                                mapToInt = {
+                                    when (it) {
+                                        IspLevel.OFF -> CameraMetadata.EDGE_MODE_OFF
+                                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.EDGE_MODE_FAST
+                                        IspLevel.HIGH_QUALITY -> CameraMetadata.EDGE_MODE_HIGH_QUALITY
+                                    }
+                                }
+                            ) { onUpdateExposure(exposure.copy(edgeMode = it)) }
+
+                            IspModeRow(
+                                title = "Lens distortion fix",
+                                description = "Straightens curved lines on wide and ultra-wide lenses.",
+                                selected = exposure.distortionMode,
+                                options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
+                                supported = activeLens?.supportedDistortionModes ?: intArrayOf(),
+                                accent = accent,
+                                mapToInt = {
+                                    when (it) {
+                                        IspLevel.OFF -> CameraMetadata.DISTORTION_CORRECTION_MODE_OFF
+                                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.DISTORTION_CORRECTION_MODE_FAST
+                                        IspLevel.HIGH_QUALITY -> CameraMetadata.DISTORTION_CORRECTION_MODE_HIGH_QUALITY
+                                    }
+                                }
+                            ) { onUpdateExposure(exposure.copy(distortionMode = it)) }
+
+                            IspModeRow(
+                                title = "Lens shading fix",
+                                description = "Brightens darker edges and corners across the frame.",
+                                selected = exposure.shadingMode,
+                                options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
+                                supported = activeLens?.supportedShadingModes ?: intArrayOf(),
+                                accent = accent,
+                                mapToInt = {
+                                    when (it) {
+                                        IspLevel.OFF -> CameraMetadata.SHADING_MODE_OFF
+                                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.SHADING_MODE_FAST
+                                        IspLevel.HIGH_QUALITY -> CameraMetadata.SHADING_MODE_HIGH_QUALITY
+                                    }
+                                }
+                            ) { onUpdateExposure(exposure.copy(shadingMode = it)) }
+
+                            IspModeRow(
+                                title = "Hot pixel removal",
+                                description = "Removes stuck bright pixels on longer exposures.",
+                                selected = exposure.hotPixelMode,
+                                options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
+                                supported = activeLens?.supportedHotPixelModes ?: intArrayOf(),
+                                accent = accent,
+                                mapToInt = {
+                                    when (it) {
+                                        IspLevel.OFF -> CameraMetadata.HOT_PIXEL_MODE_OFF
+                                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.HOT_PIXEL_MODE_FAST
+                                        IspLevel.HIGH_QUALITY -> CameraMetadata.HOT_PIXEL_MODE_HIGH_QUALITY
+                                    }
+                                }
+                            ) { onUpdateExposure(exposure.copy(hotPixelMode = it)) }
+
+                            IspModeRow(
+                                title = "Color aberration",
+                                description = "Reduces purple and green fringing on bright edges.",
+                                selected = exposure.aberrationMode,
+                                options = listOf(IspLevel.OFF, IspLevel.FAST, IspLevel.HIGH_QUALITY),
+                                supported = activeLens?.supportedAberrationModes ?: intArrayOf(),
+                                accent = accent,
+                                mapToInt = {
+                                    when (it) {
+                                        IspLevel.OFF -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_OFF
+                                        IspLevel.MINIMAL, IspLevel.FAST -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_FAST
+                                        IspLevel.HIGH_QUALITY -> CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                                    }
+                                }
+                            ) { onUpdateExposure(exposure.copy(aberrationMode = it)) }
+
+                            IspModeRow(
+                                title = "Color correction",
+                                description = "Balances sensor color rendering across mixed light.",
+                                selected = exposure.colorCorrectionMode,
+                                options = listOf(IspLevel.FAST, IspLevel.HIGH_QUALITY),
+                                supported = intArrayOf(
+                                    CameraMetadata.COLOR_CORRECTION_MODE_FAST,
+                                    CameraMetadata.COLOR_CORRECTION_MODE_HIGH_QUALITY
+                                ),
+                                accent = accent,
+                                mapToInt = {
+                                    when (it) {
+                                        IspLevel.HIGH_QUALITY -> CameraMetadata.COLOR_CORRECTION_MODE_HIGH_QUALITY
+                                        else -> CameraMetadata.COLOR_CORRECTION_MODE_FAST
+                                    }
+                                }
+                            ) { onUpdateExposure(exposure.copy(colorCorrectionMode = it)) }
                         }
 
                         // Default External Gallery App Picker
@@ -1321,7 +1394,7 @@ fun SettingsSheet(
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(accent.primary)
                                         .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            ReframeHaptics.tick(context, view)
                                             onExportPreset()
                                         },
                                     contentAlignment = Alignment.Center
@@ -1343,7 +1416,7 @@ fun SettingsSheet(
                                         .background(SettingsColors.SurfaceElevated)
                                         .border(0.75.dp, SettingsColors.Border, RoundedCornerShape(8.dp))
                                         .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            ReframeHaptics.tick(context, view)
                                             onImportPreset()
                                         },
                                     contentAlignment = Alignment.Center
@@ -1366,7 +1439,7 @@ fun SettingsSheet(
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(Color(0x14FF453A))
                                     .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        ReframeHaptics.heavy(context, view)
                                         onResetDefaults()
                                     },
                                 contentAlignment = Alignment.Center
@@ -1382,26 +1455,28 @@ fun SettingsSheet(
                             }
                         }
 
-                        // What's New Changelog
+                        // What's New Changelog (strictly user-facing app updates)
                         CollapsibleSettingsCard(
                             kind = BadgeKind.SPARK,
                             title = "What's new",
                             subtitle = "Highlights in this release",
-                            value = "v0.4.6",
+                            value = "v0.4.67",
                             expanded = expandedCards["gen_changelog"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,
                             onToggle = { toggleCard("gen_changelog") }
                         ) {
                             listOf(
-                                "Fixed duplicate zoom pills (0.8x/0.8x), auto-hide timer, and smoother rotary arc scrubbing",
-                                "Eliminated stale frozen lens frames on back zoom/lens switches",
-                                "Fixed Photo to Video viewfinder stretching by keeping TextureView buffer transforms live",
-                                "Rotated AE/AF lock banner, focus reticle, EV sun slider, and auto-wide pill with orientation",
-                                "Added multi-step MediaRecorder fallback chain for budget devices (e.g. Samsung A07)",
-                                "Fixed dark default Auto-ISO video preview by preferring variable AE FPS ranges in auto exposure",
-                                "Upgraded Flat, Direct Log, S-Log, and Samsung Log to genuinely flat curves with lifted toe & soft shoulder",
-                                "Refreshed Settings gear & manual Reset icons and added crisp haptic feedback across controls"
+                                "Added Sony S-Log3 10-bit profile and a Log lift / brightness slider to tune flatness per device",
+                                "Fixed Photo-to-Video viewfinder stretch, removed stale frozen frames on lens switches, and smoothed Video zoom",
+                                "Fixed zoom arc dragging getting stuck when crossing between 1× and 0.6× lenses",
+                                "Improved Auto exposure accuracy by disabling vendor Auto-Night brightening boosts",
+                                "Fixed built-in Gallery detection and filtered out scanner and office apps like CamScanner & OnlyOffice",
+                                "Added live recording MB size, post-capture file sizes, and remaining storage duration / shot count",
+                                "Added Vocal clarity mic tuning and Lock WB & exposure while recording in Video settings",
+                                "Unified Camera2 ISP Processing in General with plain-English notes and removed the quick Look preset bar",
+                                "Upgraded tactile haptics for HyperOS/MIUI, rotated all top-bar badges, and collapsed settings cards by default",
+                                "Improved front camera wide face detection on single-sensor selfie lenses and reduced idle battery usage"
                             ).forEach { note ->
                                 Row(
                                     modifier = Modifier.padding(vertical = 3.dp),
@@ -1435,7 +1510,8 @@ fun SettingsSheet(
                         ) {
                             listOf(
                                 "@rdnmgh" to "Developer · Core app & Camera2 engine",
-                                "@lezexlied" to "Testing, photo comparisons & feedback"
+                                "@lezexlied" to "Testing, photo comparisons & feedback",
+                                "@aarrcz" to "Storage & file size feedback"
                             ).forEach { (handle, role) ->
                                 Row(
                                     modifier = Modifier
@@ -1569,6 +1645,7 @@ private fun LensHardwareCard(
 @Composable
 private fun IspModeRow(
     title: String,
+    description: String? = null,
     selected: IspLevel,
     options: List<IspLevel>,
     supported: IntArray,
@@ -1596,6 +1673,13 @@ private fun IspModeRow(
                     style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
                 )
             }
+        }
+        if (!description.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            BasicText(
+                text = description,
+                style = TextStyle(color = SettingsColors.Subtle, fontSize = 10.5.sp)
+            )
         }
         if (supported.isNotEmpty()) {
             Spacer(modifier = Modifier.height(6.dp))
@@ -1827,7 +1911,8 @@ private fun TonalSelectRow(
     accent: ReframeAccent,
     onClick: () -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val view = LocalView.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1840,7 +1925,7 @@ private fun TonalSelectRow(
                 shape = RoundedCornerShape(10.dp)
             )
             .clickable(enabled = enabled) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                ReframeHaptics.tick(context, view)
                 onClick()
             }
             .padding(horizontal = 13.dp, vertical = 10.dp),
@@ -1890,7 +1975,8 @@ private fun TonalChip(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val view = LocalView.current
     Box(
         modifier = modifier
             .height(36.dp)
@@ -1903,7 +1989,7 @@ private fun TonalChip(
                 }
             )
             .clickable(enabled = enabled) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                ReframeHaptics.tick(context, view)
                 onClick()
             },
         contentAlignment = Alignment.Center
@@ -1954,12 +2040,13 @@ private fun M3SwitchRow(
         label = "switchOffset"
     )
 
-    val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val view = LocalView.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                ReframeHaptics.click(context, view)
                 onToggle()
             }
             .padding(vertical = 8.dp),
@@ -2069,6 +2156,76 @@ private fun ExpressiveBitrateSlider(
             )
             drawCircle(color = accent.primary, radius = 16f, center = Offset(thumbX, cy))
             drawCircle(color = accent.onPrimary, radius = 6.5f, center = Offset(thumbX, cy))
+        }
+    }
+}
+
+@Composable
+private fun ExpressiveLogLiftSlider(
+    lift: Float,
+    accent: ReframeAccent,
+    onChange: (Float) -> Unit
+) {
+    val minLift = -0.25f
+    val maxLift = 0.45f
+    val span = maxLift - minLift
+    val latestOnChange by rememberUpdatedState(onChange)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val ratio = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    val snapped = ((minLift + ratio * span) / 0.05f).roundToInt() * 0.05f
+                    latestOnChange(snapped.coerceIn(minLift, maxLift))
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val ratio = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    val raw = minLift + ratio * span
+                    val snapped = if (abs(raw) < 0.025f) 0f else (raw / 0.05f).roundToInt() * 0.05f
+                    latestOnChange(snapped.coerceIn(minLift, maxLift))
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cy = size.height / 2f
+            val pad = 14f
+            val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
+            val norm = ((lift - minLift) / span).coerceIn(0f, 1f)
+            val zeroNorm = ((0f - minLift) / span).coerceIn(0f, 1f)
+            val thumbX = pad + norm * trackW
+            val zeroX = pad + zeroNorm * trackW
+
+            drawLine(
+                color = Color(0xFF2E2E37),
+                start = Offset(pad, cy),
+                end = Offset(size.width - pad, cy),
+                strokeWidth = 9f,
+                cap = StrokeCap.Round
+            )
+            // Zero center detent tick
+            drawLine(
+                color = Color(0x66FFFFFF),
+                start = Offset(zeroX, cy - 11f),
+                end = Offset(zeroX, cy + 11f),
+                strokeWidth = 2f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = accent.primary,
+                start = Offset(zeroX, cy),
+                end = Offset(thumbX, cy),
+                strokeWidth = 9f,
+                cap = StrokeCap.Round
+            )
+            drawCircle(color = accent.primary, radius = 14f, center = Offset(thumbX, cy))
+            drawCircle(color = accent.onPrimary, radius = 5.5f, center = Offset(thumbX, cy))
         }
     }
 }
