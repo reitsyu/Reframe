@@ -562,6 +562,15 @@ private fun ReframeCameraApp(
 
     // Clean brief fade state for camera reopen (no stale frozen frame or motion blur)
     var lensTransitionDip by remember { mutableStateOf(false) }
+    // Cover the viewfinder until the new camera session delivers real frames
+    var previewSwitching by remember { mutableStateOf(false) }
+    val framesToReveal = remember { intArrayOf(0) }
+    LaunchedEffect(previewSwitching) {
+        if (previewSwitching) {
+            delay(1500L) // safety net so the preview never stays black
+            previewSwitching = false
+        }
+    }
     var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
     val lastZoomHalMs = remember { mutableStateOf(0L) }
     val lastEvAccumY = remember { mutableFloatStateOf(0f) }
@@ -793,8 +802,7 @@ private fun ReframeCameraApp(
     LaunchedEffect(isAppResumed, showSettings, isRecording, selectedLens?.facing) {
         engine.faceDetectActive = isAppResumed &&
             !showSettings &&
-            !isRecording &&
-            (selectedLens?.facing == CameraCharacteristics.LENS_FACING_FRONT)
+            !isRecording
     }
 
     val refreshMedia: () -> Unit = {
@@ -1082,6 +1090,8 @@ private fun ReframeCameraApp(
         val surface = previewSurface ?: return@LaunchedEffect
         if (!hasPermissions || !surface.isValid) return@LaunchedEffect
         errorText = null
+        framesToReveal[0] = 0
+        previewSwitching = true
         val optimalSize = engine.pickOptimalPreviewSize(lens, activeAspect)
         try {
             textureViewRef?.surfaceTexture?.setDefaultBufferSize(optimalSize.width, optimalSize.height)
@@ -1101,6 +1111,7 @@ private fun ReframeCameraApp(
             activeAspect = activeAspect,
             onReady = { size ->
                 scope.launch {
+                    framesToReveal[0] = 2
                     previewBufferSize = IntSize(size.width, size.height)
                     textureViewRef?.let { tv ->
                         if (tv.width > 0 && tv.height > 0) {
@@ -1409,6 +1420,7 @@ private fun ReframeCameraApp(
                         } else {
                             "${exposure.photoAspect.label}·${if (mode == ReframeMode.RAW) "DNG" else exposure.photoFormat.shortLabel}"
                         }
+                        val sideways = kotlin.math.abs(kotlin.math.sin(Math.toRadians(iconRotationDeg.toDouble()))) > 0.7
                         Row(
                             modifier = Modifier
                                 .graphicsLayer { rotationZ = iconRotationDeg }
@@ -1425,7 +1437,8 @@ private fun ReframeCameraApp(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             BasicText(
-                                text = badgeLabel,
+                                // "1080p·24·S-LOG3" becomes "1080p / 24" when the phone is sideways
+                                text = if (sideways) badgeLabel.split("·").take(2).joinToString("\n") else badgeLabel,
                                 style = TextStyle(
                                     color = if (mode == ReframeMode.VIDEO) accentTheme.primary else ReframeColors.Ink,
                                     fontFamily = FontFamily.Monospace,
@@ -1433,7 +1446,7 @@ private fun ReframeCameraApp(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             )
-                            if (storageLabel != null) {
+                            if (storageLabel != null && !sideways) {
                                 BasicText(
                                     text = "· $storageLabel",
                                     style = TextStyle(
@@ -1544,6 +1557,11 @@ private fun ReframeCameraApp(
                             factory = { ctx ->
                                 TextureView(ctx).apply {
                                     textureViewRef = this
+                                    // Recompute the crop from the REAL view size after every layout change
+                                    addOnLayoutChangeListener { _, l, t, rt, b, _, _, _, _ ->
+                                        val buf = latestPreviewBuf
+                                        post { configureTextureTransform(this, rt - l, b - t, buf.width, buf.height) }
+                                    }
                                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                         override fun onSurfaceTextureAvailable(
                                             surface: SurfaceTexture,
@@ -1593,7 +1611,10 @@ private fun ReframeCameraApp(
                                         }
 
                                         override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                                            if (lensTransitionDip) {
+                                            if (framesToReveal[0] > 0 && --framesToReveal[0] == 0) {
+                                                val buf = latestPreviewBuf
+                                                configureTextureTransform(this@apply, width, height, buf.width, buf.height)
+                                                previewSwitching = false
                                                 lensTransitionDip = false
                                             }
                                         }
@@ -1632,6 +1653,9 @@ private fun ReframeCameraApp(
                         )
 
                         // Brief clean black fade during camera reopen (eliminates stale previous-lens frames with no motion blur)
+                        if (previewSwitching) {
+                            Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+                        }
                         val dipAlpha by animateFloatAsState(
                             targetValue = if (lensTransitionDip) 0.72f else 0f,
                             animationSpec = tween(durationMillis = if (lensTransitionDip) 0 else if (animationsEnabled) 110 else 0),
@@ -2274,7 +2298,7 @@ private fun ReframeCameraApp(
                     applyExposure(exposure.copy(lockWbExposureOnRecord = !exposure.lockWbExposureOnRecord))
                 },
                 onChangeLogLift = { lift ->
-                    applyExposure(exposure.copy(logLift = lift.coerceIn(-0.25f, 0.45f)))
+                    applyExposure(exposure.copy(logLift = lift.coerceIn(-0.25f, 0.70f)))
                 },
                 onForceSelectLens = { lens -> switchLensSafely(lens, 1f, false, true) },
                 onExportPreset = {

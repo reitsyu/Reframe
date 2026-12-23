@@ -2167,7 +2167,7 @@ private fun ExpressiveLogLiftSlider(
     onChange: (Float) -> Unit
 ) {
     val minLift = -0.25f
-    val maxLift = 0.45f
+    val maxLift = 0.70f
     val span = maxLift - minLift
     val latestOnChange by rememberUpdatedState(onChange)
 

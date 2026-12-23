@@ -88,7 +88,7 @@ class PreferencesStore(context: Context) {
                 jpegQuality = prefs.getInt("jpeg_quality", 96).coerceIn(85, 100),
                 vocalClarityAudio = prefs.getBoolean("vocal_clarity_audio", false),
                 lockWbExposureOnRecord = prefs.getBoolean("lock_wb_exp_rec", false),
-                logLift = prefs.getFloat("log_lift", 0.0f).coerceIn(-0.25f, 0.45f)
+                logLift = prefs.getFloat("log_lift", 0.0f).coerceIn(-0.25f, 0.70f)
             )
 
             PersistedAppState(
@@ -155,7 +155,7 @@ class PreferencesStore(context: Context) {
                 .putInt("jpeg_quality", e.jpegQuality)
                 .putBoolean("vocal_clarity_audio", e.vocalClarityAudio)
                 .putBoolean("lock_wb_exp_rec", e.lockWbExposureOnRecord)
-                .putFloat("log_lift", e.logLift.coerceIn(-0.25f, 0.45f))
+                .putFloat("log_lift", e.logLift.coerceIn(-0.25f, 0.70f))
                 .apply()
         } catch (_: Throwable) {
             // ignore storage errors
@@ -335,7 +335,7 @@ class PreferencesStore(context: Context) {
                     eFallback.logLift,
                     "log_lift",
                     "logLift"
-                ).coerceIn(-0.25f, 0.45f)
+                ).coerceIn(-0.25f, 0.70f)
             )
 
             val imported = fallback.copy(

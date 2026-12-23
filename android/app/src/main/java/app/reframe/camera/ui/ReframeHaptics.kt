@@ -1,6 +1,7 @@
 package app.reframe.camera.ui
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -28,18 +29,21 @@ object ReframeHaptics {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun pulse(vib: Vibrator, ms: Long) {
+        vib.vibrate(
+            VibrationEffect.createOneShot(ms, 255),
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build()
+        )
+    }
+
     /** Crisp light tick for sliders, zoom stops, tabs, toggles, and accordions. */
     fun tick(context: Context, view: View? = null) {
         try {
             val vib = getVibrator(context)
             if (vib != null && vib.hasVibrator()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
-                    return
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vib.vibrate(VibrationEffect.createOneShot(12L, 120))
-                    return
-                }
+                pulse(vib, 20L)
+                return
             }
         } catch (_: Throwable) {
             // Fall through to View haptic fallback
@@ -60,13 +64,8 @@ object ReframeHaptics {
         try {
             val vib = getVibrator(context)
             if (vib != null && vib.hasVibrator()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
-                    return
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vib.vibrate(VibrationEffect.createOneShot(20L, 190))
-                    return
-                }
+                pulse(vib, 35L)
+                return
             }
         } catch (_: Throwable) {
             // Fall through to View haptic fallback
@@ -87,13 +86,8 @@ object ReframeHaptics {
         try {
             val vib = getVibrator(context)
             if (vib != null && vib.hasVibrator()) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
-                    return
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vib.vibrate(VibrationEffect.createOneShot(28L, 235))
-                    return
-                }
+                pulse(vib, 55L)
+                return
             }
         } catch (_: Throwable) {
             // Fall through to View haptic fallback

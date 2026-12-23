@@ -8,6 +8,7 @@ import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
@@ -16,6 +17,7 @@ import android.hardware.camera2.params.SessionConfiguration
 import android.hardware.camera2.params.TonemapCurve
 import android.media.ExifInterface
 import android.media.ImageReader
+import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaRecorder
@@ -306,6 +308,10 @@ class Camera2Engine(private val context: Context) {
     private var currentActiveRect: Rect? = null
     private var currentPreviewSurface: Surface? = null
     private var currentLens: DetectedLens? = null
+    @Volatile
+    private var lastAutoColorTransform: ColorSpaceTransform? = null
+    @Volatile
+    private var pendingRawOrientation: Int = ExifInterface.ORIENTATION_NORMAL
     private var isRecordingVideo: Boolean = false
 
     @Volatile
@@ -393,6 +399,8 @@ class Camera2Engine(private val context: Context) {
     }
 
     fun closeCamera() {
+        // Color matrices are sensor-specific, so never carry one over to another lens
+        lastAutoColorTransform = null
         sessionGeneration++
         if (isRecordingVideo) {
             try {
@@ -1265,6 +1273,7 @@ class Camera2Engine(private val context: Context) {
             if (uri != null) {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     DngCreator(chars, res).use { creator ->
+                        creator.setOrientation(pendingRawOrientation)
                         creator.writeImage(out, img)
                     }
                 }
@@ -1309,6 +1318,12 @@ class Camera2Engine(private val context: Context) {
         pendingPhotoFormat = exposure.photoFormat
         pendingFilePrefix = exposure.filePrefix
         pendingLensLabel = lens.zoomLabel
+        pendingRawOrientation = when (computeJpegOrientation(lens, physicalOrientationDeg)) {
+            90 -> ExifInterface.ORIENTATION_ROTATE_90
+            180 -> ExifInterface.ORIENTATION_ROTATE_180
+            270 -> ExifInterface.ORIENTATION_ROTATE_270
+            else -> ExifInterface.ORIENTATION_NORMAL
+        }
         onCaptureSavedCallback = onSaved
 
         val executeStillCapture: () -> Unit = {
@@ -1320,6 +1335,11 @@ class Camera2Engine(private val context: Context) {
                 }
                 // Apply exact same ISP, tone curve, WB, zoom, NR, edge, shading, distortion -> TRUE WYSIWYG!
                 applyManualControls(builder, exposure, mode, lens, isStillCapture = true)
+                if (wantRaw) {
+                    // Lets DngCreator embed the vignetting / corner color-cast correction map
+                    safeSet(builder, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
+                        CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+                }
 
                 session.capture(
                     builder.build(),
@@ -1351,6 +1371,11 @@ class Camera2Engine(private val context: Context) {
                                 (exposure.flashMode == 1 || exposure.flashMode == 2)
                             ) {
                                 resetPrecaptureAndResumePreview(exposure, mode, lens)
+                            }
+                            if (wantRaw) {
+                                pendingRawImage?.close()
+                                pendingRawImage = null
+                                pendingRawCaptureResult = null
                             }
                             onError("Capture failed (${failure.reason})")
                         }
@@ -1590,6 +1615,21 @@ class Camera2Engine(private val context: Context) {
                         setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                         setAudioEncodingBitRate(if (attempt.audioSource == MediaRecorder.AudioSource.VOICE_RECOGNITION) audioBitrate else 192_000)
                         setAudioSamplingRate(48_000)
+                        if (attempt.audioSource == MediaRecorder.AudioSource.CAMCORDER) {
+                            setAudioChannels(2)
+                        }
+                    }
+                    val wants10Bit = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        lens.supportsHlg10 &&
+                        (exposure.videoProfile == VideoProfile.HLG10 ||
+                            exposure.videoProfile == VideoProfile.SLOG3_10BIT)
+                    if (wants10Bit && resolveEncoderConstant(attempt.codec) == MediaRecorder.VideoEncoder.HEVC) {
+                        val level = if (attempt.size.width * attempt.size.height > 2_228_224) {
+                            MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel5
+                        } else {
+                            MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41
+                        }
+                        setVideoEncodingProfileLevel(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10, level)
                     }
                     setOrientationHint(orientHint)
                     prepare()
@@ -1625,11 +1665,6 @@ class Camera2Engine(private val context: Context) {
         }
 
         val previewAspect = if (preset.isOpenGate) PhotoAspect.RATIO_4_3 else PhotoAspect.RATIO_16_9
-        val recordExposure = if (exposure.lockWbExposureOnRecord) {
-            exposure.copy(aeLocked = true)
-        } else {
-            exposure
-        }
         mediaRecorder = recorder
         createPreviewSession(
             camera = camera,
@@ -1638,19 +1673,29 @@ class Camera2Engine(private val context: Context) {
             mode = ReframeMode.VIDEO,
             previewSurface = previewSurface,
             previewSize = pickOptimalPreviewSize(lens, previewAspect),
-            exposure = recordExposure,
+            exposure = exposure,
             recorderSurface = recorder.surface,
             onReady = {
                 try {
-                    if (exposure.lockWbExposureOnRecord) {
-                        previewRequestBuilder?.let { b ->
-                            safeSet(b, CaptureRequest.CONTROL_AE_LOCK, true)
-                            safeSet(b, CaptureRequest.CONTROL_AWB_LOCK, true)
-                            captureSession?.setRepeatingRequest(b.build(), repeatingCaptureCallback, backgroundHandler)
-                        }
-                    }
                     recorder.start()
                     isRecordingVideo = true
+                    if (exposure.lockWbExposureOnRecord) {
+                        // Give auto exposure / white balance time to settle before freezing them
+                        val lockGen = sessionGeneration
+                        backgroundHandler?.postDelayed({
+                            if (lockGen == sessionGeneration && isRecordingVideo && mediaRecorder === recorder) {
+                                try {
+                                    previewRequestBuilder?.let { b ->
+                                        safeSet(b, CaptureRequest.CONTROL_AE_LOCK, true)
+                                        safeSet(b, CaptureRequest.CONTROL_AWB_LOCK, true)
+                                        captureSession?.setRepeatingRequest(b.build(), repeatingCaptureCallback, backgroundHandler)
+                                    }
+                                } catch (_: Throwable) {
+                                    // Session closed while waiting
+                                }
+                            }
+                        }, 800L)
+                    }
                     onStarted()
                     if (usedFallbackAudioOff) {
                         onError("Recording muted (mic unavailable)")
@@ -1913,6 +1958,9 @@ class Camera2Engine(private val context: Context) {
             if (now - lastAutoTelemetryMs >= 200L) {
                 lastAutoTelemetryMs = now
                 try {
+                    if (request.get(CaptureRequest.CONTROL_AWB_MODE) != CaptureRequest.CONTROL_AWB_MODE_OFF) {
+                        result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { lastAutoColorTransform = it }
+                    }
                     result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (it > 0) lastAutoIso = it }
                     result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (it > 0L) lastAutoExposureNs = it }
                     if (minFocusDistance > 0.01f) {
@@ -1927,7 +1975,6 @@ class Camera2Engine(private val context: Context) {
 
             val cb = onFaceCountChanged ?: return
             if (!faceDetectActive) return
-            if (currentLens?.facing != CameraCharacteristics.LENS_FACING_FRONT) return
             if (now - lastFaceReportMs < 350L) return
             val faces = try { result.get(CaptureResult.STATISTICS_FACES) } catch (_: Throwable) { null }
             val count = faces?.size ?: 0
@@ -2170,6 +2217,10 @@ class Camera2Engine(private val context: Context) {
                 CaptureRequest.COLOR_CORRECTION_GAINS,
                 kelvinToRggb(state.kelvin, state.tint)
             )
+            // TRANSFORM_MATRIX mode needs a matrix, otherwise preview and still can differ
+            lastAutoColorTransform?.let {
+                safeSet(builder, CaptureRequest.COLOR_CORRECTION_TRANSFORM, it)
+            }
         } else {
             safeSet(builder, CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
             val ccMode = if (state.colorCorrectionMode == IspLevel.HIGH_QUALITY) {
@@ -2202,7 +2253,7 @@ class Camera2Engine(private val context: Context) {
         }
 
         // Enable hardware Face Detection on front camera only when active (saves battery in Settings/back cam)
-        if (faceDetectActive && lens.supportsFaceDetect && lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+        if (faceDetectActive && lens.supportsFaceDetect) {
             safeSet(builder, CaptureRequest.STATISTICS_FACE_DETECT_MODE, lens.maxFaceDetectMode)
         } else {
             safeSet(builder, CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF)
@@ -2286,7 +2337,7 @@ class Camera2Engine(private val context: Context) {
         val count = maxPoints.coerceIn(16, 48)
         val points = FloatArray(count * 2)
         var prevY = 0f
-        val safeLift = logLift.coerceIn(-0.25f, 0.45f)
+        val safeLift = logLift.coerceIn(-0.25f, 0.70f)
         val liftGamma = (1f + safeLift * 1.45f).coerceIn(0.65f, 1.75f)
         val toeBoost = (safeLift * 0.14f).coerceIn(-0.04f, 0.08f)
 
