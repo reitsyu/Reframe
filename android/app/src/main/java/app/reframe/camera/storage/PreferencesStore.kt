@@ -178,7 +178,7 @@ class PreferencesStore(context: Context) {
         return JSONObject().apply {
             put("app", "Reframe")
             put("schemaVersion", 3)
-            put("appVersion", "0.4.67")
+            put("appVersion", "0.4.7")
             put("mode", state.mode.name)
             put("preset", state.preset.name)
             put("frame_guide", state.frameGuide.name)

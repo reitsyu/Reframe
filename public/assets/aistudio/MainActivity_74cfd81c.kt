@@ -1,0 +1,2651 @@
+package app.reframe.camera
+
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Log
+import android.view.KeyEvent
+import android.view.OrientationEventListener
+import android.view.Surface
+import android.view.TextureView
+import android.view.WindowManager
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import app.reframe.camera.engine.Camera2Engine
+import app.reframe.camera.engine.DetectedLens
+import app.reframe.camera.engine.ManualExposureState
+import app.reframe.camera.engine.OpenGatePreset
+import app.reframe.camera.engine.PhotoAspect
+import app.reframe.camera.engine.PhotoFormat
+import app.reframe.camera.engine.ReframeMode
+import app.reframe.camera.engine.VideoProfile
+import app.reframe.camera.storage.MediaStorage
+import app.reframe.camera.storage.PersistedAppState
+import app.reframe.camera.storage.PreferencesStore
+import app.reframe.camera.storage.SavedMediaItem
+import app.reframe.camera.ui.AspectIcon
+import app.reframe.camera.ui.ChevronIcon
+import app.reframe.camera.ui.ExposureBadgeIcon
+import app.reframe.camera.ui.FlashAutoIcon
+import app.reframe.camera.ui.FlashIcon
+import app.reframe.camera.ui.FlipCameraIcon
+import app.reframe.camera.ui.FormatIcon
+import app.reframe.camera.ui.FrameGuide
+import app.reframe.camera.ui.GalleryAppOption
+import app.reframe.camera.ui.GridIcon
+import app.reframe.camera.ui.GridMode
+import app.reframe.camera.ui.GuideFrameIcon
+import app.reframe.camera.ui.LevelIcon
+import app.reframe.camera.ui.LookIcon
+import app.reframe.camera.ui.MotionIcon
+import app.reframe.camera.ui.ProControlsBar
+import app.reframe.camera.ui.ProParameter
+import app.reframe.camera.ui.ReframeAccent
+import app.reframe.camera.ui.ReframeHaptics
+import app.reframe.camera.ui.SettingsGearIcon
+import app.reframe.camera.ui.SettingsSheet
+import app.reframe.camera.ui.SunIcon
+import app.reframe.camera.ui.TorchIcon
+import app.reframe.camera.ui.ZoomControlDeck
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+private object ReframeColors {
+    val Black = Color(0xFF161619)
+    val Glass = Color(0x8A000000)
+    val Circle = Color(0x28FFFFFF)
+    val Ink = Color(0xFFFFFFFF)
+    val InkMuted = Color(0x99FFFFFF)
+    val Yellow = Color(0xFFFFD60A)
+    val RecordRed = Color(0xFFFF3B30)
+}
+
+class MainActivity : ComponentActivity() {
+    private lateinit var cameraEngine: Camera2Engine
+    private lateinit var prefsStore: PreferencesStore
+
+    var volumeShutterEnabled: Boolean = true
+    var onVolumeShutter: (() -> Unit)? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        installCrashGuard(applicationContext)
+        super.onCreate(savedInstanceState)
+
+        val previousCrash = readLastCrash(applicationContext)
+        cameraEngine = Camera2Engine(this)
+        prefsStore = PreferencesStore(this)
+
+        try {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+        } catch (_: Throwable) {
+            // Ignore edge-to-edge OEM quirks
+        }
+
+        setContent {
+            var crashReport by remember { mutableStateOf(previousCrash) }
+            val report = crashReport
+            if (report != null) {
+                CrashReportScreen(
+                    report = report,
+                    onCopy = {
+                        try {
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Reframe Crash", report))
+                        } catch (_: Throwable) {
+                            // ignore
+                        }
+                    },
+                    onContinue = {
+                        clearLastCrash(applicationContext)
+                        crashReport = null
+                    }
+                )
+            } else {
+                ReframeCameraApp(engine = cameraEngine, prefs = prefsStore, activity = this)
+            }
+        }
+    }
+
+    companion object {
+        private const val CRASH_FILE = "last_crash.txt"
+        @Volatile
+        private var crashGuardInstalled = false
+
+        private fun installCrashGuard(appCtx: Context) {
+            if (crashGuardInstalled) return
+            crashGuardInstalled = true
+            val prev = Thread.getDefaultUncaughtExceptionHandler()
+            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                try {
+                    val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+                    val body = buildString {
+                        append("Reframe crash · ").append(ts).append('\n')
+                        append("Thread: ").append(thread.name).append("\n\n")
+                        append(Log.getStackTraceString(throwable))
+                    }
+                    File(appCtx.filesDir, CRASH_FILE).writeText(body)
+                } catch (_: Throwable) {
+                    // ignore write failure
+                }
+                prev?.uncaughtException(thread, throwable)
+            }
+        }
+
+        private fun readLastCrash(appCtx: Context): String? {
+            return try {
+                val f = File(appCtx.filesDir, CRASH_FILE)
+                if (f.exists() && f.length() > 0L) f.readText() else null
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        private fun clearLastCrash(appCtx: Context) {
+            try {
+                val f = File(appCtx.filesDir, CRASH_FILE)
+                if (f.exists()) f.delete()
+            } catch (_: Throwable) {
+                // ignore
+            }
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (volumeShutterEnabled &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            if (event?.repeatCount == 0) {
+                onVolumeShutter?.invoke()
+            }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onDestroy() {
+        onVolumeShutter = null
+        cameraEngine.stopThread()
+        super.onDestroy()
+    }
+}
+
+/**
+ * Computes upright center-crop transform for a portrait-locked 3:4 Open Gate TextureView.
+ * NOTE: Android's TextureView ALREADY mirrors the front camera HAL buffer automatically;
+ * multiplying scaleX by -1 would double-flip and invert the selfie viewfinder!
+ */
+private fun configureTextureTransform(
+    textureView: TextureView,
+    viewWidth: Int,
+    viewHeight: Int,
+    bufferWidth: Int,
+    bufferHeight: Int
+) {
+    if (viewWidth == 0 || viewHeight == 0 || bufferWidth == 0 || bufferHeight == 0) return
+    val matrix = Matrix()
+    val cx = viewWidth / 2f
+    val cy = viewHeight / 2f
+
+    // Camera2 delivers landscape buffers (e.g. 1440x1080); portrait view maps them as (height x width).
+    val effBufW = bufferHeight.toFloat()
+    val effBufH = bufferWidth.toFloat()
+    val viewAspect = viewWidth.toFloat() / viewHeight.toFloat()
+    val bufAspect = effBufW / effBufH
+
+    var scaleX = 1f
+    var scaleY = 1f
+    if (bufAspect > viewAspect) {
+        scaleX = bufAspect / viewAspect
+    } else {
+        scaleY = viewAspect / bufAspect
+    }
+
+    matrix.setScale(scaleX, scaleY, cx, cy)
+    textureView.setTransform(matrix)
+}
+
+/**
+ * Lists installed gallery/photos apps (requires <queries> in AndroidManifest.xml on Android 11+).
+ * Combines CATEGORY_APP_GALLERY, known OEM gallery packages, and MATCH_ALL image viewers while
+ * filtering out document scanners, office suites, PDF tools, chats, browsers, and file managers.
+ */
+private fun queryGalleryApps(context: Context): List<GalleryAppOption> {
+    val result = mutableListOf(GalleryAppOption(null, "System default"))
+    val knownGalleryPackages = listOf(
+        "com.miui.gallery",
+        "com.sec.android.gallery3d",
+        "com.google.android.apps.photos",
+        "com.google.android.apps.photosgo",
+        "com.coloros.gallery3d",
+        "com.oplus.gallery",
+        "com.oneplus.gallery",
+        "com.vivo.gallery",
+        "com.android.gallery3d",
+        "com.huawei.photos",
+        "com.sonyericsson.album",
+        "com.asus.gallery",
+        "com.hmdglobal.gallery",
+        "com.transsion.gallery",
+        "com.motorola.gallery",
+        "com.simplemobiletools.gallery.pro",
+        "com.simplemobiletools.gallery",
+        "org.fossify.gallery",
+        "com.alensw.PicFolder"
+    )
+    val excludedTokens = listOf(
+        "camscanner", "onlyoffice", "wps", "adobe.scan", "microsoft.office",
+        "office", "pdf", "scanner", "document", "reader", "whatsapp", "telegram",
+        "instagram", "facebook", "snapchat", "tiktok", "twitter", "discord",
+        "chrome", "firefox", "opera", "brave", "browser", "drive", "dropbox",
+        "onedrive", "fileexplorer", "filemanager", "files", "print", "google.ar",
+        "lens", "docs", "sheets", "slides", "keep", "note", "mail", "gmail",
+        "messaging", "mms", "contacts", "dialer", "settings"
+    )
+    val allowTokens = listOf("gallery", "photos", "album", "picfolder", "quickpic", "aves")
+
+    fun isExcluded(pkg: String, label: String): Boolean {
+        val pkgL = pkg.lowercase(Locale.US)
+        val lblL = label.lowercase(Locale.US)
+        if (knownGalleryPackages.any { pkgL.equals(it, ignoreCase = true) }) return false
+        if (allowTokens.any { pkgL.contains(it) || lblL.contains(it) } &&
+            !pkgL.contains("camscanner") && !pkgL.contains("onlyoffice")
+        ) return false
+        return excludedTokens.any { pkgL.contains(it) || lblL.contains(it) }
+    }
+
+    try {
+        val pm = context.packageManager
+        val seen = mutableSetOf<String>()
+        val preferred = mutableListOf<GalleryAppOption>()
+        val others = mutableListOf<GalleryAppOption>()
+
+        val addCandidate: (String, String, Boolean) -> Unit = { pkg, label, isKnownGallery ->
+            if (pkg != context.packageName && !isExcluded(pkg, label) && seen.add(pkg)) {
+                val option = GalleryAppOption(pkg, label)
+                if (isKnownGallery) preferred.add(option) else others.add(option)
+            }
+        }
+
+        // 1. Explicit OEM & popular gallery package check
+        knownGalleryPackages.forEach { pkg ->
+            try {
+                val appInfo = pm.getApplicationInfo(pkg, 0)
+                val label = pm.getApplicationLabel(appInfo)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+                addCandidate(pkg, label, true)
+            } catch (_: Throwable) {
+                // Not installed on this device
+            }
+        }
+
+        // 2. Android standard APP_GALLERY category
+        val catIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY)
+        pm.queryIntentActivities(catIntent, PackageManager.MATCH_ALL).forEach { info ->
+            val pkg = info.activityInfo?.packageName ?: return@forEach
+            val label = try {
+                info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+            } catch (_: Throwable) { pkg }
+            addCandidate(pkg, label, true)
+        }
+
+        // 3. Fallback image/* viewers (filtered strictly against scanners/office/docs)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply { type = "image/*" }
+        pm.queryIntentActivities(viewIntent, PackageManager.MATCH_ALL).forEach { info ->
+            val pkg = info.activityInfo?.packageName ?: return@forEach
+            val label = try {
+                info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+            } catch (_: Throwable) { pkg }
+            val looksGallery = allowTokens.any {
+                pkg.lowercase(Locale.US).contains(it) || label.lowercase(Locale.US).contains(it)
+            }
+            addCandidate(pkg, label, looksGallery)
+        }
+
+        preferred.sortBy { it.label.lowercase(Locale.US) }
+        others.sortBy { it.label.lowercase(Locale.US) }
+        result.addAll(preferred)
+        result.addAll(others)
+    } catch (_: Throwable) {
+        // Keep System default if query fails
+    }
+    return result
+}
+
+/**
+ * Opens the user's preferred external Gallery/Photos app (or system default) pointing at the latest Reframe capture.
+ */
+private fun openSystemGallery(
+    context: Context,
+    latest: SavedMediaItem?,
+    preferredPackage: String?,
+    onFallbackMessage: (String) -> Unit
+) {
+    val tryLaunch: (Intent) -> Boolean = { intent ->
+        try {
+            context.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    if (latest != null) {
+        val direct = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(latest.uri, latest.mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (preferredPackage != null) {
+            val targeted = Intent(direct).setPackage(preferredPackage)
+            if (tryLaunch(targeted)) return
+        }
+        if (tryLaunch(direct)) return
+    }
+
+    val mediaIntent = Intent(Intent.ACTION_VIEW).apply { type = "image/*" }
+    if (preferredPackage != null && tryLaunch(Intent(mediaIntent).setPackage(preferredPackage))) return
+    if (tryLaunch(mediaIntent)) return
+
+    if (preferredPackage != null) {
+        val launchPkg = try { context.packageManager.getLaunchIntentForPackage(preferredPackage) } catch (_: Throwable) { null }
+        if (launchPkg != null && tryLaunch(launchPkg)) return
+    }
+
+    val storeIntent = Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+    if (!tryLaunch(storeIntent)) {
+        onFallbackMessage("No gallery app found")
+    }
+}
+
+private fun formatModeLabel(mode: ReframeMode): String = when (mode) {
+    ReframeMode.RAW -> "RAW"
+    ReframeMode.PHOTO -> "PHOTO"
+    ReframeMode.VIDEO -> "VIDEO"
+}
+
+private fun shortestAngleDelta(fromDeg: Float, toDeg: Float): Float {
+    var diff = (toDeg - fromDeg) % 360f
+    if (diff > 180f) diff -= 360f
+    if (diff < -180f) diff += 360f
+    return diff
+}
+
+@Composable
+private fun ReframeCameraApp(
+    engine: Camera2Engine,
+    prefs: PreferencesStore,
+    activity: MainActivity
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+
+    val initial = remember { prefs.load() }
+
+    var hasPermissions by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasPermissions = result[Manifest.permission.CAMERA] == true
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasPermissions) {
+            permissionLauncher.launch(
+                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+            )
+        }
+    }
+
+    // Detect all official, physical, and probed OEM auxiliary Camera2 lenses safely
+    var detectError by remember { mutableStateOf<String?>(null) }
+    val detectedLenses = remember(hasPermissions) {
+        if (!hasPermissions) {
+            emptyList()
+        } else {
+            try {
+                engine.detectAllLenses()
+            } catch (e: Throwable) {
+                detectError = "Lens scan failed: ${e.message ?: e.javaClass.simpleName}"
+                emptyList()
+            }
+        }
+    }
+    val rawDiagnostics = remember(detectedLenses) { engine.rawCameraDiagnostics }
+    val reportedCameraIds = remember(detectedLenses) { engine.reportedCameraIds }
+
+    val backLenses = remember(detectedLenses) {
+        detectedLenses.filter { it.facing == CameraCharacteristics.LENS_FACING_BACK }
+    }
+    val frontLenses = remember(detectedLenses) {
+        detectedLenses.filter { it.facing == CameraCharacteristics.LENS_FACING_FRONT }
+    }
+    val frontLens = remember(frontLenses) {
+        frontLenses.firstOrNull { it.opticalMult >= 0.92f } ?: frontLenses.firstOrNull()
+    }
+    val frontWideLens = remember(frontLenses) {
+        frontLenses.firstOrNull { it.opticalMult < 0.92f }
+    }
+    val frontWideAvailable = remember(frontLenses, frontLens, frontWideLens) {
+        frontWideLens != null ||
+            (frontLens?.minZoom ?: 1f) < 0.96f ||
+            (frontLens != null && frontLens.supportsFaceDetect && frontLens.eq35mm <= 24 && frontLens.maxZoom > 1.15f)
+    }
+
+    var selectedLens by remember(detectedLenses) {
+        // Only auto-restore official non-probed lenses on launch to avoid bad vendor IDs
+        val restored = initial.lastLensKey?.let { key ->
+            detectedLenses.firstOrNull { it.key == key && !it.isProbed }
+        }
+        mutableStateOf(
+            restored
+                ?: backLenses.firstOrNull { abs(it.opticalMult - 1f) < 0.08f }
+                ?: backLenses.firstOrNull()
+                ?: frontLens
+        )
+    }
+
+    val supportsRaw = selectedLens?.supportsRaw == true
+    val availableModes = remember(supportsRaw) {
+        if (supportsRaw) listOf(ReframeMode.RAW, ReframeMode.PHOTO, ReframeMode.VIDEO)
+        else listOf(ReframeMode.PHOTO, ReframeMode.VIDEO)
+    }
+
+    var mode by remember { mutableStateOf(initial.mode) }
+    var preset by remember { mutableStateOf(initial.preset) }
+    var exposure by remember { mutableStateOf(initial.exposure) }
+    var userPickedProfile by remember { mutableStateOf(initial.userPickedProfile) }
+
+    var frameGuide by remember { mutableStateOf(initial.frameGuide) }
+    var gridMode by remember { mutableStateOf(initial.gridMode) }
+    var showHistogram by remember { mutableStateOf(initial.showHistogram) }
+    var showLevel by remember { mutableStateOf(initial.showLevel) }
+    var animationsEnabled by remember { mutableStateOf(initial.animationsEnabled) }
+    var showProBarInPhoto by remember { mutableStateOf(initial.showProBarInPhoto) }
+    var volumeShutterEnabled by remember { mutableStateOf(initial.volumeShutterEnabled) }
+    var keepScreenOn by remember { mutableStateOf(initial.keepScreenOn) }
+    var autoWideSelfie by remember { mutableStateOf(initial.autoWideSelfie) }
+    var accentTheme by remember { mutableStateOf(initial.accentTheme) }
+    var preferredGalleryPackage by remember { mutableStateOf(initial.preferredGalleryPackage) }
+    val galleryApps = remember(context) { queryGalleryApps(context) }
+
+    // Face detection auto-wide state (never overrides manual front zoom selection)
+    var detectedFaceCount by remember { mutableStateOf(0) }
+    var frontManualOverride by remember { mutableStateOf(false) }
+    var autoWideActive by remember { mutableStateOf(false) }
+
+    // Clean brief fade state for camera reopen (no stale frozen frame or motion blur)
+    var lensTransitionDip by remember { mutableStateOf(false) }
+    // Cover the viewfinder until the new camera session delivers real frames
+    var previewSwitching by remember { mutableStateOf(false) }
+    val framesToReveal = remember { intArrayOf(0) }
+    LaunchedEffect(previewSwitching) {
+        if (previewSwitching) {
+            delay(1500L) // safety net so the preview never stays black
+            previewSwitching = false
+        }
+    }
+    var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
+    val lastZoomHalMs = remember { mutableStateOf(0L) }
+    val lastEvAccumY = remember { mutableFloatStateOf(0f) }
+
+    var drawerExpanded by remember { mutableStateOf(false) }
+    var showFlashBar by remember { mutableStateOf(false) }
+    var selectedProParam by remember { mutableStateOf<ProParameter?>(null) }
+    var showZoomArc by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var settingsOpenVideoTab by remember { mutableStateOf(false) }
+
+    var isRecording by remember { mutableStateOf(false) }
+    var recordStartMs by remember { mutableStateOf(0L) }
+    var recordElapsedSec by remember { mutableStateOf(0) }
+    var recordFileSizeBytes by remember { mutableStateOf(0L) }
+    var freeStorageBytes by remember { mutableStateOf(0L) }
+    var shutterFlash by remember { mutableStateOf(false) }
+    var noticeText by remember { mutableStateOf<String?>(null) }
+    var errorText by remember(detectError) { mutableStateOf(detectError) }
+
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+    var focusLocked by remember { mutableStateOf(false) }
+    var viewfinderSize by remember { mutableStateOf(IntSize.Zero) }
+    var previewBufferSize by remember { mutableStateOf(IntSize(1440, 1080)) }
+    var previewSurface by remember { mutableStateOf<Surface?>(null) }
+    var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+    val lastAppliedPreviewDims = remember { IntArray(4) }
+
+    var recentMedia by remember { mutableStateOf<List<SavedMediaItem>>(emptyList()) }
+    var latestThumb by remember { mutableStateOf<Bitmap?>(null) }
+
+    // Lifecycle resume trigger to eliminate Camera error (3) after backgrounding
+    var resumeTrigger by remember { mutableStateOf(0) }
+    var hadPaused by remember { mutableStateOf(false) }
+    var isAppResumed by remember { mutableStateOf(true) }
+
+    // True physical orientation from OrientationEventListener (0, 90, 180, 270)
+    var physicalOrientationDeg by remember { mutableStateOf(0) }
+    var tiltAngleDeg by remember { mutableStateOf(0f) }
+
+    var accumIconRotation by remember { mutableStateOf(0f) }
+    val targetIconRotation = when (physicalOrientationDeg) {
+        90 -> -90f
+        180 -> 180f
+        270 -> 90f
+        else -> 0f
+    }
+    LaunchedEffect(targetIconRotation) {
+        accumIconRotation += shortestAngleDelta(accumIconRotation, targetIconRotation)
+    }
+    val iconRotationDeg by animateFloatAsState(
+        targetValue = accumIconRotation,
+        animationSpec = tween(durationMillis = if (animationsEnabled) 220 else 0),
+        label = "iconRot"
+    )
+
+    val latestExposure by rememberUpdatedState(exposure)
+    val latestMode by rememberUpdatedState(mode)
+    val latestPreset by rememberUpdatedState(preset)
+    val latestIsRecording by rememberUpdatedState(isRecording)
+    val latestSelectedLens by rememberUpdatedState(selectedLens)
+    val latestPhysicalOrientation by rememberUpdatedState(physicalOrientationDeg)
+    val latestPreviewBuf by rememberUpdatedState(previewBufferSize)
+
+    // Wire hardware face detection count callback from Camera2Engine
+    DisposableEffect(engine) {
+        engine.onFaceCountChanged = { count ->
+            activity.runOnUiThread {
+                detectedFaceCount = count
+            }
+        }
+        onDispose {
+            engine.onFaceCountChanged = null
+        }
+    }
+
+    // Persist ALL applied settings immediately whenever they change
+    LaunchedEffect(
+        mode, preset, frameGuide, gridMode, showHistogram, showLevel,
+        animationsEnabled, showProBarInPhoto, volumeShutterEnabled, keepScreenOn,
+        autoWideSelfie, accentTheme, preferredGalleryPackage, userPickedProfile, selectedLens?.key, exposure
+    ) {
+        prefs.save(
+            PersistedAppState(
+                mode = mode,
+                preset = preset,
+                frameGuide = frameGuide,
+                gridMode = gridMode,
+                showHistogram = showHistogram,
+                showLevel = showLevel,
+                animationsEnabled = animationsEnabled,
+                showProBarInPhoto = showProBarInPhoto,
+                volumeShutterEnabled = volumeShutterEnabled,
+                keepScreenOn = keepScreenOn,
+                autoWideSelfie = autoWideSelfie,
+                accentTheme = accentTheme,
+                userPickedProfile = userPickedProfile,
+                lastLensKey = selectedLens?.key,
+                preferredGalleryPackage = preferredGalleryPackage,
+                exposure = exposure
+            )
+        )
+    }
+
+    val currentPersistedState: () -> PersistedAppState = {
+        PersistedAppState(
+            mode = mode,
+            preset = preset,
+            frameGuide = frameGuide,
+            gridMode = gridMode,
+            showHistogram = showHistogram,
+            showLevel = showLevel,
+            animationsEnabled = animationsEnabled,
+            showProBarInPhoto = showProBarInPhoto,
+            volumeShutterEnabled = volumeShutterEnabled,
+            keepScreenOn = keepScreenOn,
+            autoWideSelfie = autoWideSelfie,
+            accentTheme = accentTheme,
+            userPickedProfile = userPickedProfile,
+            lastLensKey = selectedLens?.key,
+            preferredGalleryPackage = preferredGalleryPackage,
+            exposure = exposure
+        )
+    }
+
+    val applyPersistedState: (PersistedAppState) -> Unit = { loaded ->
+        mode = loaded.mode
+        preset = loaded.preset
+        frameGuide = loaded.frameGuide
+        gridMode = loaded.gridMode
+        showHistogram = loaded.showHistogram
+        showLevel = loaded.showLevel
+        animationsEnabled = loaded.animationsEnabled
+        showProBarInPhoto = loaded.showProBarInPhoto
+        volumeShutterEnabled = loaded.volumeShutterEnabled
+        keepScreenOn = loaded.keepScreenOn
+        autoWideSelfie = loaded.autoWideSelfie
+        accentTheme = loaded.accentTheme
+        userPickedProfile = loaded.userPickedProfile
+        preferredGalleryPackage = loaded.preferredGalleryPackage
+        val clamped = selectedLens?.let { Camera2Engine.clampExposureToLens(loaded.exposure, it) } ?: loaded.exposure
+        exposure = clamped
+        selectedLens?.let { engine.updateExposure(clamped, loaded.mode, it) }
+    }
+
+    val exportPresetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        val json = prefs.exportToJson(currentPersistedState())
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(json.toByteArray(Charsets.UTF_8))
+                        }
+                        true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                }
+                noticeText = if (ok) "Preset exported" else "Export failed"
+            }
+        }
+    }
+
+    val importPresetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val imported = withContext(Dispatchers.IO) {
+                    try {
+                        val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            ?: return@withContext null
+                        prefs.importFromJson(raw, currentPersistedState())
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+                if (imported != null) {
+                    applyPersistedState(imported)
+                    noticeText = "Preset imported"
+                } else {
+                    errorText = "Invalid preset JSON"
+                }
+            }
+        }
+    }
+
+    // Keep screen awake toggle
+    DisposableEffect(keepScreenOn) {
+        if (keepScreenOn) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // Pause orientation sensor when app is backgrounded or Settings is open to save battery
+    DisposableEffect(context, isAppResumed, showSettings) {
+        if (!isAppResumed || showSettings) {
+            return@DisposableEffect onDispose { }
+        }
+        val listener = object : OrientationEventListener(context, SensorManager.SENSOR_DELAY_UI) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val snapped = ((orientation + 45) / 90 * 90) % 360
+                if (snapped != physicalOrientationDeg) {
+                    physicalOrientationDeg = snapped
+                }
+                val tiltDelta = when (snapped) {
+                    0 -> if (orientation > 180) orientation - 360 else orientation
+                    else -> orientation - snapped
+                }
+                tiltAngleDeg = tiltDelta.toFloat().coerceIn(-45f, 45f)
+            }
+        }
+        if (listener.canDetectOrientation()) {
+            listener.enable()
+        }
+        onDispose { listener.disable() }
+    }
+
+    // Only run face detection stats callback when on front camera and actively framing
+    LaunchedEffect(isAppResumed, showSettings, isRecording, selectedLens?.facing) {
+        engine.faceDetectActive = isAppResumed &&
+            !showSettings &&
+            !isRecording
+    }
+
+    val refreshMedia: () -> Unit = {
+        scope.launch {
+            val (list, freeBytes) = withContext(Dispatchers.IO) {
+                MediaStorage.loadRecentReframeMedia(context, 12) to
+                    MediaStorage.getAvailableStorageBytes(context)
+            }
+            recentMedia = list
+            freeStorageBytes = freeBytes
+            latestThumb = list.firstOrNull()?.let { item ->
+                withContext(Dispatchers.IO) { MediaStorage.decodeThumbnail(context, item.uri) }
+            }
+        }
+    }
+
+    DisposableEffect(activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isAppResumed = false
+                    hadPaused = true
+                    if (latestIsRecording) {
+                        isRecording = false
+                        engine.stopRecording(latestExposure, latestMode, latestPreset) { _, _, msg ->
+                            scope.launch {
+                                noticeText = msg
+                                refreshMedia()
+                            }
+                        }
+                    }
+                    engine.closeCamera()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppResumed = true
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+                    hasPermissions = granted
+                    if (granted && hadPaused) {
+                        hadPaused = false
+                        errorText = null
+                        resumeTrigger++
+                        refreshMedia()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(hasPermissions) {
+        if (hasPermissions) refreshMedia()
+    }
+
+    LaunchedEffect(availableModes) {
+        if (mode !in availableModes) mode = ReframeMode.PHOTO
+    }
+
+    LaunchedEffect(selectedLens?.key) {
+        val lens = selectedLens ?: return@LaunchedEffect
+        var next = Camera2Engine.clampExposureToLens(exposure, lens)
+        if (!userPickedProfile) {
+            next = next.copy(videoProfile = lens.recommendedVideoProfile)
+        }
+        if (next.fps !in lens.supportedFps) {
+            next = next.copy(fps = lens.supportedFps.first())
+        }
+        exposure = next
+    }
+
+    LaunchedEffect(noticeText) {
+        if (noticeText != null) {
+            delay(1600)
+            noticeText = null
+        }
+    }
+
+    LaunchedEffect(isRecording) {
+        if (!isRecording) {
+            recordElapsedSec = 0
+            recordFileSizeBytes = 0L
+            return@LaunchedEffect
+        }
+        recordStartMs = SystemClock.elapsedRealtime()
+        recordFileSizeBytes = 0L
+        var lastSizePollMs = 0L
+        while (isRecording) {
+            val nowMs = SystemClock.elapsedRealtime()
+            recordElapsedSec = ((nowMs - recordStartMs) / 1000L).toInt()
+            if (nowMs - lastSizePollMs >= 1000L) {
+                lastSizePollMs = nowMs
+                recordFileSizeBytes = withContext(Dispatchers.IO) {
+                    engine.getCurrentVideoFileSizeBytes()
+                }
+            }
+            delay(250)
+        }
+    }
+
+    val applyExposure: (ManualExposureState) -> Unit = { next ->
+        exposure = next
+        selectedLens?.let { engine.updateExposure(next, mode, it) }
+    }
+
+    val animateZoomTo: (DetectedLens, Float) -> Unit = { target, destLocalZoom ->
+        zoomAnimJob?.cancel()
+        val startZoom = exposure.zoomRatio.coerceIn(target.minZoom, target.maxZoom)
+        val endZoom = destLocalZoom.coerceIn(target.minZoom, target.maxZoom)
+        if (!animationsEnabled || abs(endZoom - startZoom) < 0.02f) {
+            val next = exposure.copy(zoomRatio = endZoom)
+            exposure = next
+            engine.updateExposure(next, mode, target)
+        } else {
+            zoomAnimJob = scope.launch {
+                val durationMs = 240L
+                val startTime = SystemClock.uptimeMillis()
+                while (true) {
+                    val elapsed = (SystemClock.uptimeMillis() - startTime).coerceAtLeast(0L)
+                    val t = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    // Smooth 60fps cubic ease-out for both Photo and Video optical/digital zoom
+                    val eased = 1f - (1f - t).pow(3)
+                    val current = startZoom + (endZoom - startZoom) * eased
+                    val updated = latestExposure.copy(zoomRatio = current)
+                    exposure = updated
+                    engine.updateExposure(updated, latestMode, target)
+                    if (t >= 1f) break
+                    delay(16L)
+                }
+            }
+        }
+    }
+
+    val switchLensSafely: (DetectedLens, Float, Boolean, Boolean) -> Unit =
+        { target, targetLocalZoom, animateSameLens, isManual ->
+            val current = selectedLens
+            val clampedLocal = targetLocalZoom.coerceIn(target.minZoom, target.maxZoom)
+            if (isManual && target.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                frontManualOverride = true
+                autoWideActive = false
+            }
+            focusLocked = false
+            focusPoint = null
+
+            val baseUpdated = exposure.copy(
+                aeLocked = false,
+                afLocked = false,
+                fps = if (exposure.fps in target.supportedFps) exposure.fps else target.supportedFps.first(),
+                videoProfile = if (userPickedProfile) exposure.videoProfile else target.recommendedVideoProfile
+            )
+
+            if (current != null && target.key == current.key) {
+                exposure = baseUpdated
+                if (animateSameLens) {
+                    animateZoomTo(target, clampedLocal)
+                } else {
+                    zoomAnimJob?.cancel()
+                    val instant = baseUpdated.copy(zoomRatio = clampedLocal)
+                    exposure = instant
+                    // Throttle repeating requests during rapid scrubbing so Camera2 HAL stays smooth
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastZoomHalMs.value >= 22L || abs(clampedLocal - target.minZoom) < 0.02f || abs(clampedLocal - target.maxZoom) < 0.02f) {
+                        lastZoomHalMs.value = now
+                        engine.updateExposure(instant, mode, target)
+                    }
+                }
+            } else {
+                zoomAnimJob?.cancel()
+                if (animateSameLens) showZoomArc = false
+                // Brief clean dip avoids any stale frozen previous-lens frame or motion blur
+                if (animationsEnabled && animateSameLens) {
+                    lensTransitionDip = true
+                }
+                exposure = baseUpdated.copy(zoomRatio = clampedLocal)
+                selectedLens = target
+            }
+        }
+
+    // Safety release so the clean transition fade always clears rapidly
+    LaunchedEffect(lensTransitionDip) {
+        if (lensTransitionDip) {
+            delay(130L)
+            lensTransitionDip = false
+        }
+    }
+
+    // Smart Face-Detection Auto-Wide on Front Camera (strictly yields to manual selection!)
+    LaunchedEffect(
+        detectedFaceCount,
+        autoWideSelfie,
+        frontManualOverride,
+        selectedLens?.key,
+        frontWideLens?.key,
+        frontLens?.key,
+        frontWideAvailable
+    ) {
+        val lens = selectedLens ?: return@LaunchedEffect
+        if (lens.facing != CameraCharacteristics.LENS_FACING_FRONT ||
+            !autoWideSelfie ||
+            frontManualOverride ||
+            !frontWideAvailable
+        ) {
+            if (!autoWideSelfie || lens.facing != CameraCharacteristics.LENS_FACING_FRONT) {
+                autoWideActive = false
+            }
+            return@LaunchedEffect
+        }
+
+        val isSingleSensorWide = frontWideLens == null &&
+            lens.minZoom >= 0.96f &&
+            lens.eq35mm <= 24 &&
+            lens.maxZoom > 1.15f
+        val isWideNow = (frontWideLens != null && lens.key == frontWideLens.key) ||
+            (lens.minZoom < 0.96f && exposure.zoomRatio < 0.94f) ||
+            (isSingleSensorWide && exposure.zoomRatio <= 1.08f)
+
+        if (detectedFaceCount >= 2 && !isWideNow) {
+            delay(750L)
+            if (detectedFaceCount >= 2 && !frontManualOverride && autoWideSelfie) {
+                autoWideActive = true
+                if (frontWideLens != null) {
+                    switchLensSafely(frontWideLens, 1f, true, false)
+                } else if (frontLens != null && frontLens.minZoom < 0.96f) {
+                    switchLensSafely(frontLens, frontLens.minZoom, true, false)
+                } else if (frontLens != null && isSingleSensorWide) {
+                    switchLensSafely(frontLens, 1.0f, true, false)
+                }
+            }
+        } else if (detectedFaceCount <= 1 && isWideNow && autoWideActive) {
+            delay(1500L)
+            if (detectedFaceCount <= 1 && !frontManualOverride && autoWideSelfie && frontLens != null) {
+                autoWideActive = false
+                val normalZoom = if (isSingleSensorWide) 1.25f.coerceAtMost(frontLens.maxZoom) else 1f
+                switchLensSafely(frontLens, normalZoom, true, false)
+            }
+        }
+    }
+
+    val activeAspect = if (mode == ReframeMode.VIDEO) {
+        if (preset.isOpenGate) PhotoAspect.RATIO_4_3 else PhotoAspect.RATIO_16_9
+    } else {
+        exposure.photoAspect
+    }
+
+    // Keep TextureView buffer & center-crop matrix synced immediately across Photo <-> Video & aspect changes
+    LaunchedEffect(previewBufferSize, viewfinderSize, activeAspect, mode) {
+        val tv = textureViewRef ?: return@LaunchedEffect
+        val w = if (viewfinderSize.width > 0) viewfinderSize.width else tv.width
+        val h = if (viewfinderSize.height > 0) viewfinderSize.height else tv.height
+        if (w <= 0 || h <= 0 || previewBufferSize.width <= 0 || previewBufferSize.height <= 0) return@LaunchedEffect
+        try {
+            tv.surfaceTexture?.setDefaultBufferSize(previewBufferSize.width, previewBufferSize.height)
+            configureTextureTransform(
+                textureView = tv,
+                viewWidth = w,
+                viewHeight = h,
+                bufferWidth = previewBufferSize.width,
+                bufferHeight = previewBufferSize.height
+            )
+        } catch (_: Throwable) {
+            // ignore transient surface race
+        }
+    }
+
+    val useNativeHlgSession = mode == ReframeMode.VIDEO &&
+        exposure.videoProfile == VideoProfile.HLG10 &&
+        selectedLens?.supportsHlg10 == true
+
+    // Reopen camera when lens, mode, surface, permission, photo format/aspect/size, native HLG10, or resumeTrigger changes
+    LaunchedEffect(
+        hasPermissions,
+        selectedLens?.key,
+        mode,
+        previewSurface,
+        resumeTrigger,
+        exposure.photoFormat,
+        exposure.photoAspect,
+        exposure.selectedPhotoSizeKey,
+        useNativeHlgSession
+    ) {
+        val lens = selectedLens ?: return@LaunchedEffect
+        val surface = previewSurface ?: return@LaunchedEffect
+        if (!hasPermissions || !surface.isValid) return@LaunchedEffect
+        errorText = null
+        framesToReveal[0] = 0
+        previewSwitching = !showZoomArc
+        val optimalSize = engine.pickOptimalPreviewSize(lens, activeAspect)
+        try {
+            textureViewRef?.surfaceTexture?.setDefaultBufferSize(optimalSize.width, optimalSize.height)
+            previewBufferSize = IntSize(optimalSize.width, optimalSize.height)
+            textureViewRef?.let { tv ->
+                configureTextureTransform(tv, tv.width, tv.height, optimalSize.width, optimalSize.height)
+            }
+        } catch (_: Throwable) {
+            // ignore transient surface race
+        }
+
+        engine.openLens(
+            lens = lens,
+            mode = mode,
+            previewSurface = surface,
+            exposure = latestExposure,
+            activeAspect = activeAspect,
+            onReady = { size ->
+                scope.launch {
+                    framesToReveal[0] = 2
+                    previewBufferSize = IntSize(size.width, size.height)
+                    textureViewRef?.let { tv ->
+                        if (tv.width > 0 && tv.height > 0) {
+                            tv.surfaceTexture?.setDefaultBufferSize(size.width, size.height)
+                            configureTextureTransform(tv, tv.width, tv.height, size.width, size.height)
+                            lastAppliedPreviewDims[0] = tv.width
+                            lastAppliedPreviewDims[1] = tv.height
+                            lastAppliedPreviewDims[2] = size.width
+                            lastAppliedPreviewDims[3] = size.height
+                        }
+                    }
+                    lensTransitionDip = false
+                }
+            },
+            onError = { msg ->
+                scope.launch {
+                    errorText = msg
+                    lensTransitionDip = false
+                }
+            }
+        )
+    }
+
+    val triggerShutterAction: () -> Unit = {
+        val lens = latestSelectedLens
+        if (lens != null && !showSettings) {
+            ReframeHaptics.heavy(context, view)
+            if (latestMode == ReframeMode.VIDEO) {
+                if (latestIsRecording) {
+                    isRecording = false
+                    engine.stopRecording(latestExposure, latestMode, latestPreset) { _, _, msg ->
+                        scope.launch {
+                            noticeText = msg
+                            refreshMedia()
+                        }
+                    }
+                } else {
+                    engine.startRecording(
+                        preset = latestPreset,
+                        exposure = latestExposure,
+                        physicalOrientationDeg = latestPhysicalOrientation,
+                        onSaved = { _, _, msg ->
+                            scope.launch {
+                                noticeText = msg
+                                refreshMedia()
+                            }
+                        },
+                        onStarted = {
+                            scope.launch { isRecording = true }
+                        },
+                        onError = { msg ->
+                            scope.launch { errorText = msg }
+                        }
+                    )
+                }
+            } else {
+                shutterFlash = true
+                scope.launch {
+                    delay(85)
+                    shutterFlash = false
+                }
+                engine.captureStill(
+                    mode = latestMode,
+                    exposure = latestExposure,
+                    physicalOrientationDeg = latestPhysicalOrientation,
+                    onSaved = { _, _, msg ->
+                        scope.launch {
+                            noticeText = msg
+                            refreshMedia()
+                        }
+                    },
+                    onError = { msg ->
+                        scope.launch { errorText = msg }
+                    }
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(volumeShutterEnabled, showSettings) {
+        activity.volumeShutterEnabled = volumeShutterEnabled && !showSettings
+        activity.onVolumeShutter = { triggerShutterAction() }
+    }
+
+    val activeLens = selectedLens
+    val isFrontCamera = activeLens?.facing == CameraCharacteristics.LENS_FACING_FRONT
+    val frontFillLightActive = isFrontCamera &&
+        (exposure.flashMode == 3 || (shutterFlash && (exposure.flashMode == 1 || exposure.flashMode == 2)))
+    val showProBar = activeLens != null && (mode == ReframeMode.RAW || mode == ReframeMode.VIDEO || showProBarInPhoto)
+
+    // Temporarily boost screen brightness when using front-camera screen fill light
+    DisposableEffect(frontFillLightActive) {
+        val lp = activity.window.attributes
+        val prevBrightness = lp.screenBrightness
+        if (frontFillLightActive) {
+            lp.screenBrightness = 1.0f
+            activity.window.attributes = lp
+        }
+        onDispose {
+            if (frontFillLightActive) {
+                val restoreLp = activity.window.attributes
+                restoreLp.screenBrightness = prevBrightness
+                activity.window.attributes = restoreLp
+            }
+        }
+    }
+
+    // System Back button / gesture closes active overlays & unlocks AF/AE before exiting app
+    val hasActiveOverlay = !showSettings && (
+        showFlashBar || drawerExpanded || selectedProParam != null || showZoomArc || focusLocked
+    )
+    BackHandler(enabled = hasActiveOverlay) {
+        when {
+            showFlashBar -> showFlashBar = false
+            drawerExpanded -> drawerExpanded = false
+            selectedProParam != null -> selectedProParam = null
+            showZoomArc -> showZoomArc = false
+            focusLocked -> {
+                focusLocked = false
+                focusPoint = null
+                val next = exposure.copy(aeLocked = false, afLocked = false)
+                exposure = next
+                activeLens?.let { engine.unlockFocusAndExposure(next, mode, it) }
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(ReframeColors.Black)) {
+        if (!hasPermissions) {
+            PermissionGate(
+                onGrant = {
+                    permissionLauncher.launch(
+                        arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                    )
+                }
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                // 1. Minimal Top Bar (always stays crisp above viewfinder with solid black backdrop)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zIndex(2f)
+                        .background(ReframeColors.Black)
+                        .height(50.dp)
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val flashSupported = (activeLens?.supportsFlash == true) || isFrontCamera
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        showFlashBar -> accentTheme.primary
+                                        exposure.flashMode > 0 && flashSupported -> accentTheme.container
+                                        else -> ReframeColors.Circle
+                                    }
+                                )
+                                .alpha(if (flashSupported) 1f else 0.30f)
+                                .clickable(enabled = flashSupported) {
+                                    ReframeHaptics.tick(context, view)
+                                    drawerExpanded = false
+                                    showFlashBar = !showFlashBar
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val flashTint = when {
+                                showFlashBar -> accentTheme.onPrimary
+                                !flashSupported -> ReframeColors.InkMuted
+                                exposure.flashMode == 3 || exposure.flashMode == 2 -> accentTheme.primary
+                                exposure.flashMode == 1 -> ReframeColors.Ink
+                                else -> ReframeColors.InkMuted
+                            }
+                            when (exposure.flashMode) {
+                                1 -> FlashAutoIcon(
+                                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = iconRotationDeg },
+                                    color = flashTint
+                                )
+                                3 -> TorchIcon(
+                                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = iconRotationDeg },
+                                    color = flashTint
+                                )
+                                else -> FlashIcon(
+                                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = iconRotationDeg },
+                                    color = flashTint,
+                                    slashed = exposure.flashMode == 0
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(ReframeColors.Circle)
+                                .clickable {
+                                    ReframeHaptics.tick(context, view)
+                                    showFlashBar = false
+                                    settingsOpenVideoTab = (mode == ReframeMode.VIDEO)
+                                    showSettings = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SettingsGearIcon(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .graphicsLayer { rotationZ = iconRotationDeg },
+                                color = ReframeColors.Ink
+                            )
+                        }
+                    }
+
+                    // Expandable Quick Tools Chevron
+                    Spacer(modifier = Modifier.size(34.dp))
+
+                    // Right readout: live REC timer + MB OR clickable Format/Profile badge + free storage estimate
+                    // Rotated cleanly with iconRotationDeg so landscape orientation always stays upright!
+                    if (isRecording) {
+                        val mins = recordElapsedSec / 60
+                        val secs = recordElapsedSec % 60
+                        val mbLabel = MediaStorage.formatBytesMb(recordFileSizeBytes)
+                        Row(
+                            modifier = Modifier
+                                .graphicsLayer { rotationZ = iconRotationDeg }
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(ReframeColors.RecordRed)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color.White))
+                            BasicText(
+                                text = String.format("%02d:%02d", mins, secs),
+                                style = TextStyle(
+                                    color = Color.White,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                            if (recordFileSizeBytes > 0L && kotlin.math.abs(kotlin.math.sin(Math.toRadians(iconRotationDeg.toDouble()))) < 0.7) {
+                                BasicText(
+                                    text = "· $mbLabel",
+                                    style = TextStyle(
+                                        color = Color(0xE0FFFFFF),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                )
+                            }
+                            var lockOn by remember { mutableStateOf(exposure.lockWbExposureOnRecord) }
+                            BasicText(
+                                text = if (lockOn) "LOCKED" else "LOCK",
+                                style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(if (lockOn) 0x66000000 else 0x33FFFFFF))
+                                    .clickable {
+                                        lockOn = !lockOn
+                                        engine.setRecordLock(lockOn)
+                                        ReframeHaptics.tick(context, view)
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        val storageLabel = remember(freeStorageBytes, mode, exposure.videoBitrateMbps, exposure.photoFormat, exposure.jpegQuality, activeLens?.maxOpenGateSize) {
+                            if (freeStorageBytes <= 0L) {
+                                null
+                            } else if (mode == ReframeMode.VIDEO) {
+                                val remSec = MediaStorage.estimateRemainingVideoSeconds(freeStorageBytes, exposure.videoBitrateMbps)
+                                MediaStorage.formatDurationShort(remSec)
+                            } else {
+                                val maxSize = activeLens?.maxOpenGateSize
+                                val estBytes = MediaStorage.estimatePhotoSizeBytes(
+                                    ext = if (mode == ReframeMode.RAW) "dng" else exposure.photoFormat.ext,
+                                    width = maxSize?.width ?: 4000,
+                                    height = maxSize?.height ?: 3000,
+                                    jpegQuality = exposure.jpegQuality
+                                )
+                                "~${MediaStorage.estimateRemainingShots(freeStorageBytes, estBytes)}"
+                            }
+                        }
+                        val badgeLabel = if (mode == ReframeMode.VIDEO) {
+                            "${preset.shortLabel.replace(" OG", "")}·${exposure.fps}·${exposure.videoProfile.shortLabel}"
+                        } else {
+                            "${exposure.photoAspect.label}·${if (mode == ReframeMode.RAW) "DNG" else exposure.photoFormat.shortLabel}"
+                        }
+                        val sideways = kotlin.math.abs(kotlin.math.sin(Math.toRadians(iconRotationDeg.toDouble()))) > 0.7
+                        Row(
+                            modifier = Modifier
+                                .graphicsLayer { rotationZ = iconRotationDeg }
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(ReframeColors.Circle)
+                                .clickable {
+                                    ReframeHaptics.tick(context, view)
+                                    showFlashBar = false
+                                    settingsOpenVideoTab = (mode == ReframeMode.VIDEO)
+                                    showSettings = true
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            BasicText(
+                                // "1080p·24·S-LOG3" becomes "1080p / 24" when the phone is sideways
+                                text = if (sideways) badgeLabel.split("·").take(2).joinToString("\n") else badgeLabel,
+                                style = TextStyle(
+                                    color = if (mode == ReframeMode.VIDEO) accentTheme.primary else ReframeColors.Ink,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                            if (storageLabel != null && !sideways) {
+                                BasicText(
+                                    text = "· $storageLabel",
+                                    style = TextStyle(
+                                        color = ReframeColors.InkMuted,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.5.sp
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2. Centered Viewfinder — Flash & Quick Tools float as translucent overlays so viewfinder NEVER shrinks!
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clipToBounds()
+                        .padding(vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val targetRatio = activeAspect.portraitViewRatio
+                    val frameModifier = if (targetRatio == null) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        val availW = maxWidth
+                        val availH = maxHeight
+                        val fitsByWidthH = availW / targetRatio
+                        if (fitsByWidthH <= availH) {
+                            Modifier.width(availW).height(fitsByWidthH)
+                        } else {
+                            Modifier.width(availH * targetRatio).height(availH)
+                        }
+                    }
+
+                    Box(
+                        modifier = frameModifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF0A0A0C))
+                            .onSizeChanged { viewfinderSize = it }
+                            .pointerInput(activeLens?.key, mode) {
+                                detectTransformGestures { _, _, zoomChange, _ ->
+                                    val lens = activeLens ?: return@detectTransformGestures
+                                    if (abs(zoomChange - 1f) > 0.01f) {
+                                        if (lens.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                                            frontManualOverride = true
+                                            autoWideActive = false
+                                        }
+                                        zoomAnimJob?.cancel()
+                                        val nextZ = (exposure.zoomRatio * zoomChange)
+                                            .coerceIn(lens.minZoom, lens.maxZoom)
+                                        applyExposure(exposure.copy(zoomRatio = nextZ))
+                                    }
+                                }
+                            }
+                            .pointerInput(activeLens?.key, mode) {
+                                detectTapGestures(
+                                    onTap = { offset ->
+                                        showZoomArc = false
+                                        showFlashBar = false
+                                        selectedProParam = null
+                                        val lens = activeLens ?: return@detectTapGestures
+                                        if (focusLocked) {
+                                            focusLocked = false
+                                            focusPoint = null
+                                            exposure = exposure.copy(aeLocked = false, afLocked = false)
+                                            engine.unlockFocusAndExposure(exposure, mode, lens)
+                                        } else {
+                                            focusPoint = offset
+                                            if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
+                                                engine.triggerTapFocus(
+                                                    normX = offset.x / viewfinderSize.width,
+                                                    normY = offset.y / viewfinderSize.height,
+                                                    lock = false,
+                                                    exposure = exposure,
+                                                    mode = mode,
+                                                    lens = lens
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onLongPress = { offset ->
+                                        showZoomArc = false
+                                        selectedProParam = null
+                                        val lens = activeLens ?: return@detectTapGestures
+                                        ReframeHaptics.heavy(context, view)
+                                        focusLocked = true
+                                        focusPoint = offset
+                                        val lockedState = exposure.copy(aeLocked = true, afLocked = true)
+                                        exposure = lockedState
+                                        if (viewfinderSize.width > 0 && viewfinderSize.height > 0) {
+                                            engine.triggerTapFocus(
+                                                normX = offset.x / viewfinderSize.width,
+                                                normY = offset.y / viewfinderSize.height,
+                                                lock = true,
+                                                exposure = lockedState,
+                                                mode = mode,
+                                                lens = lens
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                TextureView(ctx).apply {
+                                    textureViewRef = this
+                                    // Recompute the crop from the REAL view size after every layout change
+                                    addOnLayoutChangeListener { _, l, t, rt, b, _, _, _, _ ->
+                                        val buf = latestPreviewBuf
+                                        post { configureTextureTransform(this, rt - l, b - t, buf.width, buf.height) }
+                                    }
+                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        override fun onSurfaceTextureAvailable(
+                                            surface: SurfaceTexture,
+                                            width: Int,
+                                            height: Int
+                                        ) {
+                                            try {
+                                                val buf = latestPreviewBuf
+                                                surface.setDefaultBufferSize(buf.width, buf.height)
+                                                previewSurface = Surface(surface)
+                                                configureTextureTransform(
+                                                    textureView = this@apply,
+                                                    viewWidth = width,
+                                                    viewHeight = height,
+                                                    bufferWidth = buf.width,
+                                                    bufferHeight = buf.height
+                                                )
+                                            } catch (e: Throwable) {
+                                                errorText = "Preview init failed: ${e.message}"
+                                            }
+                                        }
+
+                                        override fun onSurfaceTextureSizeChanged(
+                                            surface: SurfaceTexture,
+                                            width: Int,
+                                            height: Int
+                                        ) {
+                                            try {
+                                                val buf = latestPreviewBuf
+                                                surface.setDefaultBufferSize(buf.width, buf.height)
+                                                configureTextureTransform(
+                                                    textureView = this@apply,
+                                                    viewWidth = width,
+                                                    viewHeight = height,
+                                                    bufferWidth = buf.width,
+                                                    bufferHeight = buf.height
+                                                )
+                                            } catch (_: Throwable) {
+                                                // ignore transient layout race
+                                            }
+                                        }
+
+                                        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                            previewSurface?.release()
+                                            previewSurface = null
+                                            return true
+                                        }
+
+                                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                                            if (framesToReveal[0] > 0 && --framesToReveal[0] == 0) {
+                                                val buf = latestPreviewBuf
+                                                configureTextureTransform(this@apply, width, height, buf.width, buf.height)
+                                                previewSwitching = false
+                                                lensTransitionDip = false
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            update = { tv ->
+                                textureViewRef = tv
+                                val buf = latestPreviewBuf
+                                val w = tv.width
+                                val h = tv.height
+                                if (w > 0 && h > 0 && buf.width > 0 && buf.height > 0 &&
+                                    (lastAppliedPreviewDims[0] != w ||
+                                        lastAppliedPreviewDims[1] != h ||
+                                        lastAppliedPreviewDims[2] != buf.width ||
+                                        lastAppliedPreviewDims[3] != buf.height)
+                                ) {
+                                    try {
+                                        tv.surfaceTexture?.setDefaultBufferSize(buf.width, buf.height)
+                                        configureTextureTransform(
+                                            textureView = tv,
+                                            viewWidth = w,
+                                            viewHeight = h,
+                                            bufferWidth = buf.width,
+                                            bufferHeight = buf.height
+                                        )
+                                        lastAppliedPreviewDims[0] = w
+                                        lastAppliedPreviewDims[1] = h
+                                        lastAppliedPreviewDims[2] = buf.width
+                                        lastAppliedPreviewDims[3] = buf.height
+                                    } catch (_: Throwable) {
+                                        // ignore transient layout race
+                                    }
+                                }
+                            }
+                        )
+
+                        // Brief clean black fade during camera reopen (eliminates stale previous-lens frames with no motion blur)
+                        if (previewSwitching) {
+                            Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+                        }
+                        val dipAlpha by animateFloatAsState(
+                            targetValue = if (lensTransitionDip) 0.72f else 0f,
+                            animationSpec = tween(durationMillis = if (lensTransitionDip) 0 else if (animationsEnabled) 110 else 0),
+                            label = "dipAlpha"
+                        )
+                        if (dipAlpha > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = dipAlpha))
+                            )
+                        }
+
+                        CompositionOverlay(gridMode = gridMode, frameGuide = frameGuide)
+
+                        if (showLevel) {
+                            HorizonLevelOverlay(tiltDeg = tiltAngleDeg, accent = accentTheme)
+                        }
+
+                        if (showHistogram) {
+                            MiniExposureBadge(
+                                exposure = exposure,
+                                engine = engine,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(10.dp)
+                            )
+                        }
+
+                        // AE/AF LOCK Banner (always classic yellow #FFD60A regardless of theme)
+                        if (focusLocked) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                                    .graphicsLayer { rotationZ = iconRotationDeg }
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ReframeColors.Yellow)
+                                    .clickable {
+                                        ReframeHaptics.tick(context, view)
+                                        focusLocked = false
+                                        focusPoint = null
+                                        val lens = activeLens
+                                        if (lens != null) {
+                                            exposure = exposure.copy(aeLocked = false, afLocked = false)
+                                            engine.unlockFocusAndExposure(exposure, mode, lens)
+                                        }
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 4.dp)
+                            ) {
+                                BasicText(
+                                    text = "AE/AF LOCK · TAP TO UNLOCK",
+                                    style = TextStyle(
+                                        color = Color(0xFF141100),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                )
+                            }
+                        } else if (autoWideActive && activeLens?.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                                    .graphicsLayer { rotationZ = iconRotationDeg }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(ReframeColors.Glass)
+                                    .border(0.75.dp, accentTheme.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                            ) {
+                                BasicText(
+                                    text = "${detectedFaceCount} faces · Auto wide",
+                                    style = TextStyle(
+                                        color = accentTheme.primary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                )
+                            }
+                        }
+
+                        // Tap / Long-Press Focus Reticle + Draggable Sun EV Slider
+                        focusPoint?.let { pt ->
+                            FocusReticleWithEv(
+                                point = pt,
+                                locked = focusLocked,
+                                containerSize = viewfinderSize,
+                                accent = accentTheme,
+                                iconRotationDeg = iconRotationDeg,
+                                evRatio = run {
+                                    val span = (engine.evRange.upper - engine.evRange.lower).coerceAtLeast(1)
+                                    (exposure.evStepIndex - engine.evRange.lower).toFloat() / span.toFloat()
+                                },
+                                onDragEvDelta = { deltaY ->
+                                    // Fractional accumulator prevents dropping slow smooth vertical drag deltas
+                                    lastEvAccumY.floatValue += -deltaY
+                                    val stepPx = 18f
+                                    val steps = (lastEvAccumY.floatValue / stepPx).toInt()
+                                    if (steps != 0) {
+                                        lastEvAccumY.floatValue -= steps * stepPx
+                                        val nextEv = (exposure.evStepIndex + steps)
+                                            .coerceIn(engine.evRange.lower, engine.evRange.upper)
+                                        if (nextEv != exposure.evStepIndex) {
+                                            ReframeHaptics.tick(context, view)
+                                            applyExposure(exposure.copy(evStepIndex = nextEv, isoAuto = true, shutterAuto = true))
+                                        }
+                                    }
+                                },
+                                onTimeout = {
+                                    if (!focusLocked) {
+                                        focusPoint = null
+                                        // Smoothly return to full-frame continuous auto-metering
+                                        activeLens?.let { lens ->
+                                            engine.unlockFocusAndExposure(exposure, mode, lens)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+
+                        if (frontFillLightActive) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .border(22.dp, Color(0xF5FFFDF7), RoundedCornerShape(6.dp))
+                                    .background(Color(0x28FFFDF7))
+                            )
+                        }
+
+                        // Inside-viewfinder transient notice / error pill (only when AE/AF lock pill isn't occupying top center)
+                        val banner = errorText ?: noticeText
+                        if (banner != null && !focusLocked) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (errorText != null) Color(0xCC5C1612) else ReframeColors.Glass)
+                                    .clickable { errorText = null; noticeText = null }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                BasicText(
+                                    text = banner,
+                                    style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                )
+                            }
+                        }
+
+                        // Frosted Translucent Overlay Flash Bar & Non-Scrolling 2×4 Icon Quick Tools Grid
+                        // Placed INSIDE the viewfinder Box so opening them NEVER shrinks or shifts the preview!
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .zIndex(6f)
+                        ) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showFlashBar,
+                                enter = fadeIn(tween(if (animationsEnabled) 120 else 0)),
+                                exit = fadeOut(tween(if (animationsEnabled) 90 else 0))
+                            ) {
+                                val items = listOf(
+                                    Triple(0, "OFF", "Off"),
+                                    Triple(1, "AUTO", "Auto"),
+                                    Triple(2, "ON", "On"),
+                                    Triple(3, if (isFrontCamera) "FILL" else "TORCH", if (isFrontCamera) "Fill Light" else "Torch")
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color(0xD80A0A0C))
+                                        .border(0.75.dp, Color(0x1EFFFFFF))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    items.forEach { (flashId, label, toastLabel) ->
+                                        val selected = exposure.flashMode == flashId
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(38.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (selected) accentTheme.container else Color(0x1EFFFFFF))
+                                                .border(
+                                                    width = if (selected) 1.dp else 0.dp,
+                                                    color = if (selected) accentTheme.primary else Color.Transparent,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .clickable {
+                                                    ReframeHaptics.tick(context, view)
+                                                    applyExposure(exposure.copy(flashMode = flashId))
+                                                    noticeText = "Flash: $toastLabel"
+                                                    showFlashBar = false
+                                                },
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            val iconColor = if (selected) accentTheme.primary else Color.White
+                                            when (flashId) {
+                                                1 -> FlashAutoIcon(modifier = Modifier.size(15.dp), color = iconColor)
+                                                3 -> TorchIcon(modifier = Modifier.size(15.dp), color = iconColor)
+                                                else -> FlashIcon(
+                                                    modifier = Modifier.size(15.dp),
+                                                    color = iconColor,
+                                                    slashed = flashId == 0
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            BasicText(
+                                                text = label,
+                                                style = TextStyle(
+                                                    color = iconColor,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+
+                        }
+
+                        if (activeLens != null) {
+                            ZoomControlDeck(
+                                backLenses = backLenses,
+                                frontLenses = frontLenses,
+                                activeLens = activeLens,
+                                localZoomRatio = exposure.zoomRatio,
+                                showArc = showZoomArc,
+                                accent = accentTheme,
+                                animationsEnabled = animationsEnabled,
+                                iconRotationDeg = iconRotationDeg,
+                                onSelectStop = { stop ->
+                                    showZoomArc = false
+                                    switchLensSafely(stop.targetLens, stop.localZoomRatio, true, true)
+                                },
+                                onScrubEffectiveZoom = { _, targetLens, localZoom ->
+                                    switchLensSafely(targetLens, localZoom, false, true)
+                                },
+                                onToggleArc = { showZoomArc = it },
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                            )
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = drawerExpanded,
+ modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 62.dp),
+                                enter = fadeIn(tween(if (animationsEnabled) 130 else 0)),
+                                exit = fadeOut(tween(if (animationsEnabled) 100 else 0))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(Color(0xD80A0A0C))
+                                        .border(0.75.dp, Color(0x1EFFFFFF))
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    // Row 1: Framing & Capture
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (mode != ReframeMode.VIDEO) {
+                                            QuickToolTile(
+                                                label = exposure.photoAspect.label,
+                                                active = exposure.photoAspect != PhotoAspect.RATIO_4_3,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> AspectIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                val all = PhotoAspect.entries
+                                                val next = all[(all.indexOf(exposure.photoAspect) + 1) % all.size]
+                                                applyExposure(exposure.copy(photoAspect = next, selectedPhotoSizeKey = null))
+                                            }
+                                            QuickToolTile(
+                                                label = exposure.photoFormat.shortLabel,
+                                                active = exposure.photoFormat != PhotoFormat.JPEG,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> FormatIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                val avail = PhotoFormat.entries.filter { fmt ->
+                                                    when (fmt) {
+                                                        PhotoFormat.HEIC -> activeLens?.supportsHeic == true
+                                                        PhotoFormat.DNG -> activeLens?.supportsRaw == true
+                                                        else -> true
+                                                    }
+                                                }
+                                                val idx = avail.indexOf(exposure.photoFormat).coerceAtLeast(0)
+                                                val next = avail[(idx + 1) % avail.size]
+                                                applyExposure(exposure.copy(photoFormat = next, selectedPhotoSizeKey = null))
+                                            }
+                                        } else {
+                                            QuickToolTile(
+                                                label = exposure.videoProfile.shortLabel,
+                                                active = exposure.videoProfile != VideoProfile.STANDARD,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> LookIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                userPickedProfile = true
+                                                val all = VideoProfile.entries
+                                                val next = all[(all.indexOf(exposure.videoProfile) + 1) % all.size]
+                                                applyExposure(exposure.copy(videoProfile = next))
+                                            }
+                                            QuickToolTile(
+                                                label = "${exposure.videoBitrateMbps}M",
+                                                active = exposure.videoBitrateMbps >= 80,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> FormatIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                drawerExpanded = false
+                                                settingsOpenVideoTab = true
+                                                showSettings = true
+                                            }
+                                            QuickToolTile(
+                                                label = "${exposure.fps}fps",
+                                                active = exposure.fps >= 60,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> AspectIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                val list = activeLens?.supportedFps ?: listOf(24, 30, 60)
+                                                val idx = list.indexOf(exposure.fps).coerceAtLeast(0)
+                                                applyExposure(exposure.copy(fps = list[(idx + 1) % list.size]))
+                                            }
+                                        }
+                                        QuickToolTile(
+                                            label = if (gridMode == GridMode.OFF) "Grid" else gridMode.label,
+                                            active = gridMode != GridMode.OFF,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> GridIcon(Modifier.size(18.dp), c) }
+                                        ) {
+                                            val all = GridMode.entries
+                                            gridMode = all[(all.indexOf(gridMode) + 1) % all.size]
+                                        }
+                                    }
+
+                                    // Row 2: Guides & Assists
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        QuickToolTile(
+                                            label = if (frameGuide == FrameGuide.OFF) "Guide" else "Guide ${frameGuide.label}",
+                                            active = frameGuide != FrameGuide.OFF,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> GuideFrameIcon(Modifier.size(18.dp), c) }
+                                        ) {
+                                            val all = FrameGuide.entries
+                                            frameGuide = all[(all.indexOf(frameGuide) + 1) % all.size]
+                                        }
+                                        QuickToolTile(
+                                            label = "Level",
+                                            active = showLevel,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> LevelIcon(Modifier.size(18.dp), c) }
+                                        ) { showLevel = !showLevel }
+                                        QuickToolTile(
+                                            label = "EV Info",
+                                            active = showHistogram,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> ExposureBadgeIcon(Modifier.size(18.dp), c) }
+                                        ) { showHistogram = !showHistogram }
+                                        QuickToolTile(
+                                            label = if (animationsEnabled) "Motion" else "Fast",
+                                            active = animationsEnabled,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> MotionIcon(Modifier.size(18.dp), c) }
+                                        ) { animationsEnabled = !animationsEnabled }
+                                    }
+                                }
+                            }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 12.dp, bottom = 12.dp)
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (drawerExpanded) Color(0x30FFFFFF) else ReframeColors.Circle)
+                            .clickable {
+                                ReframeHaptics.tick(context, view)
+                                showFlashBar = false
+                                drawerExpanded = !drawerExpanded
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ChevronIcon(
+                            modifier = Modifier
+                                .size(15.dp)
+                                .graphicsLayer { rotationZ = iconRotationDeg },
+                            color = ReframeColors.Ink,
+                            down = !drawerExpanded
+                        )
+                    }
+                        }
+                    }
+                }
+
+                // 3. Stacked 5-Column Pro Parameter Bar (EV | S/ANG | ISO | WB | AF/MF)
+                if (showProBar && activeLens != null) {
+                    ProControlsBar(
+                        activeLens = activeLens,
+                        mode = mode,
+                        exposure = exposure,
+                        engine = engine,
+                        selectedParam = selectedProParam,
+                        accent = accentTheme,
+                        animationsEnabled = animationsEnabled,
+                        iconRotationDeg = iconRotationDeg,
+                        onSelectParam = { selectedProParam = it },
+                        onChangeExposure = { next -> applyExposure(next) },
+                        onResetToAuto = {
+                            focusLocked = false
+                            focusPoint = null
+                            val autoState = exposure.copy(
+                                evStepIndex = 0,
+                                isoAuto = true,
+                                shutterAuto = true,
+                                wbAuto = true,
+                                manualFocus = false,
+                                aeLocked = false,
+                                afLocked = false
+                            )
+                            exposure = autoState
+                            engine.resetAllManualToAuto(autoState, mode, activeLens)
+                            noticeText = "Auto restored"
+                        }
+                    )
+                }
+
+                // 4. Bottom Mode Carousel & Shutter Deck (Mereframe / HyperOS pill indicator)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(ReframeColors.Black)
+                        .padding(top = 8.dp, bottom = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .padding(bottom = 14.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF141418))
+                            .padding(horizontal = 4.dp, vertical = 3.dp)
+                    ) {
+                        availableModes.forEach { m ->
+                            val active = m == mode
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (active) accentTheme.container else Color.Transparent)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        enabled = !isRecording
+                                    ) {
+                                        ReframeHaptics.tick(context, view)
+                                        mode = m
+                                        selectedProParam = null
+                                        if (m == ReframeMode.VIDEO && !userPickedProfile && activeLens != null) {
+                                            exposure = exposure.copy(videoProfile = activeLens.recommendedVideoProfile)
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(
+                                    text = formatModeLabel(m),
+                                    style = TextStyle(
+                                        color = if (active) accentTheme.primary else ReframeColors.InkMuted,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        letterSpacing = 1.0.sp
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 36.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF1C1C1E))
+                                .border(0.75.dp, Color(0x38FFFFFF), RoundedCornerShape(8.dp))
+                                .graphicsLayer { rotationZ = iconRotationDeg }
+                                .clickable {
+                                    ReframeHaptics.tick(context, view)
+                                    openSystemGallery(
+                                        context = context,
+                                        latest = recentMedia.firstOrNull(),
+                                        preferredPackage = preferredGalleryPackage,
+                                        onFallbackMessage = { msg -> noticeText = msg }
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val bmp = latestThumb
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Open Gallery",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                GridIcon(modifier = Modifier.size(18.dp), color = ReframeColors.InkMuted)
+                            }
+                        }
+
+                        val isVideo = mode == ReframeMode.VIDEO
+                        val innerSize by animateDpAsState(
+                            targetValue = if (isRecording) 30.dp else 60.dp,
+                            animationSpec = tween(if (animationsEnabled) 170 else 0),
+                            label = "shutterSize"
+                        )
+                        val innerCorner by animateDpAsState(
+                            targetValue = if (isRecording) 7.dp else 30.dp,
+                            animationSpec = tween(if (animationsEnabled) 170 else 0),
+                            label = "shutterCorner"
+                        )
+                        val shutterTapScale by animateFloatAsState(
+                            targetValue = if (shutterFlash) 0.88f else 1f,
+                            animationSpec = tween(if (animationsEnabled) 90 else 0),
+                            label = "shutterScale"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(CircleShape)
+                                .border(3.5.dp, Color.White, CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = triggerShutterAction
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(innerSize)
+                                    .graphicsLayer {
+                                        scaleX = shutterTapScale
+                                        scaleY = shutterTapScale
+                                    }
+                                    .clip(RoundedCornerShape(innerCorner))
+                                    .background(if (isVideo) ReframeColors.RecordRed else Color.White)
+                            )
+                        }
+
+                        val canFlip = frontLens != null && backLenses.isNotEmpty()
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .background(ReframeColors.Circle)
+                                .alpha(if (canFlip && !isRecording) 1f else 0.35f)
+                                .clickable(enabled = canFlip && !isRecording) {
+                                    ReframeHaptics.tick(context, view)
+                                    val isCurrentlyFront = activeLens?.facing == CameraCharacteristics.LENS_FACING_FRONT
+                                    val nextLens = if (isCurrentlyFront) {
+                                        backLenses.firstOrNull { abs(it.opticalMult - 1f) < 0.08f } ?: backLenses.first()
+                                    } else {
+                                        frontLens!!
+                                    }
+                                    showZoomArc = false
+                                    if (!isCurrentlyFront) {
+                                        frontManualOverride = false
+                                        autoWideActive = false
+                                    }
+                                    switchLensSafely(nextLens, 1f, false, false)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            FlipCameraIcon(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .graphicsLayer { rotationZ = iconRotationDeg },
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showSettings,
+            enter = fadeIn(tween(if (animationsEnabled) 150 else 0)),
+            exit = fadeOut(tween(if (animationsEnabled) 120 else 0))
+        ) {
+            SettingsSheet(
+                initialVideoTab = settingsOpenVideoTab,
+                activeLens = activeLens,
+                allLenses = detectedLenses,
+                rawDiagnostics = rawDiagnostics,
+                reportedCameraIds = reportedCameraIds,
+                preset = preset,
+                frameGuide = frameGuide,
+                gridMode = gridMode,
+                showHistogram = showHistogram,
+                showLevel = showLevel,
+                animationsEnabled = animationsEnabled,
+                showProBarInPhoto = showProBarInPhoto,
+                volumeShutterEnabled = volumeShutterEnabled,
+                keepScreenOn = keepScreenOn,
+                autoWideSelfie = autoWideSelfie,
+                frontWideAvailable = frontWideAvailable,
+                galleryApps = galleryApps,
+                preferredGalleryPackage = preferredGalleryPackage,
+                accent = accentTheme,
+                exposure = exposure,
+                onSelectPreset = { preset = it },
+                onSelectFps = { fps -> applyExposure(exposure.copy(fps = fps)) },
+                onSelectVideoProfile = { p ->
+                    userPickedProfile = true
+                    applyExposure(exposure.copy(videoProfile = p))
+                },
+                onSelectBitrateMbps = { mbps ->
+                    applyExposure(exposure.copy(videoBitrateMbps = mbps.coerceIn(10, 200)))
+                },
+                onSelectGuide = { frameGuide = it },
+                onSelectGrid = { gridMode = it },
+                onToggleHistogram = { showHistogram = !showHistogram },
+                onToggleLevel = { showLevel = !showLevel },
+                onToggleAnimations = { animationsEnabled = !animationsEnabled },
+                onToggleProBarInPhoto = { showProBarInPhoto = !showProBarInPhoto },
+                onToggleVolumeShutter = { volumeShutterEnabled = !volumeShutterEnabled },
+                onToggleKeepScreenOn = { keepScreenOn = !keepScreenOn },
+                onToggleAutoWideSelfie = {
+                    autoWideSelfie = !autoWideSelfie
+                    frontManualOverride = false
+                    if (!autoWideSelfie) autoWideActive = false
+                },
+                onSelectGalleryApp = { pkg -> preferredGalleryPackage = pkg },
+                onSelectAccent = { accentTheme = it },
+                onUpdateExposure = { next -> applyExposure(next) },
+                onToggleOis = { applyExposure(exposure.copy(oisEnabled = !exposure.oisEnabled)) },
+                onToggleAudio = { applyExposure(exposure.copy(audioEnabled = !exposure.audioEnabled)) },
+                onToggleVocalAudio = { applyExposure(exposure.copy(vocalClarityAudio = !exposure.vocalClarityAudio)) },
+                onToggleLockWbExposureOnRecord = {
+                    applyExposure(exposure.copy(lockWbExposureOnRecord = !exposure.lockWbExposureOnRecord))
+                },
+                onChangeLogLift = { lift ->
+                    applyExposure(exposure.copy(logLift = lift.coerceIn(-0.25f, 0.70f)))
+                },
+                onForceSelectLens = { lens -> switchLensSafely(lens, 1f, false, true) },
+                onExportPreset = {
+                    val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                    exportPresetLauncher.launch("reframe_preset_$stamp.json")
+                },
+                onImportPreset = {
+                    importPresetLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
+                onResetDefaults = {
+                    val fresh = prefs.resetDefaults()
+                    applyPersistedState(fresh)
+                    noticeText = "Defaults restored"
+                },
+                onClose = { showSettings = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionGate(onGrant: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ReframeColors.Black)
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        BasicText(
+            text = "Reframe",
+            style = TextStyle(color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        BasicText(
+            text = "Camera and microphone access are required to shoot Open Gate photos and video.",
+            style = TextStyle(color = ReframeColors.InkMuted, fontSize = 14.sp)
+        )
+        Spacer(modifier = Modifier.height(22.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFFF5F5F7))
+                .clickable(onClick = onGrant)
+                .padding(horizontal = 24.dp, vertical = 12.dp)
+        ) {
+            BasicText(
+                text = "Allow access",
+                style = TextStyle(color = Color(0xFF111114), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CrashReportScreen(
+    report: String,
+    onCopy: () -> Unit,
+    onContinue: () -> Unit
+) {
+    var copied by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ReframeColors.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        BasicText(
+            text = "Previous session crashed",
+            style = TextStyle(color = Color(0xFFF5F5F7), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        )
+        BasicText(
+            text = "Copy this trace if you need to report a device-specific camera issue, then continue.",
+            style = TextStyle(color = ReframeColors.InkMuted, fontSize = 12.sp)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF141416))
+                .border(0.75.dp, Color(0x33FFFFFF), RoundedCornerShape(8.dp))
+                .padding(12.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            BasicText(
+                text = report,
+                style = TextStyle(
+                    color = Color(0xFFE5E5EA),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0x28FFFFFF))
+                    .clickable {
+                        onCopy()
+                        copied = true
+                    }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = if (copied) "Copied" else "Copy trace",
+                    style = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xFFF5F5F7))
+                    .clickable(onClick = onContinue)
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = "Continue",
+                    style = TextStyle(color = Color(0xFF111114), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickToolTile(
+    label: String,
+    active: Boolean,
+    accent: ReframeAccent,
+    modifier: Modifier = Modifier,
+    icon: @Composable (Color) -> Unit,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val view = LocalView.current
+    val fg = if (active) accent.primary else Color.White
+    Column(
+        modifier = modifier
+            .height(52.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (active) accent.container else Color(0x1BFFFFFF))
+            .border(
+                width = if (active) 0.9.dp else 0.5.dp,
+                color = if (active) accent.primary.copy(alpha = 0.85f) else Color(0x1AFFFFFF),
+                shape = RoundedCornerShape(9.dp)
+            )
+            .clickable {
+                ReframeHaptics.tick(context, view)
+                onClick()
+            }
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        icon(fg)
+        Spacer(modifier = Modifier.height(3.dp))
+        BasicText(
+            text = label,
+            maxLines = 1,
+            style = TextStyle(
+                color = fg,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 9.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+            )
+        )
+    }
+}
+
+@Composable
+private fun CompositionOverlay(gridMode: GridMode, frameGuide: FrameGuide) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        val lineColor = Color(0x55FFFFFF)
+
+        when (gridMode) {
+            GridMode.THIRDS -> {
+                drawLine(lineColor, Offset(w / 3f, 0f), Offset(w / 3f, h), 1f)
+                drawLine(lineColor, Offset(2f * w / 3f, 0f), Offset(2f * w / 3f, h), 1f)
+                drawLine(lineColor, Offset(0f, h / 3f), Offset(w, h / 3f), 1f)
+                drawLine(lineColor, Offset(0f, 2f * h / 3f), Offset(w, 2f * h / 3f), 1f)
+            }
+            GridMode.GOLDEN -> {
+                val p = 0.382f
+                drawLine(lineColor, Offset(w * p, 0f), Offset(w * p, h), 1f)
+                drawLine(lineColor, Offset(w * (1f - p), 0f), Offset(w * (1f - p), h), 1f)
+                drawLine(lineColor, Offset(0f, h * p), Offset(w, h * p), 1f)
+                drawLine(lineColor, Offset(0f, h * (1f - p)), Offset(w, h * (1f - p)), 1f)
+            }
+            GridMode.CROSS -> {
+                drawLine(lineColor, Offset(w / 2f - 18f, h / 2f), Offset(w / 2f + 18f, h / 2f), 1.4f)
+                drawLine(lineColor, Offset(w / 2f, h / 2f - 18f), Offset(w / 2f, h / 2f + 18f), 1.4f)
+            }
+            GridMode.OFF -> Unit
+        }
+
+        frameGuide.ratio?.let { targetRatio ->
+            val currentRatio = w / h
+            val maskColor = Color(0x70000000)
+            if (targetRatio > currentRatio) {
+                val boxH = w / targetRatio
+                val bar = (h - boxH) / 2f
+                drawRect(maskColor, Offset(0f, 0f), androidx.compose.ui.geometry.Size(w, bar))
+                drawRect(maskColor, Offset(0f, h - bar), androidx.compose.ui.geometry.Size(w, bar))
+            } else {
+                val boxW = h * targetRatio
+                val bar = (w - boxW) / 2f
+                drawRect(maskColor, Offset(0f, 0f), androidx.compose.ui.geometry.Size(bar, h))
+                drawRect(maskColor, Offset(w - bar, 0f), androidx.compose.ui.geometry.Size(bar, h))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HorizonLevelOverlay(tiltDeg: Float, accent: ReframeAccent) {
+    val isLevel = abs(tiltDeg) < 1.8f
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val halfSpan = size.width * 0.14f
+        val color = if (isLevel) accent.primary else Color(0x66FFFFFF)
+        val rad = Math.toRadians((-tiltDeg).toDouble())
+        val dx = (kotlin.math.cos(rad) * halfSpan).toFloat()
+        val dy = (kotlin.math.sin(rad) * halfSpan).toFloat()
+
+        drawLine(color, Offset(cx - halfSpan - 18f, cy), Offset(cx - halfSpan - 6f, cy), 1.5f, StrokeCap.Round)
+        drawLine(color, Offset(cx + halfSpan + 6f, cy), Offset(cx + halfSpan + 18f, cy), 1.5f, StrokeCap.Round)
+        drawLine(color, Offset(cx - dx, cy - dy), Offset(cx + dx, cy + dy), if (isLevel) 2.4f else 1.5f, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun MiniExposureBadge(exposure: ManualExposureState, engine: Camera2Engine, modifier: Modifier = Modifier) {
+    val ev = exposure.evStepIndex * engine.evStep
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0x90000000))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        BasicText(
+            text = String.format("EV %+.1f · %s", ev, if (exposure.isoAuto) "ISO A" else "ISO ${exposure.iso}"),
+            style = TextStyle(color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
+        )
+    }
+}
+
+@Composable
+private fun FocusReticleWithEv(
+    point: Offset,
+    locked: Boolean,
+    containerSize: IntSize,
+    accent: ReframeAccent,
+    iconRotationDeg: Float = 0f,
+    evRatio: Float,
+    onDragEvDelta: (Float) -> Unit,
+    onTimeout: () -> Unit
+) {
+    LaunchedEffect(point, locked) {
+        if (!locked) {
+            delay(3200)
+            onTimeout()
+        }
+    }
+    val boxSize = if (locked) 76.dp else 72.dp
+    val leftPx = (point.x - 108f).roundToInt().coerceIn(8, (containerSize.width - 220).coerceAtLeast(8))
+    val topPx = (point.y - 108f).roundToInt().coerceIn(8, (containerSize.height - 220).coerceAtLeast(8))
+    val latestOnDrag by rememberUpdatedState(onDragEvDelta)
+
+    Row(
+        modifier = Modifier
+            .offset { IntOffset(leftPx, topPx) }
+            .graphicsLayer { rotationZ = iconRotationDeg }
+            .pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    latestOnDrag(dragAmount.y)
+                }
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(boxSize)
+                .border(if (locked) 2.2.dp else 1.4.dp, ReframeColors.Yellow),
+            contentAlignment = Alignment.Center
+        ) {
+            if (locked) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .border(1.dp, ReframeColors.Yellow.copy(alpha = 0.70f))
+                )
+            }
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.height(boxSize)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(1.5.dp)
+                    .weight((1f - evRatio).coerceAtLeast(0.05f))
+                    .background(ReframeColors.Yellow.copy(alpha = 0.65f))
+            )
+            SunIcon(modifier = Modifier.size(16.dp), color = ReframeColors.Yellow)
+            Box(
+                modifier = Modifier
+                    .width(1.5.dp)
+                    .weight(evRatio.coerceAtLeast(0.05f))
+                    .background(ReframeColors.Yellow.copy(alpha = 0.65f))
+            )
+        }
+    }
+}

@@ -260,7 +260,7 @@ fun SettingsSheet(
                     )
                 )
                 BasicText(
-                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.67",
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.7",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
                         fontFamily = FontFamily.Monospace,
@@ -1460,7 +1460,7 @@ fun SettingsSheet(
                             kind = BadgeKind.SPARK,
                             title = "What's new",
                             subtitle = "Highlights in this release",
-                            value = "v0.4.67",
+                            value = "v0.4.7",
                             expanded = expandedCards["gen_changelog"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,

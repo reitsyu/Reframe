@@ -313,6 +313,18 @@ class Camera2Engine(private val context: Context) {
     @Volatile
     private var pendingRawOrientation: Int = ExifInterface.ORIENTATION_NORMAL
     private var isRecordingVideo: Boolean = false
+    @Volatile
+    private var onSaveError: ((String) -> Unit)? = null
+    @Volatile
+    private var recordLock = false
+
+    fun setRecordLock(locked: Boolean) {
+        recordLock = locked
+        val b = previewRequestBuilder ?: return
+        safeSet(b, CaptureRequest.CONTROL_AE_LOCK, locked)
+        safeSet(b, CaptureRequest.CONTROL_AWB_LOCK, locked)
+        try { captureSession?.setRepeatingRequest(b.build(), repeatingCaptureCallback, backgroundHandler) } catch (_: Throwable) {}
+    }
 
     @Volatile
     private var sessionGeneration: Int = 0
@@ -369,6 +381,10 @@ class Camera2Engine(private val context: Context) {
     var evRange: Range<Int> = Range(-6, 6)
         private set
     var evStep: Float = 1f / 3f
+    // Auto mode in dim rooms: hold back 2/3 EV so the scene is not forced bright
+    @Volatile
+    private var dimSceneBias = false
+    private fun dimBiasSteps(): Int = if (dimSceneBias) -((2f / 3f) / evStep).roundToInt() else 0
         private set
     var minFocusDistance: Float = 0f
         private set
@@ -1095,12 +1111,13 @@ class Camera2Engine(private val context: Context) {
                                 buffer.get(bytes)
                                 val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "heic")
                                 val uri = MediaStorage.saveBytes(context, bytes, name, "image/heic")
+                                        .also { if (it == null) onSaveError?.invoke("Photo not saved. Check free storage.") }
                                 if (uri != null) {
                                     val sizeTag = MediaStorage.formatBytesMb(bytes.size.toLong())
                                     onCaptureSavedCallback?.invoke(uri, false, "Saved HEIC · $sizeTag")
                                 }
                             } catch (_: Throwable) {
-                                // ignore save error
+                                onSaveError?.invoke("Photo not saved. Check free storage.")
                             } finally {
                                 image.close()
                             }
@@ -1142,6 +1159,7 @@ class Camera2Engine(private val context: Context) {
                                     if (pngBytes != null) {
                                         val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "png")
                                         val uri = MediaStorage.saveBytes(context, pngBytes, name, "image/png")
+                                        .also { if (it == null) onSaveError?.invoke("Photo not saved. Check free storage.") }
                                         if (uri != null) {
                                             val sizeTag = MediaStorage.formatBytesMb(pngBytes.size.toLong())
                                             onCaptureSavedCallback?.invoke(uri, false, "Saved PNG · $sizeTag")
@@ -1149,6 +1167,7 @@ class Camera2Engine(private val context: Context) {
                                     } else {
                                         val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "jpg")
                                         val uri = MediaStorage.saveBytes(context, bytes, name, "image/jpeg")
+                                        .also { if (it == null) onSaveError?.invoke("Photo not saved. Check free storage.") }
                                         if (uri != null) {
                                             val sizeTag = MediaStorage.formatBytesMb(bytes.size.toLong())
                                             onCaptureSavedCallback?.invoke(uri, false, "Saved JPG · $sizeTag")
@@ -1157,13 +1176,14 @@ class Camera2Engine(private val context: Context) {
                                 } else {
                                     val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "jpg")
                                     val uri = MediaStorage.saveBytes(context, bytes, name, "image/jpeg")
+                                        .also { if (it == null) onSaveError?.invoke("Photo not saved. Check free storage.") }
                                     if (uri != null) {
                                         val sizeTag = MediaStorage.formatBytesMb(bytes.size.toLong())
                                         onCaptureSavedCallback?.invoke(uri, false, "Saved JPG · $sizeTag")
                                     }
                                 }
                             } catch (_: Throwable) {
-                                // ignore save error
+                                onSaveError?.invoke("Photo not saved. Check free storage.")
                             } finally {
                                 image.close()
                             }
@@ -1287,7 +1307,7 @@ class Camera2Engine(private val context: Context) {
                 onCaptureSavedCallback?.invoke(uri, false, msg)
             }
         } catch (_: Exception) {
-            // ignore
+            onSaveError?.invoke("RAW not saved. Check free storage.")
         } finally {
             img.close()
         }
@@ -1325,6 +1345,7 @@ class Camera2Engine(private val context: Context) {
             else -> ExifInterface.ORIENTATION_NORMAL
         }
         onCaptureSavedCallback = onSaved
+        onSaveError = onError
 
         val executeStillCapture: () -> Unit = {
             try {
@@ -1684,15 +1705,7 @@ class Camera2Engine(private val context: Context) {
                         val lockGen = sessionGeneration
                         backgroundHandler?.postDelayed({
                             if (lockGen == sessionGeneration && isRecordingVideo && mediaRecorder === recorder) {
-                                try {
-                                    previewRequestBuilder?.let { b ->
-                                        safeSet(b, CaptureRequest.CONTROL_AE_LOCK, true)
-                                        safeSet(b, CaptureRequest.CONTROL_AWB_LOCK, true)
-                                        captureSession?.setRepeatingRequest(b.build(), repeatingCaptureCallback, backgroundHandler)
-                                    }
-                                } catch (_: Throwable) {
-                                    // Session closed while waiting
-                                }
+                                setRecordLock(true)
                             }
                         }, 800L)
                     }
@@ -1759,6 +1772,7 @@ class Camera2Engine(private val context: Context) {
         val file = tempVideoFile
         tempVideoFile = null
         var stoppedCleanly = false
+        recordLock = false
         if (isRecordingVideo && recorder != null) {
             isRecordingVideo = false
             try {
@@ -1957,10 +1971,20 @@ class Camera2Engine(private val context: Context) {
             // Sample live metered ISO / Shutter / Focus so Auto->Manual and priority modes stay seamless
             if (now - lastAutoTelemetryMs >= 200L) {
                 lastAutoTelemetryMs = now
-                try {
-                    if (request.get(CaptureRequest.CONTROL_AWB_MODE) != CaptureRequest.CONTROL_AWB_MODE_OFF) {
-                        result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { lastAutoColorTransform = it }
+                // Hysteresis (on at ISO 1200, off below 500) stops the brightness from pumping
+                val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+                val dim = if (dimSceneBias) iso >= 500 else iso >= 1200
+                val ev = request.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)
+                if (iso > 0 && ev != null && dim != dimSceneBias &&
+                    request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) {
+                    val oldBias = dimBiasSteps()
+                    dimSceneBias = dim
+                    previewRequestBuilder?.let { b ->
+                        safeSet(b, CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                            (ev - oldBias + dimBiasSteps()).coerceIn(evRange.lower, evRange.upper))
+                        try { session.setRepeatingRequest(b.build(), this, backgroundHandler) } catch (_: Throwable) {}
                     }
+                }
                     result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (it > 0) lastAutoIso = it }
                     result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (it > 0L) lastAutoExposureNs = it }
                     if (minFocusDistance > 0.01f) {
@@ -2196,10 +2220,10 @@ class Camera2Engine(private val context: Context) {
                 safeSet(
                     builder,
                     CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
-                    state.evStepIndex.coerceIn(evRange.lower, evRange.upper.coerceAtLeast(evRange.lower))
+                    (state.evStepIndex + dimBiasSteps()).coerceIn(evRange.lower, evRange.upper.coerceAtLeast(evRange.lower))
                 )
             }
-            safeSet(builder, CaptureRequest.CONTROL_AE_LOCK, state.aeLocked)
+            safeSet(builder, CaptureRequest.CONTROL_AE_LOCK, state.aeLocked || recordLock)
         }
 
         // Keep color effect pinned OFF so zooming to 2x on multi-cam HALs never inherits a stray B&W mode.
@@ -2317,6 +2341,17 @@ class Camera2Engine(private val context: Context) {
         }
         applyIfSupported(builder, CaptureRequest.HOT_PIXEL_MODE, hotPixelInt, lens.supportedHotPixelModes)
         applyIfSupported(builder, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE, aberrationInt, lens.supportedAberrationModes)
+
+        if (mode == ReframeMode.VIDEO) {
+            val modes = characteristics?.let {
+                safeCharGet(it, CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            }
+            if (modes?.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON) == true) {
+                safeSet(builder, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    if (state.oisEnabled) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+            }
+        }
 
         if (lens.supportsOis) {
             safeSet(

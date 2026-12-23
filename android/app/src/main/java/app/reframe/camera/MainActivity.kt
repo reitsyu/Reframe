@@ -127,7 +127,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 private object ReframeColors {
-    val Black = Color(0xFF000000)
+    val Black = Color(0xFF161619)
     val Glass = Color(0x8A000000)
     val Circle = Color(0x28FFFFFF)
     val Ink = Color(0xFFFFFFFF)
@@ -974,9 +974,9 @@ private fun ReframeCameraApp(
                 }
             } else {
                 zoomAnimJob?.cancel()
-                showZoomArc = false
+                if (animateSameLens) showZoomArc = false
                 // Brief clean dip avoids any stale frozen previous-lens frame or motion blur
-                if (animationsEnabled) {
+                if (animationsEnabled && animateSameLens) {
                     lensTransitionDip = true
                 }
                 exposure = baseUpdated.copy(zoomRatio = clampedLocal)
@@ -1091,7 +1091,7 @@ private fun ReframeCameraApp(
         if (!hasPermissions || !surface.isValid) return@LaunchedEffect
         errorText = null
         framesToReveal[0] = 0
-        previewSwitching = true
+        previewSwitching = !showZoomArc
         val optimalSize = engine.pickOptimalPreviewSize(lens, activeAspect)
         try {
             textureViewRef?.surfaceTexture?.setDefaultBufferSize(optimalSize.width, optimalSize.height)
@@ -1339,26 +1339,7 @@ private fun ReframeCameraApp(
                     }
 
                     // Expandable Quick Tools Chevron
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (drawerExpanded) Color(0x30FFFFFF) else ReframeColors.Circle)
-                            .clickable {
-                                ReframeHaptics.tick(context, view)
-                                showFlashBar = false
-                                drawerExpanded = !drawerExpanded
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ChevronIcon(
-                            modifier = Modifier
-                                .size(15.dp)
-                                .graphicsLayer { rotationZ = iconRotationDeg },
-                            color = ReframeColors.Ink,
-                            down = drawerExpanded
-                        )
-                    }
+                    Spacer(modifier = Modifier.size(34.dp))
 
                     // Right readout: live REC timer + MB OR clickable Format/Profile badge + free storage estimate
                     // Rotated cleanly with iconRotationDeg so landscape orientation always stays upright!
@@ -1385,7 +1366,7 @@ private fun ReframeCameraApp(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             )
-                            if (recordFileSizeBytes > 0L) {
+                            if (recordFileSizeBytes > 0L && kotlin.math.abs(kotlin.math.sin(Math.toRadians(iconRotationDeg.toDouble()))) < 0.7) {
                                 BasicText(
                                     text = "· $mbLabel",
                                     style = TextStyle(
@@ -1396,6 +1377,20 @@ private fun ReframeCameraApp(
                                     )
                                 )
                             }
+                            var lockOn by remember { mutableStateOf(exposure.lockWbExposureOnRecord) }
+                            BasicText(
+                                text = if (lockOn) "LOCKED" else "LOCK",
+                                style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(if (lockOn) 0x66000000 else 0x33FFFFFF))
+                                    .clickable {
+                                        lockOn = !lockOn
+                                        engine.setRecordLock(lockOn)
+                                        ReframeHaptics.tick(context, view)
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                            )
                         }
                     } else {
                         val storageLabel = remember(freeStorageBytes, mode, exposure.videoBitrateMbps, exposure.photoFormat, exposure.jpegQuality, activeLens?.maxOpenGateSize) {
@@ -1882,8 +1877,32 @@ private fun ReframeCameraApp(
                                 }
                             }
 
+
+                        }
+
+                        if (activeLens != null) {
+                            ZoomControlDeck(
+                                backLenses = backLenses,
+                                frontLenses = frontLenses,
+                                activeLens = activeLens,
+                                localZoomRatio = exposure.zoomRatio,
+                                showArc = showZoomArc,
+                                accent = accentTheme,
+                                animationsEnabled = animationsEnabled,
+                                iconRotationDeg = iconRotationDeg,
+                                onSelectStop = { stop ->
+                                    showZoomArc = false
+                                    switchLensSafely(stop.targetLens, stop.localZoomRatio, true, true)
+                                },
+                                onScrubEffectiveZoom = { _, targetLens, localZoom ->
+                                    switchLensSafely(targetLens, localZoom, false, true)
+                                },
+                                onToggleArc = { showZoomArc = it },
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                            )
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = drawerExpanded,
+ modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 62.dp),
                                 enter = fadeIn(tween(if (animationsEnabled) 130 else 0)),
                                 exit = fadeOut(tween(if (animationsEnabled) 100 else 0))
                             ) {
@@ -1984,7 +2003,7 @@ private fun ReframeCameraApp(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         QuickToolTile(
-                                            label = if (frameGuide == FrameGuide.OFF) "Guide" else frameGuide.label,
+                                            label = if (frameGuide == FrameGuide.OFF) "Guide" else "Guide ${frameGuide.label}",
                                             active = frameGuide != FrameGuide.OFF,
                                             accent = accentTheme,
                                             modifier = Modifier.weight(1f),
@@ -2017,28 +2036,28 @@ private fun ReframeCameraApp(
                                     }
                                 }
                             }
-                        }
-
-                        if (activeLens != null) {
-                            ZoomControlDeck(
-                                backLenses = backLenses,
-                                frontLenses = frontLenses,
-                                activeLens = activeLens,
-                                localZoomRatio = exposure.zoomRatio,
-                                showArc = showZoomArc,
-                                accent = accentTheme,
-                                animationsEnabled = animationsEnabled,
-                                iconRotationDeg = iconRotationDeg,
-                                onSelectStop = { stop ->
-                                    showZoomArc = false
-                                    switchLensSafely(stop.targetLens, stop.localZoomRatio, true, true)
-                                },
-                                onScrubEffectiveZoom = { _, targetLens, localZoom ->
-                                    switchLensSafely(targetLens, localZoom, false, true)
-                                },
-                                onToggleArc = { showZoomArc = it },
-                                modifier = Modifier.align(Alignment.BottomCenter)
-                            )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 12.dp, bottom = 12.dp)
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (drawerExpanded) Color(0x30FFFFFF) else ReframeColors.Circle)
+                            .clickable {
+                                ReframeHaptics.tick(context, view)
+                                showFlashBar = false
+                                drawerExpanded = !drawerExpanded
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ChevronIcon(
+                            modifier = Modifier
+                                .size(15.dp)
+                                .graphicsLayer { rotationZ = iconRotationDeg },
+                            color = ReframeColors.Ink,
+                            down = !drawerExpanded
+                        )
+                    }
                         }
                     }
                 }
