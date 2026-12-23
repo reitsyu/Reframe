@@ -92,10 +92,10 @@ Spot something odd on your phone? Open an issue with your phone model and what h
 
 Thank you to everyone who has built, tested, and sent feedback:
 
-- **@rdnmgh** — Creator & lead developer
-- **@lezexlied** — Early testing & feedback
-- **@aarrcz** — Log curve & color feedback
-- **@brohauzan** — Device testing & camera diagnostics feedback
+- **@rdnmgh** — *Creator & lead developer* — Designed, built, and maintains Reframe, from the camera engine, Open Gate video pipeline, and Log color profiles to daily UI polish tested on POCO F7 and POCO M4 Pro 4G.
+- **@lezexlied** — *Early tester & quality feedback* — Put early builds through real-world shooting on Samsung Galaxy A07, catching recording blockers, dark preview exposure, and aspect-stretching bugs along with side-by-side photo comparisons.
+- **@aarrcz** — *Color & storage feedback* — Evaluated Log profile flatness (including S-Log3 accuracy), file-size expectations, and real-world storage usage so recordings stay faithful to grade and practical on-device.
+- **@brohauzan** — *Hardware tester & pro-tool contributor* — Tracked down Redmi Note 12 4G camera-ID and autofocus bugs (including ultra-wide fallback and multi-zoom AF recovery), and inspired the upgraded Focus Peaking and clipping zebra overlays.
 
 <br />
 

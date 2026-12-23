@@ -69,6 +69,10 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -566,6 +570,8 @@ private fun ReframeCameraApp(
     var showProBarInPhoto by remember { mutableStateOf(initial.showProBarInPhoto) }
     var volumeShutterEnabled by remember { mutableStateOf(initial.volumeShutterEnabled) }
     var keepScreenOn by remember { mutableStateOf(initial.keepScreenOn) }
+    val viewPrefs = remember { context.getSharedPreferences("viewfinder", 0) }
+    var wysiwyg by remember { mutableStateOf(viewPrefs.getBoolean("wysiwyg", true)) }
     var autoWideSelfie by remember { mutableStateOf(initial.autoWideSelfie) }
     var accentTheme by remember { mutableStateOf(initial.accentTheme) }
     var preferredGalleryPackage by remember { mutableStateOf(initial.preferredGalleryPackage) }
@@ -804,9 +810,10 @@ private fun ReframeCameraApp(
         }
     }
 
-    // Keep screen awake toggle
-    DisposableEffect(keepScreenOn) {
-        if (keepScreenOn) {
+    // Keep screen awake while actively recording, or while framing with the toggle enabled (saves battery in Settings)
+    DisposableEffect(keepScreenOn, showSettings, isRecording) {
+        val stayAwake = isRecording || (keepScreenOn && !showSettings)
+        if (stayAwake) {
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -816,23 +823,29 @@ private fun ReframeCameraApp(
         }
     }
 
-    // Pause orientation sensor when app is backgrounded or Settings is open to save battery
-    DisposableEffect(context, isAppResumed, showSettings) {
+    // Pause orientation sensor in background / Settings, and slow polling when Horizon Level is off to save battery
+    DisposableEffect(context, isAppResumed, showSettings, showLevel) {
         if (!isAppResumed || showSettings) {
             return@DisposableEffect onDispose { }
         }
-        val listener = object : OrientationEventListener(context, SensorManager.SENSOR_DELAY_UI) {
+        val sensorDelay = if (showLevel) SensorManager.SENSOR_DELAY_UI else SensorManager.SENSOR_DELAY_NORMAL
+        val listener = object : OrientationEventListener(context, sensorDelay) {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
                 val snapped = ((orientation + 45) / 90 * 90) % 360
                 if (snapped != physicalOrientationDeg) {
                     physicalOrientationDeg = snapped
                 }
-                val tiltDelta = when (snapped) {
-                    0 -> if (orientation > 180) orientation - 360 else orientation
-                    else -> orientation - snapped
+                if (showLevel) {
+                    val tiltDelta = when (snapped) {
+                        0 -> if (orientation > 180) orientation - 360 else orientation
+                        else -> orientation - snapped
+                    }
+                    val clamped = tiltDelta.toFloat().coerceIn(-45f, 45f)
+                    if (abs(clamped - tiltAngleDeg) >= 0.4f) {
+                        tiltAngleDeg = clamped
+                    }
                 }
-                tiltAngleDeg = tiltDelta.toFloat().coerceIn(-45f, 45f)
             }
         }
         if (listener.canDetectOrientation()) {
@@ -841,11 +854,22 @@ private fun ReframeCameraApp(
         onDispose { listener.disable() }
     }
 
-    // Only run face detection stats callback when on front camera and actively framing
-    LaunchedEffect(isAppResumed, showSettings, isRecording, selectedLens?.facing) {
-        engine.faceDetectActive = isAppResumed &&
+    // Only run hardware face detection when on front camera with Group Selfie Auto-Wide enabled (saves ISP power on back cam)
+    LaunchedEffect(isAppResumed, showSettings, isRecording, selectedLens?.facing, autoWideSelfie) {
+        val shouldDetect = isAppResumed &&
             !showSettings &&
-            !isRecording
+            !isRecording &&
+            autoWideSelfie &&
+            selectedLens?.facing == CameraCharacteristics.LENS_FACING_FRONT
+        if (engine.faceDetectActive != shouldDetect) {
+            engine.faceDetectActive = shouldDetect
+            if (!shouldDetect) detectedFaceCount = 0
+            selectedLens?.let { lens ->
+                if (!showSettings && isAppResumed) {
+                    engine.updateExposure(latestExposure, latestMode, lens)
+                }
+            }
+        }
     }
 
     val refreshMedia: () -> Unit = {
@@ -945,7 +969,7 @@ private fun ReframeCameraApp(
                     engine.getCurrentVideoFileSizeBytes()
                 }
             }
-            delay(250)
+            delay(500)
         }
     }
 
@@ -1231,25 +1255,57 @@ private fun ReframeCameraApp(
                     )
                 }
             } else {
-                shutterFlash = true
-                scope.launch {
-                    delay(85)
-                    shutterFlash = false
-                }
-                engine.captureStill(
-                    mode = latestMode,
-                    exposure = latestExposure,
-                    physicalOrientationDeg = latestPhysicalOrientation,
-                    onSaved = { _, _, msg ->
-                        scope.launch {
-                            noticeText = msg
-                            refreshMedia()
-                        }
-                    },
-                    onError = { msg ->
-                        scope.launch { errorText = msg }
+                val useFrontFillPulse =
+                    latestSelectedLens?.facing == CameraCharacteristics.LENS_FACING_FRONT &&
+                        (latestExposure.flashMode == 1 || latestExposure.flashMode == 2)
+                if (useFrontFillPulse) {
+                    // Let screen reach max brightness before capturing so the fill light illuminates the selfie
+                    shutterFlash = true
+                    scope.launch {
+                        delay(140L)
+                        engine.captureStill(
+                            mode = latestMode,
+                            exposure = latestExposure,
+                            physicalOrientationDeg = latestPhysicalOrientation,
+                            onSaved = { _, _, msg ->
+                                scope.launch {
+                                    shutterFlash = false
+                                    noticeText = msg
+                                    refreshMedia()
+                                }
+                            },
+                            onError = { msg ->
+                                scope.launch {
+                                    shutterFlash = false
+                                    errorText = msg
+                                }
+                            }
+                        )
+                        // Safety release so screen never stays pinned bright on an unexpected HAL drop
+                        delay(1400L)
+                        shutterFlash = false
                     }
-                )
+                } else {
+                    shutterFlash = true
+                    scope.launch {
+                        delay(85)
+                        shutterFlash = false
+                    }
+                    engine.captureStill(
+                        mode = latestMode,
+                        exposure = latestExposure,
+                        physicalOrientationDeg = latestPhysicalOrientation,
+                        onSaved = { _, _, msg ->
+                            scope.launch {
+                                noticeText = msg
+                                refreshMedia()
+                            }
+                        },
+                        onError = { msg ->
+                            scope.launch { errorText = msg }
+                        }
+                    )
+                }
             }
         }
     }
@@ -1340,7 +1396,7 @@ private fun ReframeCameraApp(
                         val flashSupported = (activeLens?.supportsFlash == true) || isFrontCamera
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 .background(
                                     when {
@@ -1350,6 +1406,15 @@ private fun ReframeCameraApp(
                                     }
                                 )
                                 .alpha(if (flashSupported) 1f else 0.30f)
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = when (exposure.flashMode) {
+                                        1 -> "Flash Auto"
+                                        2 -> "Flash On"
+                                        3 -> if (isFrontCamera) "Screen Fill Light On" else "Torch On"
+                                        else -> "Flash Off"
+                                    }
+                                }
                                 .clickable(enabled = flashSupported) {
                                     drawerExpanded = false
                                     showFlashBar = !showFlashBar
@@ -1382,9 +1447,13 @@ private fun ReframeCameraApp(
 
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 .background(ReframeColors.Circle)
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = "Open settings"
+                                }
                                 .clickable {
                                     showFlashBar = false
                                     settingsOpenVideoTab = (mode == ReframeMode.VIDEO)
@@ -1533,7 +1602,11 @@ private fun ReframeCameraApp(
                         .padding(vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    val buffer = previewBufferSize
                     val targetRatio = activeAspect.portraitViewRatio
+                        ?: if (wysiwyg && buffer.width > 0 && buffer.height > 0) {
+                            minOf(buffer.width, buffer.height).toFloat() / maxOf(buffer.width, buffer.height)
+                        } else null
                     val frameModifier = if (targetRatio == null) {
                         Modifier.fillMaxSize()
                     } else {
@@ -1733,7 +1806,7 @@ private fun ReframeCameraApp(
                             )
                         }
 
-                        val peakingActive = showFocusPeaking || (autoPeakingInMf && exposure.manualFocus)
+                        val peakingActive = showFocusPeaking
                         ViewfinderAssistsOverlay(
                             textureView = textureViewRef,
                             active = isAppResumed && !showSettings && !previewSwitching,
@@ -1757,57 +1830,159 @@ private fun ReframeCameraApp(
                             )
                         }
 
-                        // AE/AF LOCK Banner (always classic yellow #FFD60A regardless of theme)
-                        if (focusLocked) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 12.dp)
-                                    .graphicsLayer { rotationZ = iconRotationDeg }
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(ReframeColors.Yellow)
-                                    .clickable {
-                                        focusLocked = false
-                                        focusPoint = null
-                                        val lens = activeLens
-                                        if (lens != null) {
-                                            exposure = exposure.copy(aeLocked = false, afLocked = false)
-                                            engine.unlockFocusAndExposure(exposure, mode, lens)
-                                        }
+                        // Status banner & AE/AF lock overlay (portrait: top center; landscape: physical top edge with swapped bounds)
+                        val banner = errorText ?: noticeText
+                        val showAutoWideBadge = !focusLocked && autoWideActive &&
+                            activeLens?.facing == CameraCharacteristics.LENS_FACING_FRONT
+                        val statusStackContent: @Composable () -> Unit = {
+                            if (isRecording && isSideways) {
+                                val mins = recordElapsedSec / 60
+                                val secs = recordElapsedSec % 60
+                                val mbLabel = MediaStorage.formatBytesMb(recordFileSizeBytes)
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(ReframeColors.RecordRed)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color.White))
+                                    BasicText(
+                                        text = String.format("%02d:%02d", mins, secs),
+                                        style = TextStyle(
+                                            color = Color.White,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    )
+                                    if (recordFileSizeBytes > 0L) {
+                                        BasicText(
+                                            text = "· $mbLabel",
+                                            style = TextStyle(
+                                                color = Color(0xE6FFFFFF),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        )
                                     }
-                                    .padding(horizontal = 11.dp, vertical = 4.dp)
-                            ) {
-                                BasicText(
-                                    text = "AE/AF LOCK · TAP TO UNLOCK",
-                                    style = TextStyle(
-                                        color = Color(0xFF141100),
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.6.sp
+                                    BasicText(
+                                        text = if (recordLockOn) "LOCKED" else "LOCK",
+                                        style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(Color(if (recordLockOn) 0x66000000 else 0x33FFFFFF))
+                                            .clickable {
+                                                recordLockOn = !recordLockOn
+                                                engine.setRecordLock(recordLockOn)
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
-                                )
+                                }
                             }
-                        } else if (autoWideActive && activeLens?.facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                            Box(
+                            if (focusLocked) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(ReframeColors.Yellow)
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "AE and AF locked. Tap to unlock"
+                                        }
+                                        .clickable {
+                                            focusLocked = false
+                                            focusPoint = null
+                                            val lens = activeLens
+                                            if (lens != null) {
+                                                exposure = exposure.copy(aeLocked = false, afLocked = false)
+                                                engine.unlockFocusAndExposure(exposure, mode, lens)
+                                            }
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                                ) {
+                                    BasicText(
+                                        text = "AE/AF LOCK · TAP TO UNLOCK",
+                                        maxLines = 1,
+                                        style = TextStyle(
+                                            color = Color(0xFF141100),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.6.sp
+                                        )
+                                    )
+                                }
+                            } else if (showAutoWideBadge) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(ReframeColors.Glass)
+                                        .border(0.75.dp, accentTheme.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                                ) {
+                                    BasicText(
+                                        text = "$detectedFaceCount faces · Auto wide",
+                                        maxLines = 1,
+                                        style = TextStyle(
+                                            color = accentTheme.primary,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    )
+                                }
+                            }
+                            if (banner != null && !focusLocked) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (errorText != null) Color(0xCC5C1612) else ReframeColors.Glass)
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = "$banner. Tap to dismiss"
+                                        }
+                                        .clickable { errorText = null; noticeText = null }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    BasicText(
+                                        text = banner,
+                                        maxLines = 1,
+                                        style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isSideways) {
+                            val hasSidewaysStatus = isRecording || focusLocked || showAutoWideBadge || banner != null
+                            if (hasSidewaysStatus) {
+                                val edgeAlign = if (physicalOrientationDeg == 90) Alignment.CenterEnd else Alignment.CenterStart
+                                val targetRot = if (physicalOrientationDeg == 90) -90f else 90f
+                                Row(
+                                    modifier = Modifier
+                                        .align(edgeAlign)
+                                        .padding(horizontal = 10.dp)
+                                        .zIndex(5f)
+                                        .rotatedOverlay(targetRot),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    statusStackContent()
+                                }
+                            }
+                        } else if (focusLocked || showAutoWideBadge || banner != null) {
+                            Column(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 12.dp)
-                                    .graphicsLayer { rotationZ = iconRotationDeg }
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(ReframeColors.Glass)
-                                    .border(0.75.dp, accentTheme.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                                    .zIndex(5f)
+                                    .graphicsLayer { rotationZ = iconRotationDeg },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                BasicText(
-                                    text = "${detectedFaceCount} faces · Auto wide",
-                                    style = TextStyle(
-                                        color = accentTheme.primary,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                )
+                                statusStackContent()
                             }
                         }
 
@@ -1859,97 +2034,7 @@ private fun ReframeCameraApp(
                             )
                         }
 
-                        // Landscape floating REC pill anchored cleanly along the viewfinder's physical top edge
-                        // (swaps measured width/height so rotation never clips the status bar or viewfinder controls)
-                        if (isRecording && isSideways) {
-                            val mins = recordElapsedSec / 60
-                            val secs = recordElapsedSec % 60
-                            val mbLabel = MediaStorage.formatBytesMb(recordFileSizeBytes)
-                            val edgeAlign = if (physicalOrientationDeg == 90) Alignment.CenterEnd else Alignment.CenterStart
-                            val targetRot = if (physicalOrientationDeg == 90) -90f else 90f
-                            Box(
-                                modifier = Modifier
-                                    .align(edgeAlign)
-                                    .padding(horizontal = 10.dp)
-                                    .zIndex(5f)
-                                    .layout { measurable, constraints ->
-                                        val placeable = measurable.measure(
-                                            constraints.copy(minWidth = 0, minHeight = 0)
-                                        )
-                                        layout(placeable.height, placeable.width) {
-                                            placeable.placeWithLayer(
-                                                x = (placeable.height - placeable.width) / 2,
-                                                y = (placeable.width - placeable.height) / 2
-                                            ) {
-                                                rotationZ = targetRot
-                                            }
-                                        }
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(ReframeColors.RecordRed)
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color.White))
-                                    BasicText(
-                                        text = String.format("%02d:%02d", mins, secs),
-                                        style = TextStyle(
-                                            color = Color.White,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    )
-                                    if (recordFileSizeBytes > 0L) {
-                                        BasicText(
-                                            text = "· $mbLabel",
-                                            style = TextStyle(
-                                                color = Color(0xE6FFFFFF),
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        )
-                                    }
-                                    BasicText(
-                                        text = if (recordLockOn) "LOCKED" else "LOCK",
-                                        style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(Color(if (recordLockOn) 0x66000000 else 0x33FFFFFF))
-                                            .clickable {
-                                                recordLockOn = !recordLockOn
-                                                engine.setRecordLock(recordLockOn)
-                                            }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Inside-viewfinder transient notice / error pill (only when AE/AF lock pill isn't occupying top center)
-                        val banner = errorText ?: noticeText
-                        if (banner != null && !focusLocked) {
-                            Box(
-                                modifier = Modifier
-                                    .align(if (kotlin.math.abs(kotlin.math.sin(Math.toRadians(iconRotationDeg.toDouble()))) > 0.7) Alignment.Center else Alignment.TopCenter)
-                                    .padding(top = 12.dp)
-                                    .graphicsLayer { rotationZ = iconRotationDeg }
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (errorText != null) Color(0xCC5C1612) else ReframeColors.Glass)
-                                    .clickable { errorText = null; noticeText = null }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                BasicText(
-                                    text = banner,
-                                    style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                )
-                            }
-                        }
+                        // (Landscape REC, AE/AF lock, auto-wide & notices are unified in the rotatedOverlay strip above so they never clip or overlap.)
 
                         // Frosted Translucent Overlay Flash Bar & Non-Scrolling 2×4 Icon Quick Tools Grid
                         // Placed INSIDE the viewfinder Box so opening them NEVER shrinks or shifts the preview!
@@ -1984,7 +2069,7 @@ private fun ReframeCameraApp(
                                         Row(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .height(38.dp)
+                                                .height(42.dp)
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(if (selected) accentTheme.container else Color(0x1EFFFFFF))
                                                 .border(
@@ -1992,6 +2077,10 @@ private fun ReframeCameraApp(
                                                     color = if (selected) accentTheme.primary else Color.Transparent,
                                                     shape = RoundedCornerShape(8.dp)
                                                 )
+                                                .semantics {
+                                                    role = Role.Button
+                                                    contentDescription = "Flash $toastLabel"
+                                                }
                                                 .clickable {
                                                     applyExposure(exposure.copy(flashMode = flashId))
                                                     noticeText = "Flash: $toastLabel"
@@ -2002,24 +2091,32 @@ private fun ReframeCameraApp(
                                         ) {
                                             val iconColor = if (selected) accentTheme.primary else Color.White
                                             when (flashId) {
-                                                1 -> FlashAutoIcon(modifier = Modifier.size(15.dp), color = iconColor)
-                                                3 -> TorchIcon(modifier = Modifier.size(15.dp), color = iconColor)
+                                                1 -> FlashAutoIcon(
+                                                    modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = iconRotationDeg },
+                                                    color = iconColor
+                                                )
+                                                3 -> TorchIcon(
+                                                    modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = iconRotationDeg },
+                                                    color = iconColor
+                                                )
                                                 else -> FlashIcon(
-                                                    modifier = Modifier.size(15.dp),
+                                                    modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = iconRotationDeg },
                                                     color = iconColor,
                                                     slashed = flashId == 0
                                                 )
                                             }
-                                            Spacer(modifier = Modifier.width(5.dp))
-                                            BasicText(
-                                                text = label,
-                                                style = TextStyle(
-                                                    color = iconColor,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            if (!isSideways) {
+                                                Spacer(modifier = Modifier.width(5.dp))
+                                                BasicText(
+                                                    text = label,
+                                                    style = TextStyle(
+                                                        color = iconColor,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                    )
                                                 )
-                                            )
+                                            }
                                         }
                                     }
                                 }
@@ -2205,6 +2302,22 @@ private fun ReframeCameraApp(
                                     }
                                 }
                             }
+                        if (activeAspect == PhotoAspect.RATIO_FULL) {
+                            BasicText(
+                                text = if (wysiwyg) "WYSIWYG" else "FILL",
+                                style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 12.dp, bottom = 20.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ReframeColors.Glass)
+                                    .clickable {
+                                        wysiwyg = !wysiwyg
+                                        viewPrefs.edit().putBoolean("wysiwyg", wysiwyg).apply()
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 6.dp)
+                            )
+                        }
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -2765,6 +2878,22 @@ private fun MiniExposureBadge(exposure: ManualExposureState, engine: Camera2Engi
             text = String.format("EV %+.1f · %s", ev, if (exposure.isoAuto) "ISO A" else "ISO ${exposure.iso}"),
             style = TextStyle(color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
         )
+    }
+}
+
+/**
+ * Swaps measured width & height when rotating ±90° so landscape viewfinder banners
+ * hug the physical top edge cleanly without clipping against viewport bounds.
+ */
+private fun Modifier.rotatedOverlay(rotDeg: Float): Modifier = this.layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    layout(placeable.height, placeable.width) {
+        placeable.placeWithLayer(
+            x = (placeable.height - placeable.width) / 2,
+            y = (placeable.width - placeable.height) / 2
+        ) {
+            rotationZ = rotDeg
+        }
     }
 }
 

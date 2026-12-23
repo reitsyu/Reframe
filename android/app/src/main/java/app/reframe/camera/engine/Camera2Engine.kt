@@ -346,6 +346,7 @@ class Camera2Engine(private val context: Context) {
     var faceDetectActive: Boolean = true
     @Volatile
     private var lastFaceCount: Int = -1
+    private var lastFaceSeenMs = 0L
     @Volatile
     private var lastFaceReportMs: Long = 0L
 
@@ -367,6 +368,8 @@ class Camera2Engine(private val context: Context) {
     @Volatile
     var lastAutoFocusNormalized: Float = 0.65f
         private set
+    @Volatile
+    private var lastAutoAeState: Int? = null
     @Volatile
     private var maxToneMapCurvePoints: Int = 32
     @Volatile
@@ -636,7 +639,7 @@ class Camera2Engine(private val context: Context) {
             }
             if (!dup) uniqueFront.add(fl)
         }
-        val mainFrontEq = (uniqueFront.maxByOrNull { it.eq35mm }?.eq35mm ?: 24).toFloat().coerceAtLeast(16f)
+        val mainFrontEq = ((uniqueFront.firstOrNull { !it.isProbed } ?: uniqueFront.maxByOrNull { it.eq35mm })?.eq35mm ?: 24).toFloat().coerceAtLeast(16f)
         val labeledFront = uniqueFront.sortedBy { it.eq35mm }.map { fl ->
             if (uniqueFront.size <= 1) {
                 fl.copy(opticalMult = 1f, zoomLabel = "F")
@@ -1400,15 +1403,16 @@ class Camera2Engine(private val context: Context) {
         onCaptureSavedCallback = onSaved
         onSaveError = onError
 
-        val executeStillCapture: () -> Unit = {
+        val executeStillCapture: (Boolean) -> Unit = { forceMainFlash ->
             try {
+                val genAtCapture = sessionGeneration
                 val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                     addTarget(targetSurface)
                     safeSet(this, CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens, physicalOrientationDeg))
                     safeSet(this, CaptureRequest.JPEG_QUALITY, exposure.jpegQuality.coerceIn(85, 100).toByte())
                 }
                 // Apply exact same ISP, tone curve, WB, zoom, NR, edge, shading, distortion -> TRUE WYSIWYG!
-                applyManualControls(builder, exposure, mode, lens, isStillCapture = true)
+                applyManualControls(builder, exposure, mode, lens, isStillCapture = true, forceFlashOn = forceMainFlash)
                 if (wantRaw) {
                     // Lets DngCreator embed the vignetting / corner color-cast correction map
                     safeSet(builder, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
@@ -1431,7 +1435,17 @@ class Camera2Engine(private val context: Context) {
                                 lens.supportsFlash &&
                                 (exposure.flashMode == 1 || exposure.flashMode == 2)
                             ) {
-                                resetPrecaptureAndResumePreview(exposure, mode, lens)
+                                // Brief delay lets the flash LED tail finish before canceling precapture
+                                val resumeRun = Runnable {
+                                    if (genAtCapture == sessionGeneration) {
+                                        resetPrecaptureAndResumePreview(exposure, mode, lens)
+                                    }
+                                }
+                                if (backgroundHandler != null) {
+                                    backgroundHandler?.postDelayed(resumeRun, 120L)
+                                } else {
+                                    resumeRun.run()
+                                }
                             }
                         }
 
@@ -1461,7 +1475,9 @@ class Camera2Engine(private val context: Context) {
             }
         }
 
-        // Real Camera2 AE precapture flash metering sequence for back camera AUTO (1) and ON (2)
+        // Real Camera2 AE precapture flash metering sequence for back camera AUTO (1) and ON (2).
+        // Never fire on stale pre-trigger CONVERGED/FLASH_REQUIRED frames — wait for the precapture
+        // request frame to actually run and settle so the flash properly illuminates the capture.
         val needsPrecaptureFlash = !wantRaw &&
             lens.facing == CameraCharacteristics.LENS_FACING_BACK &&
             lens.supportsFlash &&
@@ -1469,40 +1485,75 @@ class Camera2Engine(private val context: Context) {
             (exposure.isoAuto && exposure.shutterAuto)
 
         if (!needsPrecaptureFlash) {
-            executeStillCapture()
+            executeStillCapture(exposure.flashMode == 2 && lens.supportsFlash)
             return
         }
 
         val pBuilder = previewRequestBuilder
         if (pBuilder == null) {
-            executeStillCapture()
+            executeStillCapture(exposure.flashMode == 2)
             return
         }
 
         try {
             awaitingPrecapture = true
             val genAtStart = sessionGeneration
+            val precaptureStartMs = android.os.SystemClock.elapsedRealtime()
             var sawPrecaptureState = false
+            var triggerFrameNumber = -1L
+            var flashRequiredSeen = exposure.flashMode == 2 ||
+                lastAutoAeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED
 
-            val timeoutRun = Runnable {
-                if (awaitingPrecapture && genAtStart == sessionGeneration) {
-                    awaitingPrecapture = false
-                    precaptureTimeoutRunnable = null
-                    executeStillCapture()
+            fun finishPrecapture(fireWithFlash: Boolean, settleMs: Long = 0L) {
+                if (!awaitingPrecapture || genAtStart != sessionGeneration) return
+                awaitingPrecapture = false
+                precaptureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
+                precaptureTimeoutRunnable = null
+                if (settleMs > 0L && backgroundHandler != null) {
+                    backgroundHandler?.postDelayed({
+                        if (genAtStart == sessionGeneration) {
+                            executeStillCapture(fireWithFlash)
+                        }
+                    }, settleMs)
+                } else {
+                    executeStillCapture(fireWithFlash)
                 }
             }
+
+            val timeoutRun = Runnable {
+                finishPrecapture(flashRequiredSeen || exposure.flashMode == 2)
+            }
             precaptureTimeoutRunnable = timeoutRun
-            backgroundHandler?.postDelayed(timeoutRun, 550L)
+            backgroundHandler?.postDelayed(timeoutRun, 1350L)
 
             applyManualControls(pBuilder, exposure, mode, lens)
+            // Temporarily unlock AE while precapture runs so metering can adapt to the pre-flash
+            safeSet(pBuilder, CaptureRequest.CONTROL_AE_LOCK, false)
             safeSet(pBuilder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START)
 
             session.capture(
                 pBuilder.build(),
                 object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureStarted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        timestamp: Long,
+                        frameNumber: Long
+                    ) {
+                        if (triggerFrameNumber < 0L) {
+                            triggerFrameNumber = frameNumber
+                        }
+                    }
+
                     private fun inspect(result: CaptureResult) {
                         if (!awaitingPrecapture || genAtStart != sessionGeneration) return
+                        // Ignore stale in-flight frames from before the precapture request started
+                        if (triggerFrameNumber >= 0L && result.frameNumber < triggerFrameNumber) return
                         val aeState = try { result.get(CaptureResult.CONTROL_AE_STATE) } catch (_: Throwable) { null }
+                        val elapsedMs = android.os.SystemClock.elapsedRealtime() - precaptureStartMs
+                        if (aeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED) {
+                            flashRequiredSeen = true
+                        }
                         when (aeState) {
                             CaptureResult.CONTROL_AE_STATE_PRECAPTURE -> {
                                 sawPrecaptureState = true
@@ -1510,17 +1561,22 @@ class Camera2Engine(private val context: Context) {
                             CaptureResult.CONTROL_AE_STATE_CONVERGED,
                             CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED,
                             CaptureResult.CONTROL_AE_STATE_LOCKED -> {
-                                awaitingPrecapture = false
-                                precaptureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
-                                precaptureTimeoutRunnable = null
-                                executeStillCapture()
+                                if (sawPrecaptureState) {
+                                    // Pre-flash metering completed cleanly; give LED a tiny ramp pause if firing flash
+                                    finishPrecapture(flashRequiredSeen, settleMs = if (flashRequiredSeen) 45L else 0L)
+                                } else if (triggerFrameNumber >= 0L && flashRequiredSeen && elapsedMs >= 320L) {
+                                    // Some OEM HALs hold the pre-flash without emitting AE_STATE_PRECAPTURE
+                                    finishPrecapture(true)
+                                } else if (triggerFrameNumber >= 0L && !flashRequiredSeen &&
+                                    aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED && elapsedMs >= 200L
+                                ) {
+                                    // Bright scene confirmed after trigger started — no flash needed
+                                    finishPrecapture(false)
+                                }
                             }
                             else -> {
                                 if (sawPrecaptureState && aeState != null && aeState != CaptureResult.CONTROL_AE_STATE_PRECAPTURE) {
-                                    awaitingPrecapture = false
-                                    precaptureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
-                                    precaptureTimeoutRunnable = null
-                                    executeStillCapture()
+                                    finishPrecapture(flashRequiredSeen, settleMs = if (flashRequiredSeen) 45L else 0L)
                                 }
                             }
                         }
@@ -1543,12 +1599,7 @@ class Camera2Engine(private val context: Context) {
                         request: CaptureRequest,
                         failure: CaptureFailure
                     ) {
-                        if (awaitingPrecapture && genAtStart == sessionGeneration) {
-                            awaitingPrecapture = false
-                            precaptureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
-                            precaptureTimeoutRunnable = null
-                            executeStillCapture()
-                        }
+                        finishPrecapture(flashRequiredSeen || exposure.flashMode == 2)
                     }
                 },
                 backgroundHandler
@@ -1558,7 +1609,7 @@ class Camera2Engine(private val context: Context) {
             awaitingPrecapture = false
             precaptureTimeoutRunnable?.let { backgroundHandler?.removeCallbacks(it) }
             precaptureTimeoutRunnable = null
-            executeStillCapture()
+            executeStillCapture(exposure.flashMode == 2)
         }
     }
 
@@ -1945,7 +1996,7 @@ class Camera2Engine(private val context: Context) {
         val regions = arrayOf(MeteringRectangle(meterRect, MeteringRectangle.METERING_WEIGHT_MAX))
         activeMeteringRegions = regions
 
-        val effectiveState = exposure.copy(aeLocked = lock, afLocked = lock)
+        val effectiveState = exposure.copy(aeLocked = false, afLocked = lock)
         applyManualControls(builder, effectiveState, mode, lens)
         if (maxAfRegions > 0 && lens.supportsManualFocus) {
             safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, regions)
@@ -1970,6 +2021,18 @@ class Camera2Engine(private val context: Context) {
             safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             // Keep AUTO AF + AE_LOCK active when long-pressed!
             session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
+            if (lock) {
+                val regions = activeMeteringRegions
+                backgroundHandler?.postDelayed({
+                    // Skip if the person unlocked, tapped elsewhere or switched camera meanwhile
+                    if (captureSession === session && regions === activeMeteringRegions) {
+                        try {
+                            safeSet(builder, CaptureRequest.CONTROL_AE_LOCK, true)
+                            session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
+                        } catch (_: Throwable) {}
+                    }
+                }, 900L)
+            }
         } catch (_: Throwable) {
             // ignore
         }
@@ -2072,10 +2135,11 @@ class Camera2Engine(private val context: Context) {
             result: TotalCaptureResult
         ) {
             val now = android.os.SystemClock.elapsedRealtime()
-            // Sample live metered ISO / Shutter / Focus so Auto->Manual and priority modes stay seamless
-            if (now - lastAutoTelemetryMs >= 200L) {
+            // Sample live metered ISO / Shutter / Focus / AE state at a battery-friendly cadence
+            if (now - lastAutoTelemetryMs >= 350L) {
                 lastAutoTelemetryMs = now
                 try {
+                    lastAutoAeState = result.get(CaptureResult.CONTROL_AE_STATE)
                     // Hysteresis (on at ISO 1200, off below 500) stops the brightness from pumping
                     val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
                     val dim = if (dimSceneBias) iso >= 500 else iso >= 1200
@@ -2104,10 +2168,11 @@ class Camera2Engine(private val context: Context) {
 
             val cb = onFaceCountChanged ?: return
             if (!faceDetectActive) return
-            if (now - lastFaceReportMs < 350L) return
+            if (now - lastFaceReportMs < 450L) return
             val faces = try { result.get(CaptureResult.STATISTICS_FACES) } catch (_: Throwable) { null }
             val count = faces?.size ?: 0
-            if (count != lastFaceCount) {
+            if (count >= lastFaceCount) lastFaceSeenMs = now
+            if (count != lastFaceCount && (count > lastFaceCount || now - lastFaceSeenMs > 1500L)) {
                 lastFaceCount = count
                 lastFaceReportMs = now
                 cb(count)
@@ -2191,7 +2256,8 @@ class Camera2Engine(private val context: Context) {
         state: ManualExposureState,
         mode: ReframeMode,
         lens: DetectedLens,
-        isStillCapture: Boolean = false
+        isStillCapture: Boolean = false,
+        forceFlashOn: Boolean = false
     ) {
         val clampedZoom = state.zoomRatio.coerceIn(lens.minZoom, lens.maxZoom.coerceAtLeast(lens.minZoom))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -2244,7 +2310,16 @@ class Camera2Engine(private val context: Context) {
                     safeSet(builder, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
                 }
                 1 -> {
-                    safeSet(builder, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH)
+                    // When precapture already confirmed FLASH_REQUIRED, force main flash so the pre-flash doesn't cancel it
+                    safeSet(
+                        builder,
+                        CaptureRequest.CONTROL_AE_MODE,
+                        if (isStillCapture && forceFlashOn) {
+                            CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+                        } else {
+                            CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
+                        }
+                    )
                     safeSet(builder, CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
                 }
                 else -> {
@@ -2499,7 +2574,8 @@ class Camera2Engine(private val context: Context) {
         var prevY = 0f
         val safeLift = logLift.coerceIn(-0.25f, 0.70f)
         // Optional exposure shift in stops when user adjusts Log lift slider (0f = pure official spec)
-        val exposureScale = if (abs(safeLift) < 0.002f) 1.0 else 2.0.pow(safeLift * 2.2)
+        val exposureScale = 1.0
+        val liftGamma = 2f.pow(-safeLift * 1.1f)
 
         val srgb: (Double) -> Double = { x ->
             if (x <= 0.0031308) 12.92 * x
@@ -2593,7 +2669,7 @@ class Camera2Engine(private val context: Context) {
                 count - 1 -> 1f
                 else -> t.pow(1.95f) // extra control-point density in shadow toe (0..0.05)
             }
-            val rawY = evalCurve(x).coerceIn(0f, 1f)
+            val rawY = evalCurve(x).coerceIn(0f, 1f).pow(liftGamma)
             val y = if (i == 0) rawY else rawY.coerceAtLeast(prevY).coerceIn(0f, 1f)
             prevY = y
             points[i * 2] = x
