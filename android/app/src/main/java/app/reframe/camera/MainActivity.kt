@@ -1351,7 +1351,6 @@ private fun ReframeCameraApp(
                                 )
                                 .alpha(if (flashSupported) 1f else 0.30f)
                                 .clickable(enabled = flashSupported) {
-                                    ReframeHaptics.tick(context, view)
                                     drawerExpanded = false
                                     showFlashBar = !showFlashBar
                                 },
@@ -1387,7 +1386,6 @@ private fun ReframeCameraApp(
                                 .clip(CircleShape)
                                 .background(ReframeColors.Circle)
                                 .clickable {
-                                    ReframeHaptics.tick(context, view)
                                     showFlashBar = false
                                     settingsOpenVideoTab = (mode == ReframeMode.VIDEO)
                                     showSettings = true
@@ -1459,7 +1457,6 @@ private fun ReframeCameraApp(
                                         .clickable {
                                             recordLockOn = !recordLockOn
                                             engine.setRecordLock(recordLockOn)
-                                            ReframeHaptics.tick(context, view)
                                         }
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
@@ -1495,7 +1492,6 @@ private fun ReframeCameraApp(
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(ReframeColors.Circle)
                                 .clickable {
-                                    ReframeHaptics.tick(context, view)
                                     showFlashBar = false
                                     settingsOpenVideoTab = (mode == ReframeMode.VIDEO)
                                     showSettings = true
@@ -1771,7 +1767,6 @@ private fun ReframeCameraApp(
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(ReframeColors.Yellow)
                                     .clickable {
-                                        ReframeHaptics.tick(context, view)
                                         focusLocked = false
                                         focusPoint = null
                                         val lens = activeLens
@@ -1929,7 +1924,6 @@ private fun ReframeCameraApp(
                                             .clickable {
                                                 recordLockOn = !recordLockOn
                                                 engine.setRecordLock(recordLockOn)
-                                                ReframeHaptics.tick(context, view)
                                             }
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
@@ -1942,7 +1936,7 @@ private fun ReframeCameraApp(
                         if (banner != null && !focusLocked) {
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.TopCenter)
+                                    .align(if (kotlin.math.abs(kotlin.math.sin(Math.toRadians(iconRotationDeg.toDouble()))) > 0.7) Alignment.Center else Alignment.TopCenter)
                                     .padding(top = 12.dp)
                                     .graphicsLayer { rotationZ = iconRotationDeg }
                                     .clip(RoundedCornerShape(8.dp))
@@ -1999,7 +1993,6 @@ private fun ReframeCameraApp(
                                                     shape = RoundedCornerShape(8.dp)
                                                 )
                                                 .clickable {
-                                                    ReframeHaptics.tick(context, view)
                                                     applyExposure(exposure.copy(flashMode = flashId))
                                                     noticeText = "Flash: $toastLabel"
                                                     showFlashBar = false
@@ -2220,7 +2213,6 @@ private fun ReframeCameraApp(
                             .clip(CircleShape)
                             .background(if (drawerExpanded) Color(0x30FFFFFF) else ReframeColors.Circle)
                             .clickable {
-                                ReframeHaptics.tick(context, view)
                                 showFlashBar = false
                                 drawerExpanded = !drawerExpanded
                             },
@@ -2336,7 +2328,6 @@ private fun ReframeCameraApp(
                                 .border(0.75.dp, Color(0x38FFFFFF), RoundedCornerShape(8.dp))
                                 .graphicsLayer { rotationZ = iconRotationDeg }
                                 .clickable {
-                                    ReframeHaptics.tick(context, view)
                                     openSystemGallery(
                                         context = context,
                                         latest = recentMedia.firstOrNull(),
@@ -2671,7 +2662,6 @@ private fun QuickToolTile(
                 shape = RoundedCornerShape(9.dp)
             )
             .clickable {
-                ReframeHaptics.tick(context, view)
                 onClick()
             }
             .padding(horizontal = 4.dp, vertical = 5.dp),

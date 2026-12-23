@@ -1,121 +1,127 @@
+<div align="center">
+
+<br />
+
 # Reframe
 
-A minimal, Camera2-native Android camera app focused on Open Gate 4:3 capture, log video profiles, manual exposure controls, and clean device-wide compatibility—paired with an interactive React + Vite web preview.
+A quiet, film-inspired camera app for Android.  
+Shoot the whole frame, keep your colors soft and flexible, and frame your shot without clutter.
 
-**Current version:** `v0.4.72` (`versionCode 13`)  
-**Package ID:** `app.reframe.camera`  
-**Minimum Android:** Android 9.0 (API 28) · **Target SDK:** 35
+<br />
 
----
+![Version](https://img.shields.io/badge/release-v0.4.8-18181b?style=flat-square)
+![Platform](https://img.shields.io/badge/android-9%2B-27272a?style=flat-square)
+![Framing](https://img.shields.io/badge/open%20gate-4%3A3-3f3f46?style=flat-square)
+![Privacy](https://img.shields.io/badge/ads%20%26%20tracking-none-52525b?style=flat-square)
 
-## Features
+<br />
 
-### Native Camera2 Engine (`android/`)
-- **Multi-lens discovery & probing:** Automatically detects official logical, physical, and auxiliary OEM camera IDs (including Xiaomi/Redmi/POCO ultra-wide lenses) while preferring standalone autofocus sensors so fixed-focus macro lenses never hijack `1×`, `2×`, or `5×` zoom stops.
-- **Photo, RAW & Video modes:**
-  - **Photo:** JPEG, HEIC (when supported), and PNG with `4:3`, `16:9`, `1:1`, and `Full` aspect ratios and selectable capture resolutions.
-  - **RAW:** DNG capture gated by hardware `RAW` capability.
-  - **Video:** Open Gate `4:3` (`4K`, `3.2K`, `2.8K`, `2K`, `1440`, `1080`) and `16:9` (`4K`, `1440p`, `1080p`, `720p`) presets with `24 / 25 / 30 / 60 fps` detection and `10–200 Mbps` bitrate control.
-- **Video profiles & tone curves:**
-  - `Standard 709`, `Flat Neutral`, `DirectLog`, `Canon Log`, `Samsung Log` (2025 white paper piecewise anchors), `Sony S-Log3` (official OETF), and native `HLG 10-bit` HDR on Android 13+ lenses.
-  - Adjustable Log Lift control to fine-tune curve brightness per sensor.
-- **Auto-detected video encoders:** Supports `AUTO`, `HEVC (H.265)`, `H.264 / AVC`, `AV1`, and `MPEG-4 SP` based on device hardware encoders, with automatic fallback chains so recording works reliably on budget and flagship chipsets.
-- **Manual Pro controls:** EV, Shutter Speed / Shutter Angle, ISO, White Balance (Kelvin + Tint), and Manual Focus (with smooth reset back to continuous Auto), plus capability-gated ISP controls (NR, Edge, Shading, Distortion, Hot Pixel, Aberration).
-- **Viewfinder assists:**
-  - Adaptive **Focus Peaking** (240px Sobel + Laplacian edge map with dynamic noise floor, plus optional Auto Peaking in manual focus).
-  - Crisp native-resolution diagonal **Sensor Clipping Zebras** for clipped highlights and crushed shadows.
-  - Composition grids (`3×3`, Golden, Cross), frame guides, horizon level, and live EV info badge.
-- **Orientation-aware UI:** Rotating icons, Quick Tools drawer tiles, AE/AF lock reticle, and a landscape floating `REC` pill positioned cleanly along the viewfinder edge without clipping into the status bar.
-- **Smooth zoom & haptics:** Combined optical/digital zoom pill and rotary arc dial with auto-hide and tactile haptic ticks.
-- **Smart front camera:** Hardware face detection with optional Auto Wide selfie switching that yields to manual zoom choices.
-- **Presets & backups:** Export and import camera presets as JSON with cross-version compatibility between builds and the web preview.
-- **Diagnostics & safety:** Built-in Camera2 ID diagnostics screen and crash guard with copyable stack traces if a vendor HAL misbehaves.
-
-### Interactive Web Preview (`src/`)
-- Browser-based React + TypeScript + Tailwind CSS preview mirroring Reframe's framing guides, lens controls, dial strip, scopes overlay, video profile math, and settings structure.
+</div>
 
 ---
 
-## Project Structure
+<br />
 
-```text
-.
-├── android/                        # Native Kotlin + Jetpack Compose Camera2 app
-│   ├── app/
-│   │   ├── build.gradle.kts        # App config, versioning & deterministic signing
-│   │   ├── reframe-debug.p12       # Shared debug keystore for seamless APK updates
-│   │   └── src/main/
-│   │       ├── AndroidManifest.xml
-│   │       ├── java/app/reframe/camera/
-│   │       │   ├── MainActivity.kt
-│   │       │   ├── engine/Camera2Engine.kt
-│   │       │   ├── storage/{MediaStorage,PreferencesStore}.kt
-│   │       │   └── ui/             # Settings, Pro bar, Zoom arc, Assists, Icons, Haptics
-│   │       └── res/
-│   ├── build.gradle.kts
-│   ├── gradle.properties
-│   └── settings.gradle.kts
-├── src/                            # Interactive React + Vite web preview
-│   ├── components/
-│   ├── data/presets.ts
-│   ├── types/camera.ts
-│   └── utils/imagePipeline.ts
-├── .github/workflows/
-│   └── android-build.yml           # Automated APK build via GitHub Actions
-├── index.html                      # Vite entry point
-├── package.json
-└── vite.config.ts
-```
+Reframe is built for people who want their phone photos and videos to feel more intentional — less sharpened, less rushed, and ready to edit however you like.
 
----
+<br />
 
-## Building the Android APK
+### What makes it nice to shoot with
 
-### Option 1: GitHub Actions (Recommended)
-Every push modifying `android/**` or `.github/workflows/android-build.yml` (or a manual `workflow_dispatch` trigger) automatically builds and uploads the `reframe-debug-apk` artifact using JDK 17, Android SDK 35, and Gradle 8.11.1.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Open Gate Framing</strong><br />
+      Record the full 4:3 image so a single clip works for both tall stories and wide edits — no awkward re-shooting needed.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Soft, Ready-to-Grade Color</strong><br />
+      Choose gentle flat profiles inspired by S-Log3, Samsung Log, Canon Log, and HLG10 when you want extra room to color grade.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Simple Manual Control</strong><br />
+      Fine-tune focus, shutter, ISO, and white balance with clean sliders, plus subtle focus peaking and highlight zebras while you frame.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Calm in Any Orientation</strong><br />
+      Smooth zoom switching and controls that gently rotate with your phone, whether you shoot upright or sideways.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Stays on Your Phone</strong><br />
+      Every photo and video saves directly to your gallery. No sign-ups, no pop-ups, and nothing uploaded behind the scenes.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Easy Preset Sharing</strong><br />
+      Keep your favorite look tucked inside settings, and export or import setups with friends in a couple of taps.
+    </td>
+  </tr>
+</table>
 
-### Option 2: Build Locally
-Requirements: **JDK 17**, **Android SDK 35** (`build-tools;35.0.0`, `platforms;android-35`), and **Gradle 8.11.1**.
+<br />
+
+### Get the app
+
+1. Open the **Actions** tab at the top of this repository.
+2. Select the latest completed **Android APK** run.
+3. Download the APK file and install it on your phone.
+
+Updating from an older version? Just install the new APK right over it — your saved settings stay right where you left them.
+
+<br />
+
+### Tested phones
+
+Camera behavior varies a lot across Android brands, so Reframe is shaped by real-world testing:
+
+| Phone | Status |
+| :--- | :--- |
+| **POCO F7** | Daily driver tested |
+| **POCO M4 Pro 4G** | Tested |
+| **Redmi Note 12 4G** | Tested — focus & ultra-wide improvements |
+| **Samsung Galaxy A07** | Tested |
+
+Spot something odd on your phone? Open an issue with your phone model and what happened — it genuinely helps make the app better for everyone.
+
+<br />
+
+### People behind Reframe
+
+Thank you to everyone who has built, tested, and sent feedback:
+
+- **@rdnmgh** — Creator & lead developer
+- **@lezexlied** — Early testing & feedback
+- **@aarrcz** — Log curve & color feedback
+- **@brohauzan** — Device testing & camera diagnostics feedback
+
+<br />
+
+<details>
+<summary><strong>For developers</strong></summary>
+
+<br />
+
+The native Android app lives under `android/`. Releases are built automatically via GitHub Actions on pushes to `main` touching `android/**`.
 
 ```bash
 cd android
-gradle assembleDebug --no-daemon
+./gradlew assembleDebug
 ```
 
-The APK will be generated at:
-
-```text
-android/app/build/outputs/apk/debug/app-debug.apk
-```
-
-> **Note on updating installed builds:** `android/app/reframe-debug.p12` is used as a deterministic signing key so new APKs share the exact same signature and install cleanly over previous versions without losing saved settings or requiring an uninstall.
-
----
-
-## Running the Web Preview
+A lightweight browser preview also sits at the repository root (`src/`) for quick UI prototyping.
 
 ```bash
 npm install
-npm run dev      # Starts dev server on http://localhost:3000
-npm run lint     # TypeScript type-check (tsc --noEmit)
-npm run build    # Production Vite build
+npm run dev
 ```
 
----
+</details>
 
-## Tested Hardware Notes
+<br />
 
-Feedback from real-world testing actively guides hardware compatibility fixes:
-- **POCO F7** — Primary development & Log curve verification device.
-- **POCO M4 Pro 4G** — Log curve & haptic compatibility testing.
-- **Redmi Note 12 4G** — Multi-camera standalone `0.5×` fallback, macro vs main AF prioritization, and Focus Peaking / Clipping feedback.
-- **Samsung Galaxy A07** — Auto-exposure variable FPS range & MediaRecorder fallback compatibility.
-
----
-
-## Credits
-
-- **@rdnmgh** — Developer · Core app & Camera2 engine
-- **@lezexlied** — Testing, photo comparisons & feedback
-- **@aarrcz** — Storage & file size feedback
-- **@brohauzan** — Hardware tester · Redmi Note 12 4G lens/AF debugging, Focus Peaking & Clipping ideas
+<div align="center">
+  <sub>Made for slow framing, softer highlights, and honest photos.</sub>
+</div>

@@ -168,9 +168,9 @@ fun ViewfinderAssistsOverlay(
                             lumaBuf[i] = yVal
 
                             if (clippingEnabled) {
-                                if (yVal >= 244) {
+                                if (yVal >= 235) {
                                     // Smooth alpha ramp from 244..255 so zebra edges feel clean
-                                    val a = (150 + (yVal - 244) * 9).coerceIn(150, 255)
+                                    val a = (150 + (yVal - 235) * 6).coerceIn(150, 255)
                                     hiMaskPixels[i] = a shl 24
                                     hiCount++
                                 } else {
@@ -236,7 +236,7 @@ fun ViewfinderAssistsOverlay(
 
                             val meanGrad = if (gradSamples > 0) (gradSum / gradSamples).toInt() else 30
                             // Dynamic threshold adapts to soft low-contrast scenes AND suppresses high-ISO grain
-                            val threshold = (meanGrad * 2.55f).toInt().coerceIn(88, 280)
+                            val threshold = (meanGrad * 2.2f).toInt().coerceIn(72, 280)
 
                             for (y in 1 until sampleH - 1) {
                                 val row = y * sampleW
@@ -275,7 +275,7 @@ fun ViewfinderAssistsOverlay(
                     frameTick++
                 }
             }
-            delay(105L)
+            delay(45L)
         }
 
         peakingImage = null

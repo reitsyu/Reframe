@@ -266,7 +266,7 @@ fun SettingsSheet(
                     )
                 )
                 BasicText(
-                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.72",
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.8",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
                         fontFamily = FontFamily.Monospace,
@@ -690,7 +690,7 @@ fun SettingsSheet(
                         CollapsibleSettingsCard(
                             kind = BadgeKind.FILM,
                             title = "Log & color profiles",
-                            subtitle = "Flat, Log, S-Log3 10-bit, Samsung Log & HLG10 curves",
+                            subtitle = "Flat, Log, S-Log3, Samsung Log & HLG10 curves",
                             value = exposure.videoProfile.shortLabel,
                             expanded = expandedCards["video_profile"] ?: false,
                             animationsEnabled = animationsEnabled,
@@ -702,7 +702,7 @@ fun SettingsSheet(
                                 val isBest = profile == rec
                                 val supportNote = when (profile) {
                                     VideoProfile.HLG10 -> if (activeLens?.supportsHlg10 == true) "Native 10-bit HLG" else "Official Rec.2100 HLG"
-                                    VideoProfile.SLOG3_10BIT -> if (activeLens?.supportsHlg10 == true) "Official S-Log3 · 10-bit" else "Official Sony S-Log3"
+                                    VideoProfile.SLOG3_10BIT -> if (activeLens?.supportsHlg10 == true) "Official S-Log3 · 8-bit" else "Official Sony S-Log3"
                                     VideoProfile.STANDARD -> "Native ISP Rec.709"
                                     VideoProfile.DIRECT_LOG -> if (activeLens?.supportsToneMapCurve == true) "Logarithmic curve" else "Best-effort curve"
                                     VideoProfile.S_LOG_STYLE -> if (activeLens?.supportsToneMapCurve == true) "Official Canon Log" else "Best-effort curve"
@@ -1493,7 +1493,7 @@ fun SettingsSheet(
                             kind = BadgeKind.SPARK,
                             title = "What's new",
                             subtitle = "Highlights in this release",
-                            value = "v0.4.72",
+                            value = "v0.4.8",
                             expanded = expandedCards["gen_changelog"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,

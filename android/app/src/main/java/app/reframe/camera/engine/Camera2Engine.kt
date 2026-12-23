@@ -96,7 +96,7 @@ enum class VideoProfile(
     DIRECT_LOG("direct_log", "DirectLog", "LOG", "Balanced flat logarithmic curve tuned to match S-Log3 brightness."),
     S_LOG_STYLE("s_log", "Canon Log", "C-LOG", "Canon Log–inspired curve with lifted black floor (128/1023) & open midtones."),
     SAMSUNG_LOG("samsung_log", "Samsung Log", "S-LOG", "Official Samsung Log (2025 white paper) piecewise curve with soft shadow toe."),
-    SLOG3_10BIT("slog3_10bit", "Sony S-Log3", "S-LOG3", "Official Sony S-Log3 OETF (black 95, 18% grey 420 / 1023); 10-bit when supported."),
+    SLOG3_10BIT("slog3_10bit", "Sony S-Log3", "S-LOG3", "Official Sony S-Log3 OETF (black 95, 18% grey 420 / 1023); 8-bit."),
     HLG10("hlg10", "HLG 10-bit", "HLG10", "Official Rec.2100 HLG OETF; native 10-bit HDR on Android 13+ lenses.")
 }
 
@@ -965,6 +965,14 @@ class Camera2Engine(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
+    private val brokenRoutes = mutableSetOf<String>()
+    private fun route(lens: DetectedLens): DetectedLens {
+        val physical = lens.physicalCameraId
+        return if (physical != null && lens.key in brokenRoutes) {
+            lens.copy(cameraId = physical, physicalCameraId = null)
+        } else lens
+    }
+
     fun openLens(
         lens: DetectedLens,
         mode: ReframeMode,
@@ -975,6 +983,17 @@ class Camera2Engine(private val context: Context) {
         onReady: (Size) -> Unit,
         onError: (String) -> Unit
     ) {
+        @Suppress("NAME_SHADOWING")
+        val lens = route(lens)
+        val reportError = onError
+        @Suppress("NAME_SHADOWING")
+        val onError: (String) -> Unit = { message ->
+            if (lens.physicalCameraId != null && message.startsWith("Session failed") && brokenRoutes.add(lens.key)) {
+                openLens(lens, mode, previewSurface, exposure, activeAspect, 0, onReady, reportError)
+            } else {
+                reportError(message)
+            }
+        }
         if (retryAttempt == 0) {
             closeCamera()
         }
@@ -1005,6 +1024,7 @@ class Camera2Engine(private val context: Context) {
         minFocusDistance = safeCharGet(chars, CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         availableAfModes = safeCharGet(chars, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
         maxAfRegions = safeCharGet(chars, CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+        activeMeteringRegions = null
         maxAeRegions = safeCharGet(chars, CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
         maxToneMapCurvePoints = (safeCharGet(chars, CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 32).coerceIn(16, 64)
 
@@ -1091,7 +1111,7 @@ class Camera2Engine(private val context: Context) {
             val outputs = mutableListOf<OutputConfiguration>()
             val useHlg10 = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 mode == ReframeMode.VIDEO &&
-                (exposure.videoProfile == VideoProfile.HLG10 || exposure.videoProfile == VideoProfile.SLOG3_10BIT) &&
+                exposure.videoProfile == VideoProfile.HLG10 &&
                 lens.supportsHlg10
 
             val previewOut = OutputConfiguration(previewSurface).apply {
@@ -1294,6 +1314,7 @@ class Camera2Engine(private val context: Context) {
                         captureSession = session
                         try {
                             session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
+                            resetContinuousAf(exposure, mode, lens)
                             onReady(previewSize)
                         } catch (e: Throwable) {
                             onError("Preview start failed: ${e.message}")
@@ -1674,8 +1695,7 @@ class Camera2Engine(private val context: Context) {
                     }
                     val wants10Bit = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         lens.supportsHlg10 &&
-                        (exposure.videoProfile == VideoProfile.HLG10 ||
-                            exposure.videoProfile == VideoProfile.SLOG3_10BIT)
+                        exposure.videoProfile == VideoProfile.HLG10
                     if (wants10Bit && resolveEncoderConstant(attempt.codec) == MediaRecorder.VideoEncoder.HEVC) {
                         val level = if (attempt.size.width * attempt.size.height > 2_228_224) {
                             MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel5
@@ -2393,7 +2413,7 @@ class Camera2Engine(private val context: Context) {
                 state.videoProfile == VideoProfile.DIRECT_LOG ||
                 state.videoProfile == VideoProfile.S_LOG_STYLE ||
                 state.videoProfile == VideoProfile.SAMSUNG_LOG ||
-                (state.videoProfile == VideoProfile.SLOG3_10BIT && !lens.supportsHlg10) ||
+                state.videoProfile == VideoProfile.SLOG3_10BIT ||
                 (state.videoProfile == VideoProfile.HLG10 && !lens.supportsHlg10))
 
         if (useVideoLogCurve) {
