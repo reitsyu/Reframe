@@ -126,6 +126,9 @@ fun SettingsSheet(
     gridMode: GridMode,
     showHistogram: Boolean,
     showLevel: Boolean,
+    showFocusPeaking: Boolean,
+    showClippingZebras: Boolean,
+    autoPeakingInMf: Boolean,
     animationsEnabled: Boolean,
     showProBarInPhoto: Boolean,
     volumeShutterEnabled: Boolean,
@@ -144,6 +147,9 @@ fun SettingsSheet(
     onSelectGrid: (GridMode) -> Unit,
     onToggleHistogram: () -> Unit,
     onToggleLevel: () -> Unit,
+    onToggleFocusPeaking: () -> Unit,
+    onToggleClippingZebras: () -> Unit,
+    onToggleAutoPeakingInMf: () -> Unit,
     onToggleAnimations: () -> Unit,
     onToggleProBarInPhoto: () -> Unit,
     onToggleVolumeShutter: () -> Unit,
@@ -260,7 +266,7 @@ fun SettingsSheet(
                     )
                 )
                 BasicText(
-                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.7",
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.71",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
                         fontFamily = FontFamily.Monospace,
@@ -695,13 +701,13 @@ fun SettingsSheet(
                                 val selected = profile == exposure.videoProfile
                                 val isBest = profile == rec
                                 val supportNote = when (profile) {
-                                    VideoProfile.HLG10 -> if (activeLens?.supportsHlg10 == true) "Native 10-bit HLG" else "Rec.2100 HLG curve"
-                                    VideoProfile.SLOG3_10BIT -> if (activeLens?.supportsHlg10 == true) "Native 10-bit S-Log3" else "Sony S-Log3 curve"
+                                    VideoProfile.HLG10 -> if (activeLens?.supportsHlg10 == true) "Native 10-bit HLG" else "Official Rec.2100 HLG"
+                                    VideoProfile.SLOG3_10BIT -> if (activeLens?.supportsHlg10 == true) "Official S-Log3 · 10-bit" else "Official Sony S-Log3"
                                     VideoProfile.STANDARD -> "Native ISP Rec.709"
-                                    VideoProfile.DIRECT_LOG -> if (activeLens?.supportsToneMapCurve == true) "Wide-latitude log" else "Best-effort curve"
-                                    VideoProfile.S_LOG_STYLE -> if (activeLens?.supportsToneMapCurve == true) "Flat cinema log" else "Best-effort curve"
-                                    VideoProfile.SAMSUNG_LOG -> if (activeLens?.supportsToneMapCurve == true) "Samsung Log WDR curve" else "Best-effort curve"
-                                    VideoProfile.FLAT -> if (activeLens?.supportsToneMapCurve == true) "Lifted above sRGB" else "Best-effort curve"
+                                    VideoProfile.DIRECT_LOG -> if (activeLens?.supportsToneMapCurve == true) "Logarithmic curve" else "Best-effort curve"
+                                    VideoProfile.S_LOG_STYLE -> if (activeLens?.supportsToneMapCurve == true) "Official Canon Log" else "Best-effort curve"
+                                    VideoProfile.SAMSUNG_LOG -> if (activeLens?.supportsToneMapCurve == true) "Official Samsung Log (2025)" else "Best-effort curve"
+                                    VideoProfile.FLAT -> if (activeLens?.supportsToneMapCurve == true) "Lifted neutral curve" else "Best-effort curve"
                                 }
                                 Row(
                                     modifier = Modifier
@@ -1300,6 +1306,33 @@ fun SettingsSheet(
                                 animationsEnabled = animationsEnabled,
                                 onToggle = onToggleHistogram
                             )
+                            CardDivider()
+                            M3SwitchRow(
+                                title = "Focus peaking",
+                                subtitle = "Highlight sharp in-focus edges live in the viewfinder",
+                                checked = showFocusPeaking,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
+                                onToggle = onToggleFocusPeaking
+                            )
+                            CardDivider()
+                            M3SwitchRow(
+                                title = "Auto peaking in manual focus",
+                                subtitle = "Turn focus peaking on automatically while using MF",
+                                checked = autoPeakingInMf,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
+                                onToggle = onToggleAutoPeakingInMf
+                            )
+                            CardDivider()
+                            M3SwitchRow(
+                                title = "Sensor clipping (zebras)",
+                                subtitle = "Warn on blown highlights (red/amber) and crushed shadows (blue)",
+                                checked = showClippingZebras,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
+                                onToggle = onToggleClippingZebras
+                            )
                         }
 
                         // Controls & Performance
@@ -1460,23 +1493,19 @@ fun SettingsSheet(
                             kind = BadgeKind.SPARK,
                             title = "What's new",
                             subtitle = "Highlights in this release",
-                            value = "v0.4.7",
+                            value = "v0.4.71",
                             expanded = expandedCards["gen_changelog"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,
                             onToggle = { toggleCard("gen_changelog") }
                         ) {
                             listOf(
-                                "Added Sony S-Log3 10-bit profile and a Log lift / brightness slider to tune flatness per device",
-                                "Fixed Photo-to-Video viewfinder stretch, removed stale frozen frames on lens switches, and smoothed Video zoom",
-                                "Fixed zoom arc dragging getting stuck when crossing between 1× and 0.6× lenses",
-                                "Improved Auto exposure accuracy by disabling vendor Auto-Night brightening boosts",
-                                "Fixed built-in Gallery detection and filtered out scanner and office apps like CamScanner & OnlyOffice",
-                                "Added live recording MB size, post-capture file sizes, and remaining storage duration / shot count",
-                                "Added Vocal clarity mic tuning and Lock WB & exposure while recording in Video settings",
-                                "Unified Camera2 ISP Processing in General with plain-English notes and removed the quick Look preset bar",
-                                "Upgraded tactile haptics for HyperOS/MIUI, rotated all top-bar badges, and collapsed settings cards by default",
-                                "Improved front camera wide face detection on single-sensor selfie lenses and reduced idle battery usage"
+                                "Fixed 0.5× ultra-wide session failure on devices like Redmi Note 12 4G by preferring standalone camera IDs with automatic fallback",
+                                "Fixed autofocus getting stuck after switching from 5× zoom back to 1× by resetting AF triggers and metering regions",
+                                "Added live Focus Peaking (with optional Auto peaking in manual focus) and Sensor Clipping zebras for highlights and shadows",
+                                "Updated Sony S-Log3, Samsung Log (2025 white paper), and Canon Log curves to match official published transfer functions",
+                                "Added Peak and Clip quick toggles right inside the viewfinder tools overlay",
+                                "Added @brohauzan to Special thanks for Redmi Note 12 4G lens and manual focus feedback"
                             ).forEach { note ->
                                 Row(
                                     modifier = Modifier.padding(vertical = 3.dp),
@@ -1511,7 +1540,8 @@ fun SettingsSheet(
                             listOf(
                                 "@rdnmgh" to "Developer · Core app & Camera2 engine",
                                 "@lezexlied" to "Testing, photo comparisons & feedback",
-                                "@aarrcz" to "Storage & file size feedback"
+                                "@aarrcz" to "Storage & file size feedback",
+                                "@brohauzan" to "Testing, Redmi Note 12 4G lens & manual focus feedback"
                             ).forEach { (handle, role) ->
                                 Row(
                                     modifier = Modifier

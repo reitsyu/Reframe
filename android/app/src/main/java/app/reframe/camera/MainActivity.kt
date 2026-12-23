@@ -95,6 +95,7 @@ import app.reframe.camera.storage.PreferencesStore
 import app.reframe.camera.storage.SavedMediaItem
 import app.reframe.camera.ui.AspectIcon
 import app.reframe.camera.ui.ChevronIcon
+import app.reframe.camera.ui.ClippingIcon
 import app.reframe.camera.ui.ExposureBadgeIcon
 import app.reframe.camera.ui.FlashAutoIcon
 import app.reframe.camera.ui.FlashIcon
@@ -107,7 +108,7 @@ import app.reframe.camera.ui.GridMode
 import app.reframe.camera.ui.GuideFrameIcon
 import app.reframe.camera.ui.LevelIcon
 import app.reframe.camera.ui.LookIcon
-import app.reframe.camera.ui.MotionIcon
+import app.reframe.camera.ui.PeakingIcon
 import app.reframe.camera.ui.ProControlsBar
 import app.reframe.camera.ui.ProParameter
 import app.reframe.camera.ui.ReframeAccent
@@ -116,6 +117,7 @@ import app.reframe.camera.ui.SettingsGearIcon
 import app.reframe.camera.ui.SettingsSheet
 import app.reframe.camera.ui.SunIcon
 import app.reframe.camera.ui.TorchIcon
+import app.reframe.camera.ui.ViewfinderAssistsOverlay
 import app.reframe.camera.ui.ZoomControlDeck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -546,6 +548,9 @@ private fun ReframeCameraApp(
     var gridMode by remember { mutableStateOf(initial.gridMode) }
     var showHistogram by remember { mutableStateOf(initial.showHistogram) }
     var showLevel by remember { mutableStateOf(initial.showLevel) }
+    var showFocusPeaking by remember { mutableStateOf(initial.showFocusPeaking) }
+    var showClippingZebras by remember { mutableStateOf(initial.showClippingZebras) }
+    var autoPeakingInMf by remember { mutableStateOf(initial.autoPeakingInMf) }
     var animationsEnabled by remember { mutableStateOf(initial.animationsEnabled) }
     var showProBarInPhoto by remember { mutableStateOf(initial.showProBarInPhoto) }
     var volumeShutterEnabled by remember { mutableStateOf(initial.volumeShutterEnabled) }
@@ -553,6 +558,7 @@ private fun ReframeCameraApp(
     var autoWideSelfie by remember { mutableStateOf(initial.autoWideSelfie) }
     var accentTheme by remember { mutableStateOf(initial.accentTheme) }
     var preferredGalleryPackage by remember { mutableStateOf(initial.preferredGalleryPackage) }
+    var fallbackTriedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     val galleryApps = remember(context) { queryGalleryApps(context) }
 
     // Face detection auto-wide state (never overrides manual front zoom selection)
@@ -650,6 +656,7 @@ private fun ReframeCameraApp(
     // Persist ALL applied settings immediately whenever they change
     LaunchedEffect(
         mode, preset, frameGuide, gridMode, showHistogram, showLevel,
+        showFocusPeaking, showClippingZebras, autoPeakingInMf,
         animationsEnabled, showProBarInPhoto, volumeShutterEnabled, keepScreenOn,
         autoWideSelfie, accentTheme, preferredGalleryPackage, userPickedProfile, selectedLens?.key, exposure
     ) {
@@ -661,6 +668,9 @@ private fun ReframeCameraApp(
                 gridMode = gridMode,
                 showHistogram = showHistogram,
                 showLevel = showLevel,
+                showFocusPeaking = showFocusPeaking,
+                showClippingZebras = showClippingZebras,
+                autoPeakingInMf = autoPeakingInMf,
                 animationsEnabled = animationsEnabled,
                 showProBarInPhoto = showProBarInPhoto,
                 volumeShutterEnabled = volumeShutterEnabled,
@@ -683,6 +693,9 @@ private fun ReframeCameraApp(
             gridMode = gridMode,
             showHistogram = showHistogram,
             showLevel = showLevel,
+            showFocusPeaking = showFocusPeaking,
+            showClippingZebras = showClippingZebras,
+            autoPeakingInMf = autoPeakingInMf,
             animationsEnabled = animationsEnabled,
             showProBarInPhoto = showProBarInPhoto,
             volumeShutterEnabled = volumeShutterEnabled,
@@ -703,6 +716,9 @@ private fun ReframeCameraApp(
         gridMode = loaded.gridMode
         showHistogram = loaded.showHistogram
         showLevel = loaded.showLevel
+        showFocusPeaking = loaded.showFocusPeaking
+        showClippingZebras = loaded.showClippingZebras
+        autoPeakingInMf = loaded.autoPeakingInMf
         animationsEnabled = loaded.animationsEnabled
         showProBarInPhoto = loaded.showProBarInPhoto
         volumeShutterEnabled = loaded.volumeShutterEnabled
@@ -915,10 +931,15 @@ private fun ReframeCameraApp(
         zoomAnimJob?.cancel()
         val startZoom = exposure.zoomRatio.coerceIn(target.minZoom, target.maxZoom)
         val endZoom = destLocalZoom.coerceIn(target.minZoom, target.maxZoom)
+        val needsAfReset = abs(endZoom - startZoom) >= 0.45f || (startZoom >= 1.8f && endZoom <= 1.25f)
         if (!animationsEnabled || abs(endZoom - startZoom) < 0.02f) {
             val next = exposure.copy(zoomRatio = endZoom)
             exposure = next
-            engine.updateExposure(next, mode, target)
+            if (needsAfReset) {
+                engine.resetContinuousAf(next, mode, target)
+            } else {
+                engine.updateExposure(next, mode, target)
+            }
         } else {
             zoomAnimJob = scope.launch {
                 val durationMs = 240L
@@ -934,6 +955,9 @@ private fun ReframeCameraApp(
                     engine.updateExposure(updated, latestMode, target)
                     if (t >= 1f) break
                     delay(16L)
+                }
+                if (needsAfReset) {
+                    engine.resetContinuousAf(latestExposure, latestMode, target)
                 }
             }
         }
@@ -1128,8 +1152,20 @@ private fun ReframeCameraApp(
             },
             onError = { msg ->
                 scope.launch {
-                    errorText = msg
-                    lensTransitionDip = false
+                    val physId = lens.physicalCameraId
+                    val standaloneFallback = if (physId != null && lens.key !in fallbackTriedKeys) {
+                        rawDiagnostics.firstOrNull { it.physicalCameraId == null && it.cameraId == physId }
+                    } else {
+                        null
+                    }
+                    if (standaloneFallback != null) {
+                        fallbackTriedKeys = fallbackTriedKeys + lens.key
+                        errorText = null
+                        selectedLens = standaloneFallback
+                    } else {
+                        errorText = msg
+                        lensTransitionDip = false
+                    }
                 }
             }
         )
@@ -1664,6 +1700,14 @@ private fun ReframeCameraApp(
                             )
                         }
 
+                        val peakingActive = showFocusPeaking || (autoPeakingInMf && exposure.manualFocus)
+                        ViewfinderAssistsOverlay(
+                            textureView = textureViewRef,
+                            active = isAppResumed && !showSettings && !previewSwitching,
+                            peakingEnabled = peakingActive,
+                            clippingEnabled = showClippingZebras
+                        )
+
                         CompositionOverlay(gridMode = gridMode, frameGuide = frameGuide)
 
                         if (showLevel) {
@@ -1995,23 +2039,40 @@ private fun ReframeCameraApp(
                                             val all = GridMode.entries
                                             gridMode = all[(all.indexOf(gridMode) + 1) % all.size]
                                         }
+                                        if (mode != ReframeMode.VIDEO) {
+                                            QuickToolTile(
+                                                label = if (frameGuide == FrameGuide.OFF) "Guide" else frameGuide.label,
+                                                active = frameGuide != FrameGuide.OFF,
+                                                accent = accentTheme,
+                                                modifier = Modifier.weight(1f),
+                                                icon = { c -> GuideFrameIcon(Modifier.size(18.dp), c) }
+                                            ) {
+                                                val all = FrameGuide.entries
+                                                frameGuide = all[(all.indexOf(frameGuide) + 1) % all.size]
+                                            }
+                                        }
                                     }
 
-                                    // Row 2: Guides & Assists
+                                    // Row 2: Live Shooting Assists (Focus Peaking, Clipping Zebras, Level, EV Info)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
+                                        val peakingNow = showFocusPeaking || (autoPeakingInMf && exposure.manualFocus)
                                         QuickToolTile(
-                                            label = if (frameGuide == FrameGuide.OFF) "Guide" else "Guide ${frameGuide.label}",
-                                            active = frameGuide != FrameGuide.OFF,
+                                            label = "Peak",
+                                            active = peakingNow,
                                             accent = accentTheme,
                                             modifier = Modifier.weight(1f),
-                                            icon = { c -> GuideFrameIcon(Modifier.size(18.dp), c) }
-                                        ) {
-                                            val all = FrameGuide.entries
-                                            frameGuide = all[(all.indexOf(frameGuide) + 1) % all.size]
-                                        }
+                                            icon = { c -> PeakingIcon(Modifier.size(18.dp), c) }
+                                        ) { showFocusPeaking = !showFocusPeaking }
+                                        QuickToolTile(
+                                            label = "Clip",
+                                            active = showClippingZebras,
+                                            accent = accentTheme,
+                                            modifier = Modifier.weight(1f),
+                                            icon = { c -> ClippingIcon(Modifier.size(18.dp), c) }
+                                        ) { showClippingZebras = !showClippingZebras }
                                         QuickToolTile(
                                             label = "Level",
                                             active = showLevel,
@@ -2026,13 +2087,6 @@ private fun ReframeCameraApp(
                                             modifier = Modifier.weight(1f),
                                             icon = { c -> ExposureBadgeIcon(Modifier.size(18.dp), c) }
                                         ) { showHistogram = !showHistogram }
-                                        QuickToolTile(
-                                            label = if (animationsEnabled) "Motion" else "Fast",
-                                            active = animationsEnabled,
-                                            accent = accentTheme,
-                                            modifier = Modifier.weight(1f),
-                                            icon = { c -> MotionIcon(Modifier.size(18.dp), c) }
-                                        ) { animationsEnabled = !animationsEnabled }
                                     }
                                 }
                             }
@@ -2275,6 +2329,9 @@ private fun ReframeCameraApp(
                 gridMode = gridMode,
                 showHistogram = showHistogram,
                 showLevel = showLevel,
+                showFocusPeaking = showFocusPeaking,
+                showClippingZebras = showClippingZebras,
+                autoPeakingInMf = autoPeakingInMf,
                 animationsEnabled = animationsEnabled,
                 showProBarInPhoto = showProBarInPhoto,
                 volumeShutterEnabled = volumeShutterEnabled,
@@ -2298,6 +2355,9 @@ private fun ReframeCameraApp(
                 onSelectGrid = { gridMode = it },
                 onToggleHistogram = { showHistogram = !showHistogram },
                 onToggleLevel = { showLevel = !showLevel },
+                onToggleFocusPeaking = { showFocusPeaking = !showFocusPeaking },
+                onToggleClippingZebras = { showClippingZebras = !showClippingZebras },
+                onToggleAutoPeakingInMf = { autoPeakingInMf = !autoPeakingInMf },
                 onToggleAnimations = { animationsEnabled = !animationsEnabled },
                 onToggleProBarInPhoto = { showProBarInPhoto = !showProBarInPhoto },
                 onToggleVolumeShutter = { volumeShutterEnabled = !volumeShutterEnabled },

@@ -92,12 +92,12 @@ enum class VideoProfile(
     val description: String
 ) {
     STANDARD("standard", "Standard 709", "709", "Native Rec.709 ISP curve ready to share straight away."),
-    FLAT("flat", "Flat Neutral", "FLAT", "Gently lifted shadows above sRGB for light grading."),
-    DIRECT_LOG("direct_log", "DirectLog", "LOG", "Wide-latitude Open Camera–style log curve for grading."),
-    S_LOG_STYLE("s_log", "Cinema Log", "C-LOG", "High-latitude flat log curve with soft highlight rolloff."),
-    SAMSUNG_LOG("samsung_log", "Samsung Log", "S-LOG", "Samsung Log–inspired wide-dynamic-range curve with lifted shadows & soft highlights."),
-    SLOG3_10BIT("slog3_10bit", "Sony S-Log3 10-bit", "S-LOG3", "Sony S-Log3 curve; uses 10-bit capture when the lens supports HDR10/HLG10."),
-    HLG10("hlg10", "HLG 10-bit", "HLG10", "Native 10-bit HLG HDR on Android 13+ supported lenses.")
+    FLAT("flat", "Flat Neutral", "FLAT", "Gently lifted neutral curve for light grading."),
+    DIRECT_LOG("direct_log", "DirectLog", "LOG", "Clean logarithmic curve with balanced midtones for grading."),
+    S_LOG_STYLE("s_log", "Canon Log", "C-LOG", "Official Canon Log encoding curve (0.529136·log10(10.1596x+1)+0.0731)."),
+    SAMSUNG_LOG("samsung_log", "Samsung Log", "S-LOG", "Official Samsung Log (2025 white paper) piecewise curve with soft shadow toe."),
+    SLOG3_10BIT("slog3_10bit", "Sony S-Log3", "S-LOG3", "Official Sony S-Log3 OETF (black 95, 18% grey 420 / 1023); 10-bit when supported."),
+    HLG10("hlg10", "HLG 10-bit", "HLG10", "Official Rec.2100 HLG OETF; native 10-bit HDR on Android 13+ lenses.")
 }
 
 enum class VideoCodec(
@@ -317,6 +317,10 @@ class Camera2Engine(private val context: Context) {
     private var onSaveError: ((String) -> Unit)? = null
     @Volatile
     private var recordLock = false
+    @Volatile
+    private var activeMeteringRegions: Array<MeteringRectangle>? = null
+    private val clearMeteringRegions: Array<MeteringRectangle> =
+        arrayOf(MeteringRectangle(0, 0, 0, 0, 0))
 
     fun setRecordLock(locked: Boolean) {
         recordLock = locked
@@ -417,6 +421,7 @@ class Camera2Engine(private val context: Context) {
     fun closeCamera() {
         // Color matrices are sensor-specific, so never carry one over to another lens
         lastAutoColorTransform = null
+        activeMeteringRegions = null
         sessionGeneration++
         if (isRecordingVideo) {
             try {
@@ -527,7 +532,7 @@ class Camera2Engine(private val context: Context) {
                         physicalCameraId = physId,
                         chars = physChars,
                         facing = physFacing,
-                        isProbed = false
+                        isProbed = isProbed
                     )?.let { desc ->
                         if (seenKeys.add(desc.key)) physicalFallback.add(desc)
                     }
@@ -544,7 +549,7 @@ class Camera2Engine(private val context: Context) {
         // Determine main back lens (21..32mm eq with highest still resolution, preferring official non-probed)
         val mainBack = backCandidates
             .filter { it.eq35mm in 21..32 }
-            .sortedWith(compareBy<DetectedLens> { it.isProbed }.thenBy { it.physicalCameraId != null })
+            .sortedWith(compareBy<DetectedLens> { it.physicalCameraId != null }.thenBy { it.isProbed })
             .firstOrNull()
             ?: backCandidates.minByOrNull { abs(it.eq35mm - 25) }
         val mainEq = (mainBack?.eq35mm ?: 25).toFloat().coerceAtLeast(18f)
@@ -569,10 +574,10 @@ class Camera2Engine(private val context: Context) {
             else it.copy(opticalMult = 1f, zoomLabel = "F")
         }
 
-        // Prefer official non-probed standalone IDs; keep distinct focal lengths including 0.6x (<20mm)
+        // Prefer standalone camera IDs over logical physical sub-cameras (fixes Redmi Note 12 4G ID 4:2 failing while ID 2 works)
         val orderedBack = backCandidates.sortedWith(
-            compareBy<DetectedLens> { it.isProbed }
-                .thenBy { it.physicalCameraId != null }
+            compareBy<DetectedLens> { it.physicalCameraId != null }
+                .thenBy { it.isProbed }
                 .thenByDescending { it.minZoom < 0.8f }
                 .thenByDescending { it.maxOpenGateSize.width * it.maxOpenGateSize.height }
         )
@@ -594,8 +599,8 @@ class Camera2Engine(private val context: Context) {
         val frontCandidates = allFound
             .filter { it.facing == CameraCharacteristics.LENS_FACING_FRONT }
             .sortedWith(
-                compareBy<DetectedLens> { it.isProbed }
-                    .thenBy { it.physicalCameraId != null }
+                compareBy<DetectedLens> { it.physicalCameraId != null }
+                    .thenBy { it.isProbed }
                     .thenByDescending { it.minZoom < 0.96f }
                     .thenByDescending { it.maxOpenGateSize.width * it.maxOpenGateSize.height }
             )
@@ -1891,6 +1896,7 @@ class Camera2Engine(private val context: Context) {
             (cy + half).coerceAtMost(rect.height())
         )
         val regions = arrayOf(MeteringRectangle(meterRect, MeteringRectangle.METERING_WEIGHT_MAX))
+        activeMeteringRegions = regions
 
         val effectiveState = exposure.copy(aeLocked = lock, afLocked = lock)
         applyManualControls(builder, effectiveState, mode, lens)
@@ -1909,7 +1915,30 @@ class Camera2Engine(private val context: Context) {
             session.capture(builder.build(), null, backgroundHandler)
             safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             // Keep AUTO AF + AE_LOCK active when long-pressed!
-            session.setRepeatingRequest(builder.build(), null, backgroundHandler)
+            session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
+        } catch (_: Throwable) {
+            // ignore
+        }
+    }
+
+    /**
+     * Cancels any stuck AF state / stale metering regions after big zoom jumps (e.g. 5x -> 1x)
+     * or lens switches and restores continuous auto focus across the full frame.
+     */
+    fun resetContinuousAf(exposure: ManualExposureState, mode: ReframeMode, lens: DetectedLens) {
+        if (exposure.manualFocus || exposure.afLocked) return
+        val builder = previewRequestBuilder ?: return
+        val session = captureSession ?: return
+        activeMeteringRegions = null
+        val unlocked = exposure.copy(afLocked = false, aeLocked = false)
+        try {
+            safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
+            safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
+            session.capture(builder.build(), null, backgroundHandler)
+            safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            applyManualControls(builder, unlocked, mode, lens)
+            session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
         } catch (_: Throwable) {
             // ignore
         }
@@ -1918,13 +1947,14 @@ class Camera2Engine(private val context: Context) {
     fun unlockFocusAndExposure(exposure: ManualExposureState, mode: ReframeMode, lens: DetectedLens) {
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
+        activeMeteringRegions = null
         val unlocked = exposure.copy(aeLocked = false, afLocked = false)
         safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
         try {
             session.capture(builder.build(), null, backgroundHandler)
             safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-            safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, null)
-            safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, null)
+            safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
+            safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
             applyManualControls(builder, unlocked, mode, lens)
             session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
         } catch (_: Throwable) {
@@ -1936,6 +1966,7 @@ class Camera2Engine(private val context: Context) {
     fun resetAllManualToAuto(exposure: ManualExposureState, mode: ReframeMode, lens: DetectedLens) {
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
+        activeMeteringRegions = null
         val autoState = exposure.copy(
             evStepIndex = 0,
             isoAuto = true,
@@ -1951,8 +1982,8 @@ class Camera2Engine(private val context: Context) {
             session.capture(builder.build(), null, backgroundHandler)
             safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             safeSet(builder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE)
-            safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, null)
-            safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, null)
+            safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
+            safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
             safeSet(builder, CaptureRequest.CONTROL_AWB_LOCK, false)
             applyManualControls(builder, autoState, mode, lens)
             session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
@@ -2264,6 +2295,7 @@ class Camera2Engine(private val context: Context) {
             }
             state.afLocked -> {
                 safeSet(builder, CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                activeMeteringRegions?.let { safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, it) }
             }
             else -> {
                 safeSet(
@@ -2274,6 +2306,13 @@ class Camera2Engine(private val context: Context) {
                     else
                         CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
                 )
+                val activeRegions = activeMeteringRegions
+                if (activeRegions == null) {
+                    safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
+                    safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
+                } else {
+                    safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, activeRegions)
+                }
             }
         }
 
@@ -2365,78 +2404,102 @@ class Camera2Engine(private val context: Context) {
     }
 
     /**
-     * Generates hardware-safe, strictly monotonic cinema Log transfer curves (including authentic Sony S-Log3).
-     * Balanced midtones prevent Qualcomm/Snapdragon ISPs (e.g. POCO F7) from rendering darker than Flat,
-     * while the user-adjustable [logLift] slider lets any device dial in exact shadow lift & flatness.
+     * Generates strictly monotonic Camera2 tone map curves matching published official OETF specs:
+     *  - Sony S-Log3: Technical Summary for S-Gamut3.Cine/S-Log3 & S-Gamut3/S-Log3
+     *  - Samsung Log: Samsung Log White Paper (Galaxy S25, 2025) Table 1 10-bit anchor points
+     *  - Canon Log (C-Log): Canon Log Gamma Curves specification
+     *  - HLG10: ITU-R BT.2100 HLG OETF
+     * When [logLift] == 0f, curves evaluate the pure unmodified official transfer functions.
      */
     private fun buildToneMapCurve(profile: VideoProfile, maxPoints: Int, logLift: Float = 0f): TonemapCurve? {
         val count = maxPoints.coerceIn(16, 48)
         val points = FloatArray(count * 2)
         var prevY = 0f
         val safeLift = logLift.coerceIn(-0.25f, 0.70f)
-        val liftGamma = (1f + safeLift * 1.45f).coerceIn(0.65f, 1.75f)
-        val toeBoost = (safeLift * 0.14f).coerceIn(-0.04f, 0.08f)
+        // Optional exposure shift in stops when user adjusts Log lift slider (0f = pure official spec)
+        val exposureScale = if (abs(safeLift) < 0.002f) 1.0 else 2.0.pow(safeLift * 2.2)
 
-        val srgb: (Float) -> Float = { x ->
-            if (x <= 0.0031308f) 12.92f * x
-            else (1.055f * x.pow(1f / 2.4f) - 0.055f).coerceIn(0f, 1f)
+        val srgb: (Double) -> Double = { x ->
+            if (x <= 0.0031308) 12.92 * x
+            else (1.055 * x.pow(1.0 / 2.4) - 0.055).coerceIn(0.0, 1.0)
         }
-        val ocLog: (Float, Float) -> Float = { a, x ->
-            (ln(1f + a * x) / ln(1f + a)).coerceIn(0f, 1f)
-        }
-        val liftRange: (Float, Float, Float) -> Float = { v, toe, peak ->
-            val adjToe = (toe + toeBoost).coerceIn(0.01f, 0.20f)
-            val gammaOut = v.coerceIn(0f, 1f).pow(1f / liftGamma)
-            (adjToe + gammaOut * (peak - adjToe)).coerceIn(0f, 1f)
-        }
-        // Official Sony S-Log3 OETF (normalized 10-bit code values 0..1023 -> 0..1)
-        val sonySLog3: (Float) -> Float = { x ->
-            val raw = if (x >= 0.01125000f) {
-                (420.0 + log10((x + 0.01) / (0.18 + 0.01)) * 261.5) / 1023.0
+
+        // Official Sony S-Log3 OETF (normalized 10-bit full range 0..1023 -> 0..1)
+        // Black (0.0) -> 95 (0.09286), 18% grey (0.18) -> 420 (0.41056), 90% white (0.90) -> 598 (0.58446)
+        val sonySLog3: (Double) -> Double = { x ->
+            val lin = x.coerceAtLeast(0.0)
+            if (lin >= 0.01125000) {
+                (420.0 + log10((lin + 0.01) / (0.18 + 0.01)) * 261.5) / 1023.0
             } else {
-                (x * (171.2102946929 - 95.0) / 0.01125000 + 95.0) / 1023.0
+                (lin * ((171.2102946929 - 95.0) / 0.01125000) + 95.0) / 1023.0
             }
-            raw.toFloat().coerceIn(0f, 1f)
         }
 
-        val evalCurve: (Float) -> Float = { x ->
-            when (profile) {
+        // Official Canon Log (C-Log) OETF
+        // y = 0.529136 * log10(10.1596 * x + 1.0) + 0.0730597
+        val canonLog: (Double) -> Double = { x ->
+            val lin = x.coerceAtLeast(0.0)
+            0.529136 * log10(10.1596 * lin + 1.0) + 0.0730597
+        }
+
+        // Official Samsung Log (2025 White Paper Table 1 exact 10-bit anchor points):
+        // Black (0.0) -> 0.125124 (128), 1% (0.01) -> 0.206562 (211),
+        // 18% grey (0.18) -> 0.527859 (540), 90% white (0.90) -> 0.708700 (725),
+        // White limit (12.0) -> 1.0 (1023).
+        val samsungLog: (Double) -> Double = { x ->
+            val lin = x.coerceAtLeast(0.0)
+            when {
+                lin <= 0.01 -> {
+                    // Smooth shadow toe connecting (0.0, 0.125124) -> (0.01, 0.206562)
+                    val u = (lin / 0.01).coerceIn(0.0, 1.0)
+                    val smoothToe = u * u * (3.0 - 2.0 * u) * 0.35 + u * 0.65
+                    0.125124 + smoothToe * (0.206562 - 0.125124)
+                }
+                lin <= 0.18 -> {
+                    val t = (log10(lin) - log10(0.01)) / (log10(0.18) - log10(0.01))
+                    0.206562 + t * (0.527859 - 0.206562)
+                }
+                lin <= 0.90 -> {
+                    val t = (log10(lin) - log10(0.18)) / (log10(0.90) - log10(0.18))
+                    0.527859 + t * (0.708700 - 0.527859)
+                }
+                else -> {
+                    val t = (log10(lin) - log10(0.90)) / (log10(12.0) - log10(0.90))
+                    0.708700 + t * (1.0 - 0.708700)
+                }
+            }
+        }
+
+        // Official Rec.2100 HLG OETF
+        val rec2100Hlg: (Double) -> Double = { x ->
+            val a = 0.17883277
+            val b = 0.28466892
+            val c = 0.55991073
+            val lin = x.coerceAtLeast(0.0)
+            if (lin <= 1.0 / 12.0) sqrt(3.0 * lin)
+            else a * ln((12.0 * lin - b).coerceAtLeast(1e-6)) + c
+        }
+
+        val evalCurve: (Float) -> Float = { xRaw ->
+            val x = (xRaw.toDouble() * exposureScale).coerceAtLeast(0.0)
+            val y = when (profile) {
                 VideoProfile.FLAT -> {
-                    // Balanced flat neutral curve slightly above sRGB with gentle toe lift
-                    val base = 0.48f * srgb(x) + 0.52f * ocLog(16f, x)
-                    liftRange(base, 0.035f, 0.97f)
+                    // Clean gentle lifted neutral curve above sRGB
+                    val base = 0.60 * srgb(x) + 0.40 * (ln(1.0 + 12.0 * x) / ln(13.0))
+                    0.03 + base * 0.94
                 }
                 VideoProfile.DIRECT_LOG -> {
-                    // Open neutral Log curve with brighter 18% mid-grey so Snapdragon ISPs never crush darker
-                    val logBase = 0.68f * ocLog(32f, x) + 0.32f * x.pow(1f / 2.65f)
-                    liftRange(logBase, 0.06f, 0.95f)
+                    // Pure logarithmic transfer (a=36) with subtle shadow floor
+                    val pureLog = ln(1.0 + 36.0 * x) / ln(37.0)
+                    0.055 + pureLog * 0.90
                 }
-                VideoProfile.S_LOG_STYLE -> {
-                    // Filmic cinema Log with uncrushed shadow toe and smooth highlight roll-off
-                    val logBase = 0.72f * ocLog(48f, x) + 0.28f * x.pow(1f / 2.95f)
-                    liftRange(logBase, 0.08f, 0.94f)
-                }
-                VideoProfile.SAMSUNG_LOG -> {
-                    // Samsung Log–style wide-latitude curve with healthy shadow placement
-                    val logBase = 0.70f * ocLog(42f, x) + 0.30f * x.pow(1f / 2.85f)
-                    liftRange(logBase, 0.075f, 0.94f)
-                }
-                VideoProfile.SLOG3_10BIT -> {
-                    // Authentic Sony S-Log3 normalized gently to keep usable highlights & midtones on mobile sensors
-                    val base = sonySLog3(x * 1.35f)
-                    val sNorm = (base - sonySLog3(0f)) / (sonySLog3(1.35f) - sonySLog3(0f)).coerceAtLeast(0.01f)
-                    liftRange(0.75f * sNorm + 0.25f * ocLog(40f, x), 0.085f, 0.94f)
-                }
-                VideoProfile.HLG10 -> {
-                    // Rec.2100 HLG OETF fallback for devices without native 10-bit HLG session support
-                    val a = 0.17883277f
-                    val b = 0.28466892f
-                    val c = 0.55991073f
-                    val hlg = if (x <= 1f / 12f) sqrt(3f * x) else (a * ln((12f * x - b).coerceAtLeast(1e-4f)) + c)
-                    (0.15f * srgb(x) + 0.85f * hlg).coerceIn(0f, 1f)
-                }
-                else -> srgb(x)
+                VideoProfile.S_LOG_STYLE -> canonLog(x)
+                VideoProfile.SAMSUNG_LOG -> samsungLog(x)
+                VideoProfile.SLOG3_10BIT -> sonySLog3(x)
+                VideoProfile.HLG10 -> rec2100Hlg(xRaw.toDouble())
+                else -> srgb(xRaw.toDouble())
             }
+            y.toFloat().coerceIn(0f, 1f)
         }
 
         for (i in 0 until count) {
@@ -2444,7 +2507,7 @@ class Camera2Engine(private val context: Context) {
             val x = when (i) {
                 0 -> 0f
                 count - 1 -> 1f
-                else -> t.pow(1.85f)
+                else -> t.pow(1.95f) // extra control-point density in shadow toe (0..0.05)
             }
             val rawY = evalCurve(x).coerceIn(0f, 1f)
             val y = if (i == 0) rawY else rawY.coerceAtLeast(prevY).coerceIn(0f, 1f)

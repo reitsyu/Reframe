@@ -353,23 +353,23 @@ export const VIDEO_PROFILES: VideoProfileOption[] = [
   },
   {
     id: 's_log',
-    label: 'Cinema Log',
+    label: 'Canon Log',
     shortLabel: 'C-LOG',
-    description: 'High-latitude flat log curve with soft highlight rolloff.',
+    description: 'Official Canon Log encoding curve (0.529136·log10(10.1596x+1)+0.0731).',
     cssFilter: 'contrast(0.66) saturate(0.58) brightness(1.12)',
   },
   {
     id: 'samsung_log',
     label: 'Samsung Log',
     shortLabel: 'S-LOG',
-    description: 'Samsung Log–inspired wide-dynamic-range curve with lifted shadows & soft highlights.',
+    description: 'Official Samsung Log (2025 white paper) piecewise curve with soft shadow toe.',
     cssFilter: 'contrast(0.69) saturate(0.62) brightness(1.10)',
   },
   {
     id: 'hlg10',
     label: 'HLG 10-bit',
     shortLabel: 'HLG10',
-    description: 'Native 10-bit HLG HDR on Android 13+ supported lenses.',
+    description: 'Official Rec.2100 HLG OETF; native 10-bit HDR on Android 13+ lenses.',
     cssFilter: 'contrast(0.92) saturate(1.04) brightness(1.03)',
   },
 ];

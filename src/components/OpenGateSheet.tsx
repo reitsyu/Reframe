@@ -74,7 +74,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
 
   const handleExportPreset = () => {
     const payload = JSON.stringify(
-      { app: 'Reframe', schemaVersion: 3, appVersion: '0.4.67', settings },
+      { app: 'Reframe', schemaVersion: 3, appVersion: '0.4.71', settings },
       null,
       2,
     );
@@ -141,6 +141,8 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
             CLOG: 's_log',
             SAMSUNG_LOG: 'samsung_log',
             SLOG: 'samsung_log',
+            SLOG3_10BIT: 's_log',
+            SLOG3: 's_log',
             HLG10: 'hlg10',
           };
           if (map[profileRaw]) patch.videoProfile = map[profileRaw];
@@ -236,7 +238,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
             <h2 className="text-[18px] font-semibold tracking-[-0.01em] text-white">
               {showInfo ? 'Camera diagnostics' : 'Settings'}
             </h2>
-            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.67</span>
+            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.71</span>
           </div>
           <button
             type="button"
@@ -1031,25 +1033,21 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 </div>
               </AccordionSection>
 
-              {/* What's new v0.4.67 */}
+              {/* What's new v0.4.71 */}
               <AccordionSection
                 title="What's new"
                 subtitle="Highlights in this release"
-                value="v0.4.67"
+                value="v0.4.71"
                 open={Boolean(openSections.gen_changelog)}
                 onToggle={() => toggleSection('gen_changelog')}
               >
                 <ul className="space-y-1.5 text-[12px] text-white/65 leading-snug">
-                  <li>Added Sony S-Log3 10-bit profile and a Log lift / brightness slider to tune flatness per device.</li>
-                  <li>Fixed Photo-to-Video viewfinder stretch, removed stale frozen frames on lens switches, and smoothed Video zoom.</li>
-                  <li>Fixed zoom arc dragging getting stuck when crossing between 1× and 0.6× lenses.</li>
-                  <li>Improved Auto exposure accuracy by disabling vendor Auto-Night brightening boosts.</li>
-                  <li>Fixed built-in Gallery detection and filtered out scanner and office apps like CamScanner &amp; OnlyOffice.</li>
-                  <li>Added live recording MB size, post-capture file sizes, and remaining storage duration / shot count.</li>
-                  <li>Added Vocal clarity mic tuning and Lock WB &amp; exposure while recording in Video settings.</li>
-                  <li>Unified Camera2 ISP Processing in General with plain-English notes and removed the quick Look preset bar.</li>
-                  <li>Upgraded tactile haptics for HyperOS/MIUI, rotated all top-bar badges, and collapsed settings cards by default.</li>
-                  <li>Improved front camera wide face detection on single-sensor selfie lenses and reduced idle battery usage.</li>
+                  <li>Fixed 0.5× ultra-wide session failure on devices like Redmi Note 12 4G by preferring standalone camera IDs with automatic fallback.</li>
+                  <li>Fixed autofocus getting stuck after switching from 5× zoom back to 1× by resetting AF triggers and metering regions.</li>
+                  <li>Added live Focus Peaking (with optional Auto peaking in manual focus) and Sensor Clipping zebras for highlights and shadows.</li>
+                  <li>Updated Sony S-Log3, Samsung Log (2025 white paper), and Canon Log curves to match official published transfer functions.</li>
+                  <li>Added Peak and Clip quick toggles right inside the viewfinder tools overlay.</li>
+                  <li>Added @brohauzan to Special thanks for Redmi Note 12 4G lens and manual focus feedback.</li>
                 </ul>
               </AccordionSection>
 
@@ -1084,6 +1082,14 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                     </div>
                     <div className="text-[11px] text-white/60">
                       Storage &amp; file size feedback
+                    </div>
+                  </div>
+                  <div className="rounded-[10px] bg-[#222229] px-3.5 py-2.5">
+                    <div className="font-mono text-[13px] font-semibold text-[var(--accent)]">
+                      @brohauzan
+                    </div>
+                    <div className="text-[11px] text-white/60">
+                      Testing, Redmi Note 12 4G lens &amp; manual focus feedback
                     </div>
                   </div>
                 </div>

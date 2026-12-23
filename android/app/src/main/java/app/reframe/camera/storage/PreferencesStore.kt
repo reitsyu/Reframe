@@ -23,6 +23,9 @@ data class PersistedAppState(
     val gridMode: GridMode,
     val showHistogram: Boolean,
     val showLevel: Boolean,
+    val showFocusPeaking: Boolean = false,
+    val showClippingZebras: Boolean = false,
+    val autoPeakingInMf: Boolean = true,
     val animationsEnabled: Boolean,
     val showProBarInPhoto: Boolean,
     val volumeShutterEnabled: Boolean,
@@ -98,6 +101,9 @@ class PreferencesStore(context: Context) {
                 gridMode = grid,
                 showHistogram = prefs.getBoolean("show_histogram", false),
                 showLevel = prefs.getBoolean("show_level", false),
+                showFocusPeaking = prefs.getBoolean("show_focus_peaking", false),
+                showClippingZebras = prefs.getBoolean("show_clipping_zebras", false),
+                autoPeakingInMf = prefs.getBoolean("auto_peaking_mf", true),
                 animationsEnabled = prefs.getBoolean("animations_enabled", true),
                 showProBarInPhoto = prefs.getBoolean("show_pro_bar_photo", true),
                 volumeShutterEnabled = prefs.getBoolean("volume_shutter", true),
@@ -124,6 +130,9 @@ class PreferencesStore(context: Context) {
                 .putString("grid_mode", state.gridMode.name)
                 .putBoolean("show_histogram", state.showHistogram)
                 .putBoolean("show_level", state.showLevel)
+                .putBoolean("show_focus_peaking", state.showFocusPeaking)
+                .putBoolean("show_clipping_zebras", state.showClippingZebras)
+                .putBoolean("auto_peaking_mf", state.autoPeakingInMf)
                 .putBoolean("animations_enabled", state.animationsEnabled)
                 .putBoolean("show_pro_bar_photo", state.showProBarInPhoto)
                 .putBoolean("volume_shutter", state.volumeShutterEnabled)
@@ -178,13 +187,16 @@ class PreferencesStore(context: Context) {
         return JSONObject().apply {
             put("app", "Reframe")
             put("schemaVersion", 3)
-            put("appVersion", "0.4.7")
+            put("appVersion", "0.4.71")
             put("mode", state.mode.name)
             put("preset", state.preset.name)
             put("frame_guide", state.frameGuide.name)
             put("grid_mode", state.gridMode.name)
             put("show_histogram", state.showHistogram)
             put("show_level", state.showLevel)
+            put("show_focus_peaking", state.showFocusPeaking)
+            put("show_clipping_zebras", state.showClippingZebras)
+            put("auto_peaking_mf", state.autoPeakingInMf)
             put("animations_enabled", state.animationsEnabled)
             put("show_pro_bar_photo", state.showProBarInPhoto)
             put("volume_shutter", state.volumeShutterEnabled)
@@ -345,6 +357,9 @@ class PreferencesStore(context: Context) {
                 gridMode = parseGridMode(optStringAny(root, expObj, "grid_mode", "gridMode", "gridOverlay"), fallback.gridMode),
                 showHistogram = optBoolAny(root, expObj, fallback.showHistogram, "show_histogram", "showHistogram"),
                 showLevel = optBoolAny(root, expObj, fallback.showLevel, "show_level", "showLevel", "horizonLevel"),
+                showFocusPeaking = optBoolAny(root, expObj, fallback.showFocusPeaking, "show_focus_peaking", "showFocusPeaking", "peaking"),
+                showClippingZebras = optBoolAny(root, expObj, fallback.showClippingZebras, "show_clipping_zebras", "showClippingZebras", "zebras"),
+                autoPeakingInMf = optBoolAny(root, expObj, fallback.autoPeakingInMf, "auto_peaking_mf", "autoPeakingInMf"),
                 animationsEnabled = optBoolAny(root, expObj, fallback.animationsEnabled, "animations_enabled", "animationsEnabled"),
                 showProBarInPhoto = optBoolAny(root, expObj, fallback.showProBarInPhoto, "show_pro_bar_photo", "showProBarInPhoto"),
                 volumeShutterEnabled = optBoolAny(root, expObj, fallback.volumeShutterEnabled, "volume_shutter", "volumeShutterEnabled"),
@@ -373,6 +388,9 @@ class PreferencesStore(context: Context) {
         gridMode = GridMode.THIRDS,
         showHistogram = false,
         showLevel = false,
+        showFocusPeaking = false,
+        showClippingZebras = false,
+        autoPeakingInMf = true,
         animationsEnabled = true,
         showProBarInPhoto = true,
         volumeShutterEnabled = true,

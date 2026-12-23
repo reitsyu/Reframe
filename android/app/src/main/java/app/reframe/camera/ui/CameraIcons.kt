@@ -434,3 +434,51 @@ fun LookIcon(modifier: Modifier, color: Color) {
         drawCircle(color, radius = w * 0.21f, center = Offset(w * 0.66f, h * 0.63f), style = Stroke(width = s))
     }
 }
+
+@Composable
+fun PeakingIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.085f
+        // Corner focus brackets
+        drawLine(color, Offset(w * 0.14f, h * 0.34f), Offset(w * 0.14f, h * 0.14f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.14f, h * 0.14f), Offset(w * 0.34f, h * 0.14f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.66f, h * 0.14f), Offset(w * 0.86f, h * 0.14f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.86f, h * 0.14f), Offset(w * 0.86f, h * 0.34f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.14f, h * 0.66f), Offset(w * 0.14f, h * 0.86f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.14f, h * 0.86f), Offset(w * 0.34f, h * 0.86f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.66f, h * 0.86f), Offset(w * 0.86f, h * 0.86f), s, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.86f, h * 0.86f), Offset(w * 0.86f, h * 0.66f), s, StrokeCap.Round)
+        // Sharp peak waveform inside
+        val peak = Path().apply {
+            moveTo(w * 0.24f, h * 0.62f)
+            lineTo(w * 0.38f, h * 0.62f)
+            lineTo(w * 0.50f, h * 0.28f)
+            lineTo(w * 0.62f, h * 0.62f)
+            lineTo(w * 0.76f, h * 0.62f)
+        }
+        drawPath(peak, color, style = Stroke(width = s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
+fun ClippingIcon(modifier: Modifier, color: Color) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = w * 0.08f
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.14f, h * 0.18f),
+            size = Size(w * 0.72f, h * 0.64f),
+            cornerRadius = CornerRadius(w * 0.09f, w * 0.09f),
+            style = Stroke(width = s)
+        )
+        // Diagonal zebra stripes across viewfinder frame
+        drawLine(color, Offset(w * 0.20f, h * 0.50f), Offset(w * 0.48f, h * 0.20f), s * 0.85f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.24f, h * 0.78f), Offset(w * 0.76f, h * 0.22f), s * 0.85f, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.52f, h * 0.80f), Offset(w * 0.80f, h * 0.50f), s * 0.85f, StrokeCap.Round)
+    }
+}
+
