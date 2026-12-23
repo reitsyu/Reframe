@@ -14,3 +14,7 @@ android/build/
 *.apk
 *.aab
 *.iml
+.aistudio/
+public/assets/aistudio/
+job-logs*.txt
+
