@@ -381,11 +381,11 @@ class Camera2Engine(private val context: Context) {
     var evRange: Range<Int> = Range(-6, 6)
         private set
     var evStep: Float = 1f / 3f
+        private set
     // Auto mode in dim rooms: hold back 2/3 EV so the scene is not forced bright
     @Volatile
     private var dimSceneBias = false
     private fun dimBiasSteps(): Int = if (dimSceneBias) -((2f / 3f) / evStep).roundToInt() else 0
-        private set
     var minFocusDistance: Float = 0f
         private set
 
@@ -1971,20 +1971,21 @@ class Camera2Engine(private val context: Context) {
             // Sample live metered ISO / Shutter / Focus so Auto->Manual and priority modes stay seamless
             if (now - lastAutoTelemetryMs >= 200L) {
                 lastAutoTelemetryMs = now
-                // Hysteresis (on at ISO 1200, off below 500) stops the brightness from pumping
-                val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
-                val dim = if (dimSceneBias) iso >= 500 else iso >= 1200
-                val ev = request.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)
-                if (iso > 0 && ev != null && dim != dimSceneBias &&
-                    request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) {
-                    val oldBias = dimBiasSteps()
-                    dimSceneBias = dim
-                    previewRequestBuilder?.let { b ->
-                        safeSet(b, CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
-                            (ev - oldBias + dimBiasSteps()).coerceIn(evRange.lower, evRange.upper))
-                        try { session.setRepeatingRequest(b.build(), this, backgroundHandler) } catch (_: Throwable) {}
+                try {
+                    // Hysteresis (on at ISO 1200, off below 500) stops the brightness from pumping
+                    val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+                    val dim = if (dimSceneBias) iso >= 500 else iso >= 1200
+                    val ev = request.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)
+                    if (iso > 0 && ev != null && dim != dimSceneBias &&
+                        request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) {
+                        val oldBias = dimBiasSteps()
+                        dimSceneBias = dim
+                        previewRequestBuilder?.let { b ->
+                            safeSet(b, CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                                (ev - oldBias + dimBiasSteps()).coerceIn(evRange.lower, evRange.upper))
+                            try { session.setRepeatingRequest(b.build(), this, backgroundHandler) } catch (_: Throwable) {}
+                        }
                     }
-                }
                     result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (it > 0) lastAutoIso = it }
                     result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (it > 0L) lastAutoExposureNs = it }
                     if (minFocusDistance > 0.01f) {
