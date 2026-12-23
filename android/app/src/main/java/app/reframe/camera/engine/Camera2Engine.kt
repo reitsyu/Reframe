@@ -92,9 +92,9 @@ enum class VideoProfile(
     val description: String
 ) {
     STANDARD("standard", "Standard 709", "709", "Native Rec.709 ISP curve ready to share straight away."),
-    FLAT("flat", "Flat Neutral", "FLAT", "Gently lifted neutral curve for light grading."),
-    DIRECT_LOG("direct_log", "DirectLog", "LOG", "Clean logarithmic curve with balanced midtones for grading."),
-    S_LOG_STYLE("s_log", "Canon Log", "C-LOG", "Official Canon Log encoding curve (0.529136·log10(10.1596x+1)+0.0731)."),
+    FLAT("flat", "Flat Neutral", "FLAT", "Lifted neutral curve with open shadows for light grading."),
+    DIRECT_LOG("direct_log", "DirectLog", "LOG", "Balanced flat logarithmic curve tuned to match S-Log3 brightness."),
+    S_LOG_STYLE("s_log", "Canon Log", "C-LOG", "Canon Log–inspired curve with lifted black floor (128/1023) & open midtones."),
     SAMSUNG_LOG("samsung_log", "Samsung Log", "S-LOG", "Official Samsung Log (2025 white paper) piecewise curve with soft shadow toe."),
     SLOG3_10BIT("slog3_10bit", "Sony S-Log3", "S-LOG3", "Official Sony S-Log3 OETF (black 95, 18% grey 420 / 1023); 10-bit when supported."),
     HLG10("hlg10", "HLG 10-bit", "HLG10", "Official Rec.2100 HLG OETF; native 10-bit HDR on Android 13+ lenses.")
@@ -321,6 +321,12 @@ class Camera2Engine(private val context: Context) {
     private var activeMeteringRegions: Array<MeteringRectangle>? = null
     private val clearMeteringRegions: Array<MeteringRectangle> =
         arrayOf(MeteringRectangle(0, 0, 0, 0, 0))
+    @Volatile
+    private var availableAfModes: IntArray = IntArray(0)
+    @Volatile
+    private var maxAfRegions: Int = 0
+    @Volatile
+    private var maxAeRegions: Int = 0
 
     fun setRecordLock(locked: Boolean) {
         recordLock = locked
@@ -546,12 +552,22 @@ class Camera2Engine(private val context: Context) {
         val allFound = standaloneList + physicalFallback
         val backCandidates = allFound.filter { it.facing == CameraCharacteristics.LENS_FACING_BACK }
 
-        // Determine main back lens (21..32mm eq with highest still resolution, preferring official non-probed)
+        // Determine main back lens (21..32mm eq, strongly preferring official standalone AF sensors with highest resolution)
         val mainBack = backCandidates
             .filter { it.eq35mm in 21..32 }
-            .sortedWith(compareBy<DetectedLens> { it.physicalCameraId != null }.thenBy { it.isProbed })
+            .sortedWith(
+                compareBy<DetectedLens> { it.physicalCameraId != null }
+                    .thenBy { it.isProbed }
+                    .thenByDescending { it.supportsManualFocus }
+                    .thenByDescending { it.maxOpenGateSize.width * it.maxOpenGateSize.height }
+            )
             .firstOrNull()
-            ?: backCandidates.minByOrNull { abs(it.eq35mm - 25) }
+            ?: backCandidates
+                .sortedWith(
+                    compareByDescending<DetectedLens> { it.supportsManualFocus }
+                        .thenBy { abs(it.eq35mm - 25) }
+                )
+                .firstOrNull()
         val mainEq = (mainBack?.eq35mm ?: 25).toFloat().coerceAtLeast(18f)
 
         fun labelBack(lens: DetectedLens): DetectedLens {
@@ -574,16 +590,24 @@ class Camera2Engine(private val context: Context) {
             else it.copy(opticalMult = 1f, zoomLabel = "F")
         }
 
-        // Prefer standalone camera IDs over logical physical sub-cameras (fixes Redmi Note 12 4G ID 4:2 failing while ID 2 works)
+        // Prefer standalone AF camera IDs over physical sub-cameras and fixed-focus macro IDs
+        // (fixes Redmi Note 12 4G ID 4:2 session failures AND ID 3 24mm FF macro hijacking 1x/2x/5x from ID 0 AF main!)
         val orderedBack = backCandidates.sortedWith(
             compareBy<DetectedLens> { it.physicalCameraId != null }
                 .thenBy { it.isProbed }
+                .thenByDescending { it.supportsManualFocus }
                 .thenByDescending { it.minZoom < 0.8f }
                 .thenByDescending { it.maxOpenGateSize.width * it.maxOpenGateSize.height }
         )
 
         val uniqueBack = mutableListOf<DetectedLens>()
+        val hasAfMainRange = orderedBack.any { it.eq35mm in 19..34 && it.supportsManualFocus }
         for (lens in orderedBack) {
+            // Skip fixed-focus macro/aux lenses in the main focal range when a true autofocus main lens exists
+            // (still visible and selectable in Settings -> Camera diagnostics)
+            if (hasAfMainRange && !lens.supportsManualFocus && lens.eq35mm in 19..34 && lens.minZoom >= 0.85f) {
+                continue
+            }
             // Only skip true duplicates within 2mm IF they share the same physical/standalone tier
             val dup = uniqueBack.any { existing ->
                 abs(existing.eq35mm - lens.eq35mm) <= 2 &&
@@ -979,6 +1003,9 @@ class Camera2Engine(private val context: Context) {
         val rawStep = safeCharGet(chars, CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 3f)
         evStep = if (rawStep > 0.001f) rawStep else (1f / 3f)
         minFocusDistance = safeCharGet(chars, CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        availableAfModes = safeCharGet(chars, CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
+        maxAfRegions = safeCharGet(chars, CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+        maxAeRegions = safeCharGet(chars, CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
         maxToneMapCurvePoints = (safeCharGet(chars, CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 32).coerceIn(16, 64)
 
         val optimalPreview = pickOptimalPreviewSize(lens, activeAspect)
@@ -1900,16 +1927,23 @@ class Camera2Engine(private val context: Context) {
 
         val effectiveState = exposure.copy(aeLocked = lock, afLocked = lock)
         applyManualControls(builder, effectiveState, mode, lens)
-        safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, regions)
-        safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, regions)
-        safeSet(
-            builder,
-            CaptureRequest.CONTROL_AF_MODE,
-            if (lock) CaptureRequest.CONTROL_AF_MODE_AUTO
+        if (maxAfRegions > 0 && lens.supportsManualFocus) {
+            safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, regions)
+        }
+        if (maxAeRegions > 0) {
+            safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, regions)
+        }
+        val desiredAf = resolveBestAfMode(
+            preferred = if (lock) CaptureRequest.CONTROL_AF_MODE_AUTO
             else if (mode == ReframeMode.VIDEO) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
             else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
         )
-        safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+        if (desiredAf != null) {
+            safeSet(builder, CaptureRequest.CONTROL_AF_MODE, desiredAf)
+        }
+        if (lens.supportsManualFocus) {
+            safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+        }
 
         try {
             session.capture(builder.build(), null, backgroundHandler)
@@ -1919,6 +1953,19 @@ class Camera2Engine(private val context: Context) {
         } catch (_: Throwable) {
             // ignore
         }
+    }
+
+    private fun resolveBestAfMode(preferred: Int): Int? {
+        val modes = availableAfModes
+        if (modes.isEmpty()) return preferred
+        if (preferred in modes) return preferred
+        val fallbacks = listOf(
+            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+            CaptureRequest.CONTROL_AF_MODE_AUTO,
+            CaptureRequest.CONTROL_AF_MODE_OFF
+        )
+        return fallbacks.firstOrNull { it in modes }
     }
 
     /**
@@ -1932,9 +1979,11 @@ class Camera2Engine(private val context: Context) {
         activeMeteringRegions = null
         val unlocked = exposure.copy(afLocked = false, aeLocked = false)
         try {
-            safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
-            safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
-            safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
+            if (lens.supportsManualFocus) {
+                safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            }
+            if (maxAfRegions > 0) safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
+            if (maxAeRegions > 0) safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
             session.capture(builder.build(), null, backgroundHandler)
             safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             applyManualControls(builder, unlocked, mode, lens)
@@ -1949,12 +1998,14 @@ class Camera2Engine(private val context: Context) {
         val session = captureSession ?: return
         activeMeteringRegions = null
         val unlocked = exposure.copy(aeLocked = false, afLocked = false)
-        safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+        if (lens.supportsManualFocus) {
+            safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+        }
         try {
             session.capture(builder.build(), null, backgroundHandler)
             safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-            safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
-            safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
+            if (maxAfRegions > 0) safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
+            if (maxAeRegions > 0) safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
             applyManualControls(builder, unlocked, mode, lens)
             session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
         } catch (_: Throwable) {
@@ -1977,13 +2028,15 @@ class Camera2Engine(private val context: Context) {
             afLocked = false
         )
         try {
-            safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            if (lens.supportsManualFocus) {
+                safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            }
             safeSet(builder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_CANCEL)
             session.capture(builder.build(), null, backgroundHandler)
             safeSet(builder, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             safeSet(builder, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE)
-            safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
-            safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
+            if (maxAfRegions > 0) safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
+            if (maxAeRegions > 0) safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
             safeSet(builder, CaptureRequest.CONTROL_AWB_LOCK, false)
             applyManualControls(builder, autoState, mode, lens)
             session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
@@ -2293,25 +2346,34 @@ class Camera2Engine(private val context: Context) {
                 val diopters = (1f - state.focusDistanceNormalized.coerceIn(0f, 1f)) * minFocusDistance
                 safeSet(builder, CaptureRequest.LENS_FOCUS_DISTANCE, diopters)
             }
-            state.afLocked -> {
-                safeSet(builder, CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
-                activeMeteringRegions?.let { safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, it) }
+            state.afLocked && lens.supportsManualFocus -> {
+                resolveBestAfMode(CaptureRequest.CONTROL_AF_MODE_AUTO)?.let {
+                    safeSet(builder, CaptureRequest.CONTROL_AF_MODE, it)
+                }
+                if (maxAfRegions > 0) {
+                    activeMeteringRegions?.let { safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, it) }
+                }
             }
             else -> {
-                safeSet(
-                    builder,
-                    CaptureRequest.CONTROL_AF_MODE,
-                    if (mode == ReframeMode.VIDEO)
-                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
-                    else
-                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-                )
+                val preferredAf = if (mode == ReframeMode.VIDEO) {
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                } else {
+                    CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                }
+                resolveBestAfMode(preferredAf)?.let {
+                    safeSet(builder, CaptureRequest.CONTROL_AF_MODE, it)
+                }
                 val activeRegions = activeMeteringRegions
                 if (activeRegions == null) {
-                    safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
-                    safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
+                    if (maxAfRegions > 0) safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, clearMeteringRegions)
+                    if (maxAeRegions > 0) safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, clearMeteringRegions)
                 } else {
-                    safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, activeRegions)
+                    if (maxAfRegions > 0 && lens.supportsManualFocus) {
+                        safeSet(builder, CaptureRequest.CONTROL_AF_REGIONS, activeRegions)
+                    }
+                    if (maxAeRegions > 0) {
+                        safeSet(builder, CaptureRequest.CONTROL_AE_REGIONS, activeRegions)
+                    }
                 }
             }
         }
@@ -2435,11 +2497,11 @@ class Camera2Engine(private val context: Context) {
             }
         }
 
-        // Official Canon Log (C-Log) OETF
-        // y = 0.529136 * log10(10.1596 * x + 1.0) + 0.0730597
+        // Canon Log–inspired lifted curve matching Sony S-Log3 / Samsung Log midtone brightness on POCO F7:
+        // Black (0.0) -> 0.125124 (128/1023), 1% -> ~0.163, 18% grey -> ~0.448, 90% white -> ~0.754
         val canonLog: (Double) -> Double = { x ->
             val lin = x.coerceAtLeast(0.0)
-            0.529136 * log10(10.1596 * lin + 1.0) + 0.0730597
+            0.125124 + 0.50 * log10(19.0 * lin + 1.0)
         }
 
         // Official Samsung Log (2025 White Paper Table 1 exact 10-bit anchor points):
@@ -2484,14 +2546,16 @@ class Camera2Engine(private val context: Context) {
             val x = (xRaw.toDouble() * exposureScale).coerceAtLeast(0.0)
             val y = when (profile) {
                 VideoProfile.FLAT -> {
-                    // Clean gentle lifted neutral curve above sRGB
-                    val base = 0.60 * srgb(x) + 0.40 * (ln(1.0 + 12.0 * x) / ln(13.0))
-                    0.03 + base * 0.94
+                    // Lifted neutral curve so shadows stay open across Qualcomm/MediaTek ISPs
+                    // 0.0 -> 0.085, 0.18 -> ~0.508, 0.90 -> ~0.930
+                    val base = 0.52 * srgb(x) + 0.48 * (ln(1.0 + 18.0 * x) / ln(19.0))
+                    0.085 + base * 0.89
                 }
                 VideoProfile.DIRECT_LOG -> {
-                    // Pure logarithmic transfer (a=36) with subtle shadow floor
+                    // Lifted flat log curve matched to Samsung Log / Sony S-Log3 midtone brightness
+                    // 0.0 -> 0.105, 0.01 -> ~0.172, 0.18 -> ~0.529, 0.90 -> ~0.853
                     val pureLog = ln(1.0 + 36.0 * x) / ln(37.0)
-                    0.055 + pureLog * 0.90
+                    0.105 + pureLog * 0.77
                 }
                 VideoProfile.S_LOG_STYLE -> canonLog(x)
                 VideoProfile.SAMSUNG_LOG -> samsungLog(x)

@@ -114,7 +114,16 @@ fun buildZoomStops(
     }
 
     val stops = mutableListOf<ZoomStop>()
-    val mainLens = backLenses.firstOrNull { it.opticalMult in 0.88f..1.16f } ?: backLenses.first()
+    val mainLens = backLenses
+        .filter { it.opticalMult in 0.88f..1.16f }
+        .sortedWith(
+            compareBy<DetectedLens> { it.isProbed }
+                .thenByDescending { it.supportsManualFocus }
+                .thenBy { abs(it.opticalMult - 1f) }
+        )
+        .firstOrNull()
+        ?: backLenses.maxByOrNull { if (it.supportsManualFocus) 1 else 0 }
+        ?: backLenses.first()
     val logicalCoversUw = mainLens.minZoom < 0.85f
     val ultraWide = backLenses.firstOrNull { it.opticalMult < 0.78f }
 
@@ -282,7 +291,16 @@ fun ZoomControlDeck(
             }
         } else {
             val back = latestBack
-            val main = back.firstOrNull { it.opticalMult in 0.88f..1.16f } ?: currLens
+            val main = back
+                .filter { it.opticalMult in 0.88f..1.16f }
+                .sortedWith(
+                    compareBy<DetectedLens> { it.isProbed }
+                        .thenByDescending { it.supportsManualFocus }
+                        .thenBy { abs(it.opticalMult - 1f) }
+                )
+                .firstOrNull()
+                ?: back.firstOrNull { it.supportsManualFocus }
+                ?: currLens
             val uw = back.firstOrNull { it.opticalMult < 0.78f }
             val tele = back.filter { it.opticalMult >= 1.7f }.maxByOrNull {
                 if (clamped >= it.opticalMult * 0.98f) it.opticalMult else 0f

@@ -74,7 +74,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
 
   const handleExportPreset = () => {
     const payload = JSON.stringify(
-      { app: 'Reframe', schemaVersion: 3, appVersion: '0.4.71', settings },
+      { app: 'Reframe', schemaVersion: 3, appVersion: '0.4.72', settings },
       null,
       2,
     );
@@ -238,7 +238,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
             <h2 className="text-[18px] font-semibold tracking-[-0.01em] text-white">
               {showInfo ? 'Camera diagnostics' : 'Settings'}
             </h2>
-            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.71</span>
+            <span className="font-mono text-[10px] text-white/45">Reframe v0.4.72</span>
           </div>
           <button
             type="button"
@@ -1033,21 +1033,21 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                 </div>
               </AccordionSection>
 
-              {/* What's new v0.4.71 */}
+              {/* What's new v0.4.72 */}
               <AccordionSection
                 title="What's new"
                 subtitle="Highlights in this release"
-                value="v0.4.71"
+                value="v0.4.72"
                 open={Boolean(openSections.gen_changelog)}
                 onToggle={() => toggleSection('gen_changelog')}
               >
                 <ul className="space-y-1.5 text-[12px] text-white/65 leading-snug">
-                  <li>Fixed 0.5× ultra-wide session failure on devices like Redmi Note 12 4G by preferring standalone camera IDs with automatic fallback.</li>
-                  <li>Fixed autofocus getting stuck after switching from 5× zoom back to 1× by resetting AF triggers and metering regions.</li>
-                  <li>Added live Focus Peaking (with optional Auto peaking in manual focus) and Sensor Clipping zebras for highlights and shadows.</li>
-                  <li>Updated Sony S-Log3, Samsung Log (2025 white paper), and Canon Log curves to match official published transfer functions.</li>
-                  <li>Added Peak and Clip quick toggles right inside the viewfinder tools overlay.</li>
-                  <li>Added @brohauzan to Special thanks for Redmi Note 12 4G lens and manual focus feedback.</li>
+                  <li>Fixed autofocus showing FF on Redmi Note 12 4G by preventing fixed-focus macro lenses from replacing the main AF sensor across 1×, 2×, and 5× stops.</li>
+                  <li>Added hardware capability checks for Camera2 AF modes and metering regions so focus stays reliable across devices.</li>
+                  <li>Lifted Flat, DirectLog, and Canon Log curves to match Sony S-Log3 and Samsung Log brightness on POCO F7.</li>
+                  <li>Upgraded Focus Peaking (240px adaptive Sobel + Laplacian) and replaced low-res clipping blocks with crisp native-resolution diagonal zebra stripes.</li>
+                  <li>Fixed landscape recording pill clipping by floating the rotated REC badge cleanly along the viewfinder edge and rotating Quick Tools tiles.</li>
+                  <li>Optimized battery and UI smoothness by eliminating disk writes during zoom animations and reusing overlay bitmap buffers.</li>
                 </ul>
               </AccordionSection>
 
@@ -1089,7 +1089,7 @@ export function OpenGateSheet({ settings, onUpdate, onClose }: OpenGateSheetProp
                       @brohauzan
                     </div>
                     <div className="text-[11px] text-white/60">
-                      Testing, Redmi Note 12 4G lens &amp; manual focus feedback
+                      Hardware tester · Redmi Note 12 4G lens/AF debugging, Focus Peaking &amp; Clipping ideas
                     </div>
                   </div>
                 </div>

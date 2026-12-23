@@ -266,7 +266,7 @@ fun SettingsSheet(
                     )
                 )
                 BasicText(
-                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.71",
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.72",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
                         fontFamily = FontFamily.Monospace,
@@ -1493,19 +1493,19 @@ fun SettingsSheet(
                             kind = BadgeKind.SPARK,
                             title = "What's new",
                             subtitle = "Highlights in this release",
-                            value = "v0.4.71",
+                            value = "v0.4.72",
                             expanded = expandedCards["gen_changelog"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,
                             onToggle = { toggleCard("gen_changelog") }
                         ) {
                             listOf(
-                                "Fixed 0.5× ultra-wide session failure on devices like Redmi Note 12 4G by preferring standalone camera IDs with automatic fallback",
-                                "Fixed autofocus getting stuck after switching from 5× zoom back to 1× by resetting AF triggers and metering regions",
-                                "Added live Focus Peaking (with optional Auto peaking in manual focus) and Sensor Clipping zebras for highlights and shadows",
-                                "Updated Sony S-Log3, Samsung Log (2025 white paper), and Canon Log curves to match official published transfer functions",
-                                "Added Peak and Clip quick toggles right inside the viewfinder tools overlay",
-                                "Added @brohauzan to Special thanks for Redmi Note 12 4G lens and manual focus feedback"
+                                "Fixed autofocus showing FF on Redmi Note 12 4G by preventing fixed-focus macro lenses from replacing the main AF sensor across 1×, 2×, and 5× stops",
+                                "Added hardware capability checks for Camera2 AF modes and metering regions so focus stays reliable across devices",
+                                "Lifted Flat, DirectLog, and Canon Log curves to match Sony S-Log3 and Samsung Log brightness on POCO F7",
+                                "Upgraded Focus Peaking (240px adaptive Sobel + Laplacian) and replaced low-res clipping blocks with crisp native-resolution diagonal zebra stripes",
+                                "Fixed landscape recording pill clipping by floating the rotated REC badge cleanly along the viewfinder edge and rotating Quick Tools tiles",
+                                "Optimized battery and UI smoothness by eliminating disk writes during zoom animations and reusing overlay bitmap buffers"
                             ).forEach { note ->
                                 Row(
                                     modifier = Modifier.padding(vertical = 3.dp),
@@ -1541,7 +1541,7 @@ fun SettingsSheet(
                                 "@rdnmgh" to "Developer · Core app & Camera2 engine",
                                 "@lezexlied" to "Testing, photo comparisons & feedback",
                                 "@aarrcz" to "Storage & file size feedback",
-                                "@brohauzan" to "Testing, Redmi Note 12 4G lens & manual focus feedback"
+                                "@brohauzan" to "Hardware tester · Redmi Note 12 4G lens/AF debugging, Focus Peaking & Clipping ideas"
                             ).forEach { (handle, role) ->
                                 Row(
                                     modifier = Modifier

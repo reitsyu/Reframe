@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -525,10 +526,20 @@ private fun ReframeCameraApp(
         val restored = initial.lastLensKey?.let { key ->
             detectedLenses.firstOrNull { it.key == key && !it.isProbed }
         }
+        val bestMainBack = backLenses
+            .filter { abs(it.opticalMult - 1f) < 0.08f }
+            .sortedWith(
+                compareBy<DetectedLens> { it.isProbed }
+                    .thenByDescending { it.supportsManualFocus }
+            )
+            .firstOrNull()
+            ?: backLenses.sortedWith(
+                compareBy<DetectedLens> { it.isProbed }
+                    .thenByDescending { it.supportsManualFocus }
+            ).firstOrNull()
         mutableStateOf(
             restored
-                ?: backLenses.firstOrNull { abs(it.opticalMult - 1f) < 0.08f }
-                ?: backLenses.firstOrNull()
+                ?: bestMainBack
                 ?: frontLens
         )
     }
@@ -653,13 +664,29 @@ private fun ReframeCameraApp(
         }
     }
 
-    // Persist ALL applied settings immediately whenever they change
+    // Debounce & key SharedPreferences persistence strictly on persisted fields so 60fps zoom animations
+    // and focus scrubbing NEVER trigger disk writes!
+    val persistedExposureKey = remember(exposure) {
+        listOf(
+            exposure.iso, exposure.isoAuto, exposure.shutterAngleDeg, exposure.shutterSpeedDenom,
+            exposure.shutterAuto, exposure.fps, exposure.kelvin, exposure.tint, exposure.wbAuto,
+            exposure.manualFocus, exposure.flashMode, exposure.oisEnabled, exposure.audioEnabled,
+            exposure.vocalClarityAudio, exposure.lockWbExposureOnRecord, exposure.videoProfile,
+            exposure.logLift, exposure.videoCodec, exposure.videoBitrateMbps, exposure.photoFormat,
+            exposure.filePrefix, exposure.photoAspect, exposure.selectedPhotoSizeKey,
+            exposure.processingPreset, exposure.noiseReductionMode, exposure.edgeMode,
+            exposure.shadingMode, exposure.distortionMode, exposure.hotPixelMode,
+            exposure.aberrationMode, exposure.colorCorrectionMode, exposure.jpegQuality
+        )
+    }
     LaunchedEffect(
         mode, preset, frameGuide, gridMode, showHistogram, showLevel,
         showFocusPeaking, showClippingZebras, autoPeakingInMf,
         animationsEnabled, showProBarInPhoto, volumeShutterEnabled, keepScreenOn,
-        autoWideSelfie, accentTheme, preferredGalleryPackage, userPickedProfile, selectedLens?.key, exposure
+        autoWideSelfie, accentTheme, preferredGalleryPackage, userPickedProfile,
+        selectedLens?.key, persistedExposureKey
     ) {
+        delay(250L)
         prefs.save(
             PersistedAppState(
                 mode = mode,
@@ -1237,6 +1264,8 @@ private fun ReframeCameraApp(
     val frontFillLightActive = isFrontCamera &&
         (exposure.flashMode == 3 || (shutterFlash && (exposure.flashMode == 1 || exposure.flashMode == 2)))
     val showProBar = activeLens != null && (mode == ReframeMode.RAW || mode == ReframeMode.VIDEO || showProBarInPhoto)
+    val isSideways = physicalOrientationDeg == 90 || physicalOrientationDeg == 270
+    var recordLockOn by remember(isRecording) { mutableStateOf(exposure.lockWbExposureOnRecord) }
 
     // Temporarily boost screen brightness when using front-camera screen fill light
     DisposableEffect(frontFillLightActive) {
@@ -1377,56 +1406,64 @@ private fun ReframeCameraApp(
                     // Expandable Quick Tools Chevron
                     Spacer(modifier = Modifier.size(34.dp))
 
-                    // Right readout: live REC timer + MB OR clickable Format/Profile badge + free storage estimate
-                    // Rotated cleanly with iconRotationDeg so landscape orientation always stays upright!
+                    // Right readout: live REC timer + MB in portrait (in landscape, keep top bar clean with a tiny dot
+                    // and float the rotated pill neatly inside the viewfinder edge so it NEVER clips the status bar!)
                     if (isRecording) {
-                        val mins = recordElapsedSec / 60
-                        val secs = recordElapsedSec % 60
-                        val mbLabel = MediaStorage.formatBytesMb(recordFileSizeBytes)
-                        Row(
-                            modifier = Modifier
-                                .graphicsLayer { rotationZ = iconRotationDeg }
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(ReframeColors.RecordRed)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color.White))
-                            BasicText(
-                                text = String.format("%02d:%02d", mins, secs),
-                                style = TextStyle(
-                                    color = Color.White,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                        if (isSideways) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(ReframeColors.RecordRed)
                             )
-                            if (recordFileSizeBytes > 0L && kotlin.math.abs(kotlin.math.sin(Math.toRadians(iconRotationDeg.toDouble()))) < 0.7) {
+                        } else {
+                            val mins = recordElapsedSec / 60
+                            val secs = recordElapsedSec % 60
+                            val mbLabel = MediaStorage.formatBytesMb(recordFileSizeBytes)
+                            Row(
+                                modifier = Modifier
+                                    .graphicsLayer { rotationZ = iconRotationDeg }
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(ReframeColors.RecordRed)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color.White))
                                 BasicText(
-                                    text = "· $mbLabel",
+                                    text = String.format("%02d:%02d", mins, secs),
                                     style = TextStyle(
-                                        color = Color(0xE0FFFFFF),
+                                        color = Color.White,
                                         fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 )
+                                if (recordFileSizeBytes > 0L) {
+                                    BasicText(
+                                        text = "· $mbLabel",
+                                        style = TextStyle(
+                                            color = Color(0xE0FFFFFF),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    )
+                                }
+                                BasicText(
+                                    text = if (recordLockOn) "LOCKED" else "LOCK",
+                                    style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(Color(if (recordLockOn) 0x66000000 else 0x33FFFFFF))
+                                        .clickable {
+                                            recordLockOn = !recordLockOn
+                                            engine.setRecordLock(recordLockOn)
+                                            ReframeHaptics.tick(context, view)
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
                             }
-                            var lockOn by remember { mutableStateOf(exposure.lockWbExposureOnRecord) }
-                            BasicText(
-                                text = if (lockOn) "LOCKED" else "LOCK",
-                                style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(if (lockOn) 0x66000000 else 0x33FFFFFF))
-                                    .clickable {
-                                        lockOn = !lockOn
-                                        engine.setRecordLock(lockOn)
-                                        ReframeHaptics.tick(context, view)
-                                    }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp)
-                            )
                         }
                     } else {
                         val storageLabel = remember(freeStorageBytes, mode, exposure.videoBitrateMbps, exposure.photoFormat, exposure.jpegQuality, activeLens?.maxOpenGateSize) {
@@ -1827,6 +1864,79 @@ private fun ReframeCameraApp(
                             )
                         }
 
+                        // Landscape floating REC pill anchored cleanly along the viewfinder's physical top edge
+                        // (swaps measured width/height so rotation never clips the status bar or viewfinder controls)
+                        if (isRecording && isSideways) {
+                            val mins = recordElapsedSec / 60
+                            val secs = recordElapsedSec % 60
+                            val mbLabel = MediaStorage.formatBytesMb(recordFileSizeBytes)
+                            val edgeAlign = if (physicalOrientationDeg == 90) Alignment.CenterEnd else Alignment.CenterStart
+                            val targetRot = if (physicalOrientationDeg == 90) -90f else 90f
+                            Box(
+                                modifier = Modifier
+                                    .align(edgeAlign)
+                                    .padding(horizontal = 10.dp)
+                                    .zIndex(5f)
+                                    .layout { measurable, constraints ->
+                                        val placeable = measurable.measure(
+                                            constraints.copy(minWidth = 0, minHeight = 0)
+                                        )
+                                        layout(placeable.height, placeable.width) {
+                                            placeable.placeWithLayer(
+                                                x = (placeable.height - placeable.width) / 2,
+                                                y = (placeable.width - placeable.height) / 2
+                                            ) {
+                                                rotationZ = targetRot
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(ReframeColors.RecordRed)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color.White))
+                                    BasicText(
+                                        text = String.format("%02d:%02d", mins, secs),
+                                        style = TextStyle(
+                                            color = Color.White,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    )
+                                    if (recordFileSizeBytes > 0L) {
+                                        BasicText(
+                                            text = "· $mbLabel",
+                                            style = TextStyle(
+                                                color = Color(0xE6FFFFFF),
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        )
+                                    }
+                                    BasicText(
+                                        text = if (recordLockOn) "LOCKED" else "LOCK",
+                                        style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(Color(if (recordLockOn) 0x66000000 else 0x33FFFFFF))
+                                            .clickable {
+                                                recordLockOn = !recordLockOn
+                                                engine.setRecordLock(recordLockOn)
+                                                ReframeHaptics.tick(context, view)
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         // Inside-viewfinder transient notice / error pill (only when AE/AF lock pill isn't occupying top center)
                         val banner = errorText ?: noticeText
                         if (banner != null && !focusLocked) {
@@ -1834,6 +1944,7 @@ private fun ReframeCameraApp(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 12.dp)
+                                    .graphicsLayer { rotationZ = iconRotationDeg }
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (errorText != null) Color(0xCC5C1612) else ReframeColors.Glass)
                                     .clickable { errorText = null; noticeText = null }
@@ -1968,6 +2079,7 @@ private fun ReframeCameraApp(
                                                 label = exposure.photoAspect.label,
                                                 active = exposure.photoAspect != PhotoAspect.RATIO_4_3,
                                                 accent = accentTheme,
+                                                iconRotationDeg = iconRotationDeg,
                                                 modifier = Modifier.weight(1f),
                                                 icon = { c -> AspectIcon(Modifier.size(18.dp), c) }
                                             ) {
@@ -1979,6 +2091,7 @@ private fun ReframeCameraApp(
                                                 label = exposure.photoFormat.shortLabel,
                                                 active = exposure.photoFormat != PhotoFormat.JPEG,
                                                 accent = accentTheme,
+                                                iconRotationDeg = iconRotationDeg,
                                                 modifier = Modifier.weight(1f),
                                                 icon = { c -> FormatIcon(Modifier.size(18.dp), c) }
                                             ) {
@@ -1998,6 +2111,7 @@ private fun ReframeCameraApp(
                                                 label = exposure.videoProfile.shortLabel,
                                                 active = exposure.videoProfile != VideoProfile.STANDARD,
                                                 accent = accentTheme,
+                                                iconRotationDeg = iconRotationDeg,
                                                 modifier = Modifier.weight(1f),
                                                 icon = { c -> LookIcon(Modifier.size(18.dp), c) }
                                             ) {
@@ -2010,6 +2124,7 @@ private fun ReframeCameraApp(
                                                 label = "${exposure.videoBitrateMbps}M",
                                                 active = exposure.videoBitrateMbps >= 80,
                                                 accent = accentTheme,
+                                                iconRotationDeg = iconRotationDeg,
                                                 modifier = Modifier.weight(1f),
                                                 icon = { c -> FormatIcon(Modifier.size(18.dp), c) }
                                             ) {
@@ -2021,6 +2136,7 @@ private fun ReframeCameraApp(
                                                 label = "${exposure.fps}fps",
                                                 active = exposure.fps >= 60,
                                                 accent = accentTheme,
+                                                iconRotationDeg = iconRotationDeg,
                                                 modifier = Modifier.weight(1f),
                                                 icon = { c -> AspectIcon(Modifier.size(18.dp), c) }
                                             ) {
@@ -2033,6 +2149,7 @@ private fun ReframeCameraApp(
                                             label = if (gridMode == GridMode.OFF) "Grid" else gridMode.label,
                                             active = gridMode != GridMode.OFF,
                                             accent = accentTheme,
+                                            iconRotationDeg = iconRotationDeg,
                                             modifier = Modifier.weight(1f),
                                             icon = { c -> GridIcon(Modifier.size(18.dp), c) }
                                         ) {
@@ -2044,6 +2161,7 @@ private fun ReframeCameraApp(
                                                 label = if (frameGuide == FrameGuide.OFF) "Guide" else frameGuide.label,
                                                 active = frameGuide != FrameGuide.OFF,
                                                 accent = accentTheme,
+                                                iconRotationDeg = iconRotationDeg,
                                                 modifier = Modifier.weight(1f),
                                                 icon = { c -> GuideFrameIcon(Modifier.size(18.dp), c) }
                                             ) {
@@ -2063,6 +2181,7 @@ private fun ReframeCameraApp(
                                             label = "Peak",
                                             active = peakingNow,
                                             accent = accentTheme,
+                                            iconRotationDeg = iconRotationDeg,
                                             modifier = Modifier.weight(1f),
                                             icon = { c -> PeakingIcon(Modifier.size(18.dp), c) }
                                         ) { showFocusPeaking = !showFocusPeaking }
@@ -2070,6 +2189,7 @@ private fun ReframeCameraApp(
                                             label = "Clip",
                                             active = showClippingZebras,
                                             accent = accentTheme,
+                                            iconRotationDeg = iconRotationDeg,
                                             modifier = Modifier.weight(1f),
                                             icon = { c -> ClippingIcon(Modifier.size(18.dp), c) }
                                         ) { showClippingZebras = !showClippingZebras }
@@ -2077,6 +2197,7 @@ private fun ReframeCameraApp(
                                             label = "Level",
                                             active = showLevel,
                                             accent = accentTheme,
+                                            iconRotationDeg = iconRotationDeg,
                                             modifier = Modifier.weight(1f),
                                             icon = { c -> LevelIcon(Modifier.size(18.dp), c) }
                                         ) { showLevel = !showLevel }
@@ -2084,6 +2205,7 @@ private fun ReframeCameraApp(
                                             label = "EV Info",
                                             active = showHistogram,
                                             accent = accentTheme,
+                                            iconRotationDeg = iconRotationDeg,
                                             modifier = Modifier.weight(1f),
                                             icon = { c -> ExposureBadgeIcon(Modifier.size(18.dp), c) }
                                         ) { showHistogram = !showHistogram }
@@ -2288,7 +2410,17 @@ private fun ReframeCameraApp(
                                     ReframeHaptics.tick(context, view)
                                     val isCurrentlyFront = activeLens?.facing == CameraCharacteristics.LENS_FACING_FRONT
                                     val nextLens = if (isCurrentlyFront) {
-                                        backLenses.firstOrNull { abs(it.opticalMult - 1f) < 0.08f } ?: backLenses.first()
+                                        backLenses
+                                            .filter { abs(it.opticalMult - 1f) < 0.08f }
+                                            .sortedWith(
+                                                compareBy<DetectedLens> { it.isProbed }
+                                                    .thenByDescending { it.supportsManualFocus }
+                                            )
+                                            .firstOrNull()
+                                            ?: backLenses.sortedWith(
+                                                compareBy<DetectedLens> { it.isProbed }
+                                                    .thenByDescending { it.supportsManualFocus }
+                                            ).first()
                                     } else {
                                         frontLens!!
                                     }
@@ -2520,6 +2652,7 @@ private fun QuickToolTile(
     label: String,
     active: Boolean,
     accent: ReframeAccent,
+    iconRotationDeg: Float = 0f,
     modifier: Modifier = Modifier,
     icon: @Composable (Color) -> Unit,
     onClick: () -> Unit
@@ -2527,7 +2660,7 @@ private fun QuickToolTile(
     val context = LocalContext.current
     val view = LocalView.current
     val fg = if (active) accent.primary else Color.White
-    Column(
+    Box(
         modifier = modifier
             .height(52.dp)
             .clip(RoundedCornerShape(9.dp))
@@ -2542,21 +2675,26 @@ private fun QuickToolTile(
                 onClick()
             }
             .padding(horizontal = 4.dp, vertical = 5.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        contentAlignment = Alignment.Center
     ) {
-        icon(fg)
-        Spacer(modifier = Modifier.height(3.dp))
-        BasicText(
-            text = label,
-            maxLines = 1,
-            style = TextStyle(
-                color = fg,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 9.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+        Column(
+            modifier = Modifier.graphicsLayer { rotationZ = iconRotationDeg },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            icon(fg)
+            Spacer(modifier = Modifier.height(3.dp))
+            BasicText(
+                text = label,
+                maxLines = 1,
+                style = TextStyle(
+                    color = fg,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                )
             )
-        )
+        }
     }
 }
 
