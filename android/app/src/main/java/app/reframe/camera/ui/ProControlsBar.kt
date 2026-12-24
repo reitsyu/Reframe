@@ -265,7 +265,7 @@ private fun ParamSlot(
                     active && supported -> accent.primary.copy(alpha = 0.92f)
                     else -> Color.White
                 },
-                fontFamily = FontFamily.Monospace,
+                fontFamily = FontFamily.SansSerif,
                 fontSize = 11.5.sp,
                 fontWeight = if (active && supported) FontWeight.SemiBold else FontWeight.Medium
             )
@@ -481,7 +481,7 @@ private fun HyperOsScrollingRuler(
             modifier = Modifier.graphicsLayer { rotationZ = iconRotationDeg },
             style = TextStyle(
                 color = if (isAuto && param != ProParameter.EV) Color(0xCCFFFFFF) else accent.primary,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = FontFamily.SansSerif,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.4.sp
@@ -631,7 +631,7 @@ private fun HyperOsScrollingRuler(
                                 .alpha(alpha),
                             style = TextStyle(
                                 color = Color.White,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = FontFamily.SansSerif,
                                 fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Medium
                             )

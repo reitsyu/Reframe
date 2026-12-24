@@ -622,7 +622,7 @@ private fun RotaryArcDial(
                 text = formatZoomReadout(effectiveZoom),
                 style = TextStyle(
                     color = Color.White,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = FontFamily.SansSerif,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -631,7 +631,7 @@ private fun RotaryArcDial(
                 text = "${eqMm}mm",
                 style = TextStyle(
                     color = Color(0x99FFFFFF),
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = FontFamily.SansSerif,
                     fontSize = 10.sp
                 )
             )

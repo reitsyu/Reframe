@@ -281,7 +281,7 @@ fun SettingsSheet(
                     text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.8",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = FontFamily.SansSerif,
                         fontSize = 10.5.sp
                     )
                 )
@@ -598,7 +598,7 @@ fun SettingsSheet(
                                     text = "Example: $sampleName",
                                     style = TextStyle(
                                         color = accent.primary,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = FontFamily.SansSerif,
                                         fontSize = 10.5.sp
                                     )
                                 )
@@ -890,7 +890,7 @@ fun SettingsSheet(
                                                         text = "BEST",
                                                         style = TextStyle(
                                                             color = SettingsColors.GoodGreen,
-                                                            fontFamily = FontFamily.Monospace,
+                                                            fontFamily = FontFamily.SansSerif,
                                                             fontSize = 9.sp,
                                                             fontWeight = FontWeight.SemiBold
                                                         )
@@ -914,7 +914,7 @@ fun SettingsSheet(
                                             text = profile.shortLabel,
                                             style = TextStyle(
                                                 color = if (selected) accent.onPrimary else SettingsColors.Muted,
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = FontFamily.SansSerif,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -943,7 +943,7 @@ fun SettingsSheet(
                                             text = String.format("%+.2f", exposure.logLift),
                                             style = TextStyle(
                                                 color = accent.primary,
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = FontFamily.SansSerif,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -1086,7 +1086,7 @@ fun SettingsSheet(
                             Spacer(modifier = Modifier.height(8.dp))
                             BasicText(
                                 text = "OPEN GATE (4:3)",
-                                style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.SansSerif, fontSize = 10.sp)
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             val videoSizes = activeLens?.availableVideoSizes ?: emptyList()
@@ -1111,7 +1111,7 @@ fun SettingsSheet(
                             Spacer(modifier = Modifier.height(8.dp))
                             BasicText(
                                 text = "STANDARD (16:9)",
-                                style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                                style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.SansSerif, fontSize = 10.sp)
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             OpenGatePreset.entries.filter { !it.isOpenGate }.forEach { p ->
@@ -1420,8 +1420,8 @@ fun SettingsSheet(
                             )
                             CardDivider()
                             M3SwitchRow(
-                                title = "WYSIWYG photos",
-                                subtitle = "Saves photos with the same tone, noise reduction and sharpening as the live preview. Turn off for the phone\u2019s full still processing.",
+                                title = "WYSIWYG viewfinder",
+                                subtitle = "Processes the live preview like the saved photo. Saved photos are not changed. May make the preview less smooth.",
                                 checked = wysiwyg,
                                 accent = accent,
                                 animationsEnabled = animationsEnabled,
@@ -1657,7 +1657,7 @@ fun SettingsSheet(
                                             text = handle,
                                             style = TextStyle(
                                                 color = accent.primary,
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = FontFamily.SansSerif,
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             )
@@ -1746,7 +1746,7 @@ private fun LensHardwareCard(
                         text = tag,
                         style = TextStyle(
                             color = SettingsColors.Muted,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = FontFamily.SansSerif,
                             fontSize = 10.sp
                         )
                     )
@@ -1754,7 +1754,7 @@ private fun LensHardwareCard(
                         text = "Zoom ${String.format("%.2f", lens.minZoom)}×–${String.format("%.1f", lens.maxZoom)}× · OG ${lens.maxOpenGateSize.width}×${lens.maxOpenGateSize.height} · ${lens.sensorOrientation}°",
                         style = TextStyle(
                             color = SettingsColors.Subtle,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = FontFamily.SansSerif,
                             fontSize = 10.sp
                         )
                     )
@@ -1808,7 +1808,7 @@ private fun IspModeRow(
             if (supported.isEmpty()) {
                 BasicText(
                     text = "Unavailable",
-                    style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                    style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.SansSerif, fontSize = 10.sp)
                 )
             }
         }
@@ -1862,7 +1862,7 @@ private fun SectionLabel(text: String) {
             .semantics { heading() },
         style = TextStyle(
             color = SettingsColors.Subtle,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = FontFamily.SansSerif,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.8.sp
@@ -1945,7 +1945,7 @@ private fun CollapsibleSettingsCard(
                         text = value,
                         style = TextStyle(
                             color = accent.primary,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = FontFamily.SansSerif,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -2018,7 +2018,7 @@ private fun CardTitleHeader(
                 text = value,
                 style = TextStyle(
                     color = accent.primary,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = FontFamily.SansSerif,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -2042,7 +2042,7 @@ private fun CardValueRow(title: String, value: String, accent: ReframeAccent) {
             text = value,
             style = TextStyle(
                 color = accent.primary,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = FontFamily.SansSerif,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -2122,7 +2122,7 @@ private fun TonalSelectRow(
             text = trailing,
             style = TextStyle(
                 color = if (selected) accent.primary else SettingsColors.Muted,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = FontFamily.SansSerif,
                 fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
             )

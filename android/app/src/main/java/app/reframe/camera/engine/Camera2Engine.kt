@@ -1416,18 +1416,6 @@ class Camera2Engine(private val context: Context) {
                 }
                 // Apply exact same ISP, tone curve, WB, zoom, NR, edge, shading, distortion -> TRUE WYSIWYG!
                 applyManualControls(builder, exposure, mode, lens, isStillCapture = true, forceFlashOn = forceMainFlash)
-                if (matchPreview && !wantRaw) {
-                    previewRequestBuilder?.let { preview ->
-                        fun <T> copy(key: CaptureRequest.Key<T>) {
-                            preview.get(key)?.let { safeSet(builder, key, it) }
-                        }
-                        copy(CaptureRequest.TONEMAP_MODE)
-                        copy(CaptureRequest.NOISE_REDUCTION_MODE)
-                        copy(CaptureRequest.EDGE_MODE)
-                        copy(CaptureRequest.SHADING_MODE)
-                        copy(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE)
-                    }
-                }
                 if (wantRaw) {
                     // Lets DngCreator embed the vignetting / corner color-cast correction map
                     safeSet(builder, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
@@ -2521,7 +2509,8 @@ class Camera2Engine(private val context: Context) {
                 }
             }
         } else {
-            val targetToneMap = if (isStillCapture) {
+            val hqPreview = matchPreview && mode != ReframeMode.VIDEO
+            val targetToneMap = if (isStillCapture || hqPreview) {
                 CameraMetadata.TONEMAP_MODE_HIGH_QUALITY
             } else {
                 CameraMetadata.TONEMAP_MODE_FAST

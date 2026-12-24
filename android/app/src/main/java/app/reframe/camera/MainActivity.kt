@@ -1502,7 +1502,7 @@ private fun ReframeCameraApp(
                                     text = String.format("%02d:%02d", mins, secs),
                                     style = TextStyle(
                                         color = Color.White,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = FontFamily.SansSerif,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -1512,7 +1512,7 @@ private fun ReframeCameraApp(
                                         text = "· $mbLabel",
                                         style = TextStyle(
                                             color = Color(0xE0FFFFFF),
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = FontFamily.SansSerif,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Medium
                                         )
@@ -1575,7 +1575,7 @@ private fun ReframeCameraApp(
                                 text = if (sideways) badgeLabel.split("·").take(2).joinToString("\n") else badgeLabel,
                                 style = TextStyle(
                                     color = if (mode == ReframeMode.VIDEO) accentTheme.primary else ReframeColors.Ink,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = FontFamily.SansSerif,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1585,7 +1585,7 @@ private fun ReframeCameraApp(
                                     text = "· $storageLabel",
                                     style = TextStyle(
                                         color = ReframeColors.InkMuted,
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = FontFamily.SansSerif,
                                         fontSize = 9.5.sp
                                     )
                                 )
@@ -1849,7 +1849,7 @@ private fun ReframeCameraApp(
                                         text = String.format("%02d:%02d", mins, secs),
                                         style = TextStyle(
                                             color = Color.White,
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = FontFamily.SansSerif,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -1859,7 +1859,7 @@ private fun ReframeCameraApp(
                                             text = "· $mbLabel",
                                             style = TextStyle(
                                                 color = Color(0xE6FFFFFF),
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = FontFamily.SansSerif,
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Medium
                                             )
@@ -1900,11 +1900,11 @@ private fun ReframeCameraApp(
                                         .padding(horizontal = 11.dp, vertical = 5.dp)
                                 ) {
                                     BasicText(
-                                        text = "AE/AF LOCK · TAP TO UNLOCK",
+                                        text = "AE/AF LOCK",
                                         maxLines = 1,
                                         style = TextStyle(
                                             color = Color(0xFF141100),
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = FontFamily.SansSerif,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
                                             letterSpacing = 0.6.sp
@@ -1924,7 +1924,7 @@ private fun ReframeCameraApp(
                                         maxLines = 1,
                                         style = TextStyle(
                                             color = accentTheme.primary,
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = FontFamily.SansSerif,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -1952,45 +1952,41 @@ private fun ReframeCameraApp(
                             }
                         }
 
-                        androidx.compose.animation.Crossfade(
-                            targetState = physicalOrientationDeg,
-                            animationSpec = androidx.compose.animation.core.tween(220),
-                            modifier = Modifier.fillMaxSize().zIndex(5f),
-                            label = "statusRotation"
-                        ) { shownDeg ->
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                val isSideways = shownDeg == 90 || shownDeg == 270
-                        if (isSideways) {
-                            val hasSidewaysStatus = isRecording || focusLocked || showAutoWideBadge || banner != null
-                            if (hasSidewaysStatus) {
-                                val edgeAlign = if (shownDeg == 90) Alignment.CenterEnd else Alignment.CenterStart
-                                val targetRot = if (shownDeg == 90) -90f else 90f
-                                Row(
-                                    modifier = Modifier
-                                        .align(edgeAlign)
-                                        .padding(horizontal = 10.dp)
-                                        .zIndex(5f)
-                                        .rotatedOverlay(targetRot),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    statusStackContent()
-                                }
-                            }
-                        } else if (focusLocked || showAutoWideBadge || banner != null) {
-                            Column(
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 12.dp)
-                                    .zIndex(5f)
-                                    .graphicsLayer { rotationZ = iconRotationDeg },
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                statusStackContent()
-                            }
+                        // One status stack for every orientation. Sideways, the whole frame is rotated
+                        // (width and height swapped), so pills sit at the physical top and cannot clip.
+                        val turn = when (physicalOrientationDeg) { 90 -> -90f; 270 -> 90f; 180 -> 180f; else -> 0f }
+                        val statusFade = remember { androidx.compose.animation.core.Animatable(1f) }
+                        LaunchedEffect(turn) {
+                            statusFade.snapTo(0f)
+                            statusFade.animateTo(1f, androidx.compose.animation.core.tween(220))
                         }
-                            }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(5f)
+                                // stay clear of the quick settings drawer while it is open
+                                .padding(bottom = if (drawerExpanded) 210.dp else 0.dp)
+                                .layout { measurable, constraints ->
+                                    val w = constraints.maxWidth
+                                    val h = constraints.maxHeight
+                                    val swap = turn == 90f || turn == -90f
+                                    val frameW = if (swap) h else w
+                                    val frameH = if (swap) w else h
+                                    val placeable = measurable.measure(
+                                        androidx.compose.ui.unit.Constraints.fixed(frameW, frameH)
+                                    )
+                                    layout(w, h) {
+                                        placeable.placeWithLayer((w - frameW) / 2, (h - frameH) / 2) {
+                                            rotationZ = turn
+                                            alpha = statusFade.value
+                                        }
+                                    }
+                                }
+                                .padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            statusStackContent()
                         }
 
                         // Tap / Long-Press Focus Reticle + Draggable Sun EV Slider
@@ -2118,7 +2114,7 @@ private fun ReframeCameraApp(
                                                     text = label,
                                                     style = TextStyle(
                                                         color = iconColor,
-                                                        fontFamily = FontFamily.Monospace,
+                                                        fontFamily = FontFamily.SansSerif,
                                                         fontSize = 10.sp,
                                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                                     )
@@ -2593,6 +2589,8 @@ private fun ReframeCameraApp(
                 onToggleWysiwyg = {
                     wysiwyg = !wysiwyg
                     viewPrefs.edit().putBoolean("wysiwyg", wysiwyg).apply()
+                    engine.matchPreview = wysiwyg
+                    activeLens?.let { engine.updateExposure(exposure, mode, it) }
                 },
                 onToggleAutoWideSelfie = {
                     autoWideSelfie = !autoWideSelfie
@@ -2703,7 +2701,7 @@ private fun CrashReportScreen(
                 text = report,
                 style = TextStyle(
                     color = Color(0xFFE5E5EA),
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = FontFamily.SansSerif,
                     fontSize = 10.sp
                 )
             )
@@ -2788,7 +2786,7 @@ private fun QuickToolTile(
                 maxLines = 1,
                 style = TextStyle(
                     color = fg,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = FontFamily.SansSerif,
                     fontSize = 9.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                 )
@@ -2872,26 +2870,8 @@ private fun MiniExposureBadge(exposure: ManualExposureState, engine: Camera2Engi
     ) {
         BasicText(
             text = String.format("EV %+.1f · %s", ev, if (exposure.isoAuto) "ISO A" else "ISO ${exposure.iso}"),
-            style = TextStyle(color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
+            style = TextStyle(color = Color.White, fontFamily = FontFamily.SansSerif, fontSize = 9.sp)
         )
-    }
-}
-
-/**
- * Swaps measured width & height when rotating ±90° so landscape viewfinder banners
- * hug the physical top edge cleanly without clipping against viewport bounds.
- */
-private fun Modifier.rotatedOverlay(rotDeg: Float): Modifier = this.layout { measurable, constraints ->
-    val placeable = measurable.measure(
-        androidx.compose.ui.unit.Constraints(maxWidth = constraints.maxHeight, maxHeight = constraints.maxWidth)
-    )
-    layout(placeable.height, placeable.width) {
-        placeable.placeWithLayer(
-            x = (placeable.height - placeable.width) / 2,
-            y = (placeable.width - placeable.height) / 2
-        ) {
-            rotationZ = rotDeg
-        }
     }
 }
 
