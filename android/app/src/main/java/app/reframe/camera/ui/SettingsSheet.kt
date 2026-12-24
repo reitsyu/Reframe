@@ -162,6 +162,8 @@ fun SettingsSheet(
     onToggleProBarInPhoto: () -> Unit,
     onToggleVolumeShutter: () -> Unit,
     onToggleKeepScreenOn: () -> Unit,
+    wysiwyg: Boolean = true,
+    onToggleWysiwyg: () -> Unit = {},
     onToggleAutoWideSelfie: () -> Unit,
     onSelectGalleryApp: (String?) -> Unit,
     onSelectAccent: (ReframeAccent) -> Unit,
@@ -1282,15 +1284,6 @@ fun SettingsSheet(
                             )
                             CardDivider()
                             M3SwitchRow(
-                                title = "Auto peaking in manual focus",
-                                subtitle = "Automatically shows focus peaking only when you switch to manual focus (MF) to save battery.",
-                                checked = autoPeakingInMf,
-                                accent = accent,
-                                animationsEnabled = animationsEnabled,
-                                onToggle = onToggleAutoPeakingInMf
-                            )
-                            CardDivider()
-                            M3SwitchRow(
                                 title = "Highlight & shadow zebras",
                                 subtitle = "Diagonal stripes mark blown-out highlights (red) and crushed blacks (blue) before you press record.",
                                 checked = showClippingZebras,
@@ -1424,6 +1417,15 @@ fun SettingsSheet(
                                 accent = accent,
                                 animationsEnabled = animationsEnabled,
                                 onToggle = onToggleKeepScreenOn
+                            )
+                            CardDivider()
+                            M3SwitchRow(
+                                title = "WYSIWYG viewfinder",
+                                subtitle = "In Full aspect, shows the whole frame that gets saved. Turn off to fill more of the screen with a cropped preview.",
+                                checked = wysiwyg,
+                                accent = accent,
+                                animationsEnabled = animationsEnabled,
+                                onToggle = onToggleWysiwyg
                             )
                         }
 

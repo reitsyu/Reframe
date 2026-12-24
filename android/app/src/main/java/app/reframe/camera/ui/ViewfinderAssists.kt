@@ -105,6 +105,7 @@ fun ViewfinderAssistsOverlay(
         var lastSampleH = 0
 
         try {
+            var frameBmp: Bitmap? = null
             while (isActive) {
                 val tvW = textureView.width
                 val tvH = textureView.height
@@ -115,7 +116,9 @@ fun ViewfinderAssistsOverlay(
                         .coerceIn(112, 280)
 
                     val sampled = try {
-                        textureView.getBitmap(sampleW, sampleH)
+                        val reuse = frameBmp?.takeIf { it.width == sampleW && it.height == sampleH }
+                            ?: Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888).also { frameBmp = it }
+                        textureView.getBitmap(reuse)
                     } catch (_: Throwable) {
                         null
                     }
@@ -172,7 +175,6 @@ fun ViewfinderAssistsOverlay(
                             try {
                                 sampled.getPixels(inPixels, 0, sampleW, 0, 0, sampleW, sampleH)
                             } finally {
-                                sampled.recycle()
                             }
 
                             var hiCount = 0

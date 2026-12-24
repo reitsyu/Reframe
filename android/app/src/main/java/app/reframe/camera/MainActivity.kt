@@ -1955,11 +1955,19 @@ private fun ReframeCameraApp(
                             }
                         }
 
+                        androidx.compose.animation.Crossfade(
+                            targetState = physicalOrientationDeg,
+                            animationSpec = androidx.compose.animation.core.tween(220),
+                            modifier = Modifier.fillMaxSize().zIndex(5f),
+                            label = "statusRotation"
+                        ) { shownDeg ->
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                val isSideways = shownDeg == 90 || shownDeg == 270
                         if (isSideways) {
                             val hasSidewaysStatus = isRecording || focusLocked || showAutoWideBadge || banner != null
                             if (hasSidewaysStatus) {
-                                val edgeAlign = if (physicalOrientationDeg == 90) Alignment.CenterEnd else Alignment.CenterStart
-                                val targetRot = if (physicalOrientationDeg == 90) -90f else 90f
+                                val edgeAlign = if (shownDeg == 90) Alignment.CenterEnd else Alignment.CenterStart
+                                val targetRot = if (shownDeg == 90) -90f else 90f
                                 Row(
                                     modifier = Modifier
                                         .align(edgeAlign)
@@ -1983,6 +1991,8 @@ private fun ReframeCameraApp(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 statusStackContent()
+                            }
+                        }
                             }
                         }
 
@@ -2302,22 +2312,6 @@ private fun ReframeCameraApp(
                                     }
                                 }
                             }
-                        if (activeAspect == PhotoAspect.RATIO_FULL) {
-                            BasicText(
-                                text = if (wysiwyg) "WYSIWYG" else "FILL",
-                                style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 12.dp, bottom = 20.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(ReframeColors.Glass)
-                                    .clickable {
-                                        wysiwyg = !wysiwyg
-                                        viewPrefs.edit().putBoolean("wysiwyg", wysiwyg).apply()
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 6.dp)
-                            )
-                        }
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -2598,6 +2592,11 @@ private fun ReframeCameraApp(
                 onToggleProBarInPhoto = { showProBarInPhoto = !showProBarInPhoto },
                 onToggleVolumeShutter = { volumeShutterEnabled = !volumeShutterEnabled },
                 onToggleKeepScreenOn = { keepScreenOn = !keepScreenOn },
+                wysiwyg = wysiwyg,
+                onToggleWysiwyg = {
+                    wysiwyg = !wysiwyg
+                    viewPrefs.edit().putBoolean("wysiwyg", wysiwyg).apply()
+                },
                 onToggleAutoWideSelfie = {
                     autoWideSelfie = !autoWideSelfie
                     frontManualOverride = false
