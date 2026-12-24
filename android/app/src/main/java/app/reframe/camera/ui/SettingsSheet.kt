@@ -70,6 +70,8 @@ import kotlin.math.roundToInt
 enum class FrameGuide(val label: String, val ratio: Float?) {
     OFF("Off", null),
     SCOPE("2.39:1", 2.39f),
+    UNIVISIUM("2:1", 2f),
+    FLAT("1.85:1", 1.85f),
     WIDE("16:9", 16f / 9f),
     CLASSIC("3:2", 1.5f),
     SQUARE("1:1", 1f),
@@ -441,11 +443,12 @@ fun SettingsSheet(
                                 style = TextStyle(color = SettingsColors.Muted, fontSize = 11.5.sp)
                             )
                             Spacer(modifier = Modifier.height(8.dp))
+                            PhotoAspect.entries.chunked(4).forEach { ratioRow ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().alpha(if (isDng) 0.42f else 1f),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                PhotoAspect.entries.forEach { aspect ->
+                                ratioRow.forEach { aspect ->
                                     TonalChip(
                                         label = aspect.label,
                                         active = activeAspect == aspect && !isDng,
@@ -461,6 +464,8 @@ fun SettingsSheet(
                                         )
                                     }
                                 }
+                            }
+                                Spacer(modifier = Modifier.height(6.dp))
                             }
 
                             if (isDng) {

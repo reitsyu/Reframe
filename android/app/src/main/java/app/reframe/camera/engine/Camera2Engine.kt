@@ -58,9 +58,17 @@ enum class PhotoAspect(val label: String, val landscapeRatio: Float?) {
     RATIO_4_3("4:3", 4f / 3f),
     RATIO_16_9("16:9", 16f / 9f),
     RATIO_1_1("1:1", 1f),
+    RATIO_3_2("3:2", 3f / 2f),
+    RATIO_5_4("5:4", 5f / 4f),
+    RATIO_2_1("2:1", 2f),
+    RATIO_SCOPE("2.39:1", 2.39f),
     RATIO_FULL("Full", null);
 
     /** Portrait-mode container ratio (width / height) for vertical viewfinder framing. */
+    /** No sensor size has these shapes, so the JPEG is center-cropped from 4:3. */
+    val needsCrop: Boolean
+        get() = this == RATIO_3_2 || this == RATIO_5_4 || this == RATIO_2_1 || this == RATIO_SCOPE
+
     val portraitViewRatio: Float?
         get() = landscapeRatio?.let { 1f / it }
 }
@@ -350,6 +358,66 @@ class Camera2Engine(private val context: Context) {
     // WYSIWYG: process the saved photo the same way as the live preview
     @Volatile
     var matchPreview: Boolean = true
+    @Volatile
+    private var pendingCropRatio: Float? = null
+    @Volatile
+    private var pendingPhotoInfo: String = ""
+
+    /** Adds app, phone and capture settings to a JPEG. The camera's own EXIF tags are kept. */
+    private fun stampExif(source: ByteArray): ByteArray {
+        if (source.size < 2 || source[0] != 0xFF.toByte() || source[1] != 0xD8.toByte()) return source
+        return try {
+            val temp = File.createTempFile("exif", ".jpg", context.cacheDir)
+            try {
+                temp.writeBytes(source)
+                val exif = ExifInterface(temp.absolutePath)
+                exif.setAttribute(ExifInterface.TAG_SOFTWARE, "Reframe")
+                exif.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+                exif.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
+                exif.setAttribute(ExifInterface.TAG_USER_COMMENT, pendingPhotoInfo)
+                exif.saveAttributes()
+                temp.readBytes()
+            } finally {
+                temp.delete()
+            }
+        } catch (_: Throwable) {
+            source
+        }
+    }
+
+    /** Center-crops a JPEG to long:short = [ratio]. Returns the original if it cannot (HEIC, low memory). */
+    private fun cropJpeg(source: ByteArray, ratio: Float?): ByteArray {
+        if (ratio == null || source.size < 2 || source[0] != 0xFF.toByte() || source[1] != 0xD8.toByte()) return source
+        return try {
+            val full = android.graphics.BitmapFactory.decodeByteArray(source, 0, source.size) ?: return source
+            val wide = full.width >= full.height
+            var longSide = maxOf(full.width, full.height)
+            var shortSide = minOf(full.width, full.height)
+            if (longSide.toFloat() / shortSide > ratio) longSide = (shortSide * ratio).toInt()
+            else shortSide = (longSide / ratio).toInt()
+            val w = if (wide) longSide else shortSide
+            val h = if (wide) shortSide else longSide
+            val cropped = android.graphics.Bitmap.createBitmap(full, (full.width - w) / 2, (full.height - h) / 2, w, h)
+            val temp = File.createTempFile("crop", ".jpg", context.cacheDir)
+            try {
+                temp.outputStream().use { cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 97, it) }
+                // Keep rotation and shooting data, which re-encoding would otherwise drop
+                val old = ExifInterface(ByteArrayInputStream(source))
+                val new = ExifInterface(temp.absolutePath)
+                listOf(
+                    ExifInterface.TAG_ORIENTATION, ExifInterface.TAG_DATETIME, ExifInterface.TAG_MAKE,
+                    ExifInterface.TAG_MODEL, ExifInterface.TAG_EXPOSURE_TIME, ExifInterface.TAG_F_NUMBER,
+                    ExifInterface.TAG_ISO_SPEED_RATINGS, ExifInterface.TAG_FOCAL_LENGTH
+                ).forEach { tag -> old.getAttribute(tag)?.let { new.setAttribute(tag, it) } }
+                new.saveAttributes()
+                temp.readBytes()
+            } finally {
+                temp.delete()
+            }
+        } catch (_: Throwable) {
+            source
+        }
+    }
     @Volatile
     private var lastFaceReportMs: Long = 0L
 
@@ -924,7 +992,7 @@ class Camera2Engine(private val context: Context) {
             val sizes = map.getOutputSizes(SurfaceTexture::class.java)
                 ?.filter { it.width > 0 && it.height > 0 }
                 ?: return Size(1440, 1080)
-            val targetAspect = aspect.landscapeRatio?.toDouble() ?: (16.0 / 9.0)
+            val targetAspect = if (aspect.needsCrop) 4.0 / 3.0 else aspect.landscapeRatio?.toDouble() ?: (16.0 / 9.0)
             val matched = sizes.filter { abs((it.width.toDouble() / it.height.toDouble()) - targetAspect) < 0.06 }
             val pool = matched.ifEmpty { sizes }
             pool.filter { it.width in 1080..1920 }.maxByOrNull { it.width * it.height }
@@ -1165,8 +1233,9 @@ class Camera2Engine(private val context: Context) {
                                 ?: return@setOnImageAvailableListener
                             try {
                                 val buffer = image.planes[0].buffer
-                                val bytes = ByteArray(buffer.remaining())
-                                buffer.get(bytes)
+                                val full = ByteArray(buffer.remaining())
+                                buffer.get(full)
+                                val bytes = stampExif(cropJpeg(full, pendingCropRatio))
                                 val name = MediaStorage.photoFileName(pendingFilePrefix, pendingLensLabel, "heic")
                                 val uri = MediaStorage.saveBytes(context, bytes, name, "image/heic")
                                         .also { if (it == null) onSaveError?.invoke("Photo not saved. Check free storage.") }
@@ -1199,8 +1268,9 @@ class Camera2Engine(private val context: Context) {
                                 ?: return@setOnImageAvailableListener
                             try {
                                 val buffer = image.planes[0].buffer
-                                val bytes = ByteArray(buffer.remaining())
-                                buffer.get(bytes)
+                                val full = ByteArray(buffer.remaining())
+                                buffer.get(full)
+                                val bytes = stampExif(cropJpeg(full, pendingCropRatio))
                                 if (pendingPhotoFormat == PhotoFormat.PNG) {
                                     val exifRot = try {
                                         val exif = ExifInterface(ByteArrayInputStream(bytes))
@@ -1353,6 +1423,7 @@ class Camera2Engine(private val context: Context) {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     DngCreator(chars, res).use { creator ->
                         creator.setOrientation(pendingRawOrientation)
+                        creator.setDescription(pendingPhotoInfo)
                         creator.writeImage(out, img)
                     }
                 }
@@ -1404,6 +1475,17 @@ class Camera2Engine(private val context: Context) {
             else -> ExifInterface.ORIENTATION_NORMAL
         }
         onCaptureSavedCallback = onSaved
+        val appVersion = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        } catch (_: Throwable) {
+            "?"
+        }
+        pendingPhotoInfo = "Reframe $appVersion; ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; " +
+            "camera=${lens.cameraId}/${lens.physicalCameraId ?: "-"}; lens=${lens.zoomLabel} ${lens.eq35mm}mm; " +
+            "zoom=${exposure.zoomRatio}; aspect=${exposure.photoAspect.label}; evStep=${exposure.evStepIndex}; " +
+            "isoAuto=${exposure.isoAuto}; shutterAuto=${exposure.shutterAuto}; " +
+            "nr=${exposure.noiseReductionMode}; edge=${exposure.edgeMode}; manualFocus=${exposure.manualFocus}"
+        pendingCropRatio = exposure.photoAspect.takeIf { it.needsCrop }?.landscapeRatio
         onSaveError = onError
 
         val executeStillCapture: (Boolean) -> Unit = { forceMainFlash ->
@@ -2778,6 +2860,8 @@ class Camera2Engine(private val context: Context) {
 
         fun filterSizesForAspect(all: List<Size>, aspect: PhotoAspect): List<Size> {
             val filtered = when (aspect) {
+                PhotoAspect.RATIO_3_2, PhotoAspect.RATIO_5_4, PhotoAspect.RATIO_2_1, PhotoAspect.RATIO_SCOPE ->
+                    all.filter { abs((it.width.toDouble() / it.height.toDouble()) - (4.0 / 3.0)) < 0.06 }
                 PhotoAspect.RATIO_FULL -> all
                 PhotoAspect.RATIO_4_3 -> all.filter { abs((it.width.toDouble() / it.height.toDouble()) - (4.0 / 3.0)) < 0.06 }
                 PhotoAspect.RATIO_16_9 -> all.filter { abs((it.width.toDouble() / it.height.toDouble()) - (16.0 / 9.0)) < 0.06 }

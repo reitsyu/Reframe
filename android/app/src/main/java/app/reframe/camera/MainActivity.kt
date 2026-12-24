@@ -1955,9 +1955,8 @@ private fun ReframeCameraApp(
                         // One status stack for every orientation. Sideways, the whole frame is rotated
                         // (width and height swapped), so pills sit at the physical top and cannot clip.
                         val turn = when (physicalOrientationDeg) { 90 -> -90f; 270 -> 90f; 180 -> 180f; else -> 0f }
-                        val statusFade = remember { androidx.compose.animation.core.Animatable(1f) }
-                        LaunchedEffect(turn) {
-                            statusFade.snapTo(0f)
+                        val statusFade = remember(turn) { androidx.compose.animation.core.Animatable(0f) }
+                        LaunchedEffect(statusFade) {
                             statusFade.animateTo(1f, androidx.compose.animation.core.tween(220))
                         }
                         Column(
