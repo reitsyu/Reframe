@@ -1420,8 +1420,8 @@ fun SettingsSheet(
                             )
                             CardDivider()
                             M3SwitchRow(
-                                title = "WYSIWYG viewfinder",
-                                subtitle = "In Full aspect, shows the whole frame that gets saved. Turn off to fill more of the screen with a cropped preview.",
+                                title = "WYSIWYG photos",
+                                subtitle = "Saves photos with the same tone, noise reduction and sharpening as the live preview. Turn off for the phone\u2019s full still processing.",
                                 checked = wysiwyg,
                                 accent = accent,
                                 animationsEnabled = animationsEnabled,

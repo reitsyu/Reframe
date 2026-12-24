@@ -572,6 +572,7 @@ private fun ReframeCameraApp(
     var keepScreenOn by remember { mutableStateOf(initial.keepScreenOn) }
     val viewPrefs = remember { context.getSharedPreferences("viewfinder", 0) }
     var wysiwyg by remember { mutableStateOf(viewPrefs.getBoolean("wysiwyg", true)) }
+    SideEffect { engine.matchPreview = wysiwyg }
     var autoWideSelfie by remember { mutableStateOf(initial.autoWideSelfie) }
     var accentTheme by remember { mutableStateOf(initial.accentTheme) }
     var preferredGalleryPackage by remember { mutableStateOf(initial.preferredGalleryPackage) }
@@ -1602,11 +1603,7 @@ private fun ReframeCameraApp(
                         .padding(vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    val buffer = previewBufferSize
                     val targetRatio = activeAspect.portraitViewRatio
-                        ?: if (wysiwyg && buffer.width > 0 && buffer.height > 0) {
-                            minOf(buffer.width, buffer.height).toFloat() / maxOf(buffer.width, buffer.height)
-                        } else null
                     val frameModifier = if (targetRatio == null) {
                         Modifier.fillMaxSize()
                     } else {
@@ -2885,7 +2882,9 @@ private fun MiniExposureBadge(exposure: ManualExposureState, engine: Camera2Engi
  * hug the physical top edge cleanly without clipping against viewport bounds.
  */
 private fun Modifier.rotatedOverlay(rotDeg: Float): Modifier = this.layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    val placeable = measurable.measure(
+        androidx.compose.ui.unit.Constraints(maxWidth = constraints.maxHeight, maxHeight = constraints.maxWidth)
+    )
     layout(placeable.height, placeable.width) {
         placeable.placeWithLayer(
             x = (placeable.height - placeable.width) / 2,

@@ -347,6 +347,9 @@ class Camera2Engine(private val context: Context) {
     @Volatile
     private var lastFaceCount: Int = -1
     private var lastFaceSeenMs = 0L
+    // WYSIWYG: process the saved photo the same way as the live preview
+    @Volatile
+    var matchPreview: Boolean = true
     @Volatile
     private var lastFaceReportMs: Long = 0L
 
@@ -1413,6 +1416,18 @@ class Camera2Engine(private val context: Context) {
                 }
                 // Apply exact same ISP, tone curve, WB, zoom, NR, edge, shading, distortion -> TRUE WYSIWYG!
                 applyManualControls(builder, exposure, mode, lens, isStillCapture = true, forceFlashOn = forceMainFlash)
+                if (matchPreview && !wantRaw) {
+                    previewRequestBuilder?.let { preview ->
+                        fun <T> copy(key: CaptureRequest.Key<T>) {
+                            preview.get(key)?.let { safeSet(this, key, it) }
+                        }
+                        copy(CaptureRequest.TONEMAP_MODE)
+                        copy(CaptureRequest.NOISE_REDUCTION_MODE)
+                        copy(CaptureRequest.EDGE_MODE)
+                        copy(CaptureRequest.SHADING_MODE)
+                        copy(CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE)
+                    }
+                }
                 if (wantRaw) {
                     // Lets DngCreator embed the vignetting / corner color-cast correction map
                     safeSet(builder, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
