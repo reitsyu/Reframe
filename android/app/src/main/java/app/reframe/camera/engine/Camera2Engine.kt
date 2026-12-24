@@ -1419,7 +1419,7 @@ class Camera2Engine(private val context: Context) {
                 if (matchPreview && !wantRaw) {
                     previewRequestBuilder?.let { preview ->
                         fun <T> copy(key: CaptureRequest.Key<T>) {
-                            preview.get(key)?.let { safeSet(this, key, it) }
+                            preview.get(key)?.let { safeSet(builder, key, it) }
                         }
                         copy(CaptureRequest.TONEMAP_MODE)
                         copy(CaptureRequest.NOISE_REDUCTION_MODE)
