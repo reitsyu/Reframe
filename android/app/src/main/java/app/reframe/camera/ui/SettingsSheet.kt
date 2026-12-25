@@ -67,18 +67,6 @@ import app.reframe.camera.storage.MediaStorage
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class FrameGuide(val label: String, val ratio: Float?) {
-    OFF("Off", null),
-    SCOPE("2.39:1", 2.39f),
-    UNIVISIUM("2:1", 2f),
-    FLAT("1.85:1", 1.85f),
-    WIDE("16:9", 16f / 9f),
-    CLASSIC("3:2", 1.5f),
-    SQUARE("1:1", 1f),
-    PORTRAIT("4:5", 0.8f),
-    VERTICAL("9:16", 9f / 16f)
-}
-
 enum class GridMode(val label: String) {
     OFF("Off"),
     THIRDS("3×3"),
@@ -132,7 +120,6 @@ fun SettingsSheet(
     rawDiagnostics: List<DetectedLens>,
     reportedCameraIds: List<String>,
     preset: OpenGatePreset,
-    frameGuide: FrameGuide,
     gridMode: GridMode,
     showHistogram: Boolean,
     showLevel: Boolean,
@@ -153,7 +140,6 @@ fun SettingsSheet(
     onSelectFps: (Int) -> Unit,
     onSelectVideoProfile: (VideoProfile) -> Unit,
     onSelectBitrateMbps: (Int) -> Unit,
-    onSelectGuide: (FrameGuide) -> Unit,
     onSelectGrid: (GridMode) -> Unit,
     onToggleHistogram: () -> Unit,
     onToggleLevel: () -> Unit,
@@ -280,7 +266,7 @@ fun SettingsSheet(
                     )
                 )
                 BasicText(
-                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.8",
+                    text = if (showLensInfo) "${rawDiagnostics.size} Camera2 IDs probed" else "Reframe v0.4.81",
                     style = TextStyle(
                         color = SettingsColors.Subtle,
                         fontFamily = FontFamily.SansSerif,
@@ -843,7 +829,7 @@ fun SettingsSheet(
                             accent = accent,
                             onToggle = { toggleCard("video_profile") }
                         ) {
-                            VideoProfile.entries.forEach { profile ->
+                            (VideoProfile.entries - setOf(VideoProfile.FLAT, VideoProfile.DIRECT_LOG, VideoProfile.S_LOG_STYLE, VideoProfile.SAMSUNG_LOG, VideoProfile.SLOG3_10BIT)).forEach { profile ->
                                 val selected = profile == exposure.videoProfile
                                 val isBest = profile == rec
                                 val supportNote = when (profile) {
@@ -854,6 +840,7 @@ fun SettingsSheet(
                                     VideoProfile.S_LOG_STYLE -> if (activeLens?.supportsToneMapCurve == true) "Official Canon Log" else "Best-effort curve"
                                     VideoProfile.SAMSUNG_LOG -> if (activeLens?.supportsToneMapCurve == true) "Official Samsung Log (2025)" else "Best-effort curve"
                                     VideoProfile.FLAT -> if (activeLens?.supportsToneMapCurve == true) "Lifted neutral curve" else "Best-effort curve"
+                                    else -> if (activeLens?.supportsToneMapCurve == true) "Tone curve supported" else "Not supported on this lens"
                                 }
                                 Row(
                                     modifier = Modifier
@@ -1197,45 +1184,6 @@ fun SettingsSheet(
                     SettingsTab.ASSISTS -> {
                         SectionLabel("FRAMING")
 
-                        // Framing guides moved here so both Photo and Video (Open Gate) users find them immediately
-                        CollapsibleSettingsCard(
-                            kind = BadgeKind.FRAME,
-                            title = "Framing guides",
-                            subtitle = "Preview crop lines (like 9:16 or 2.39:1) without cropping the saved file",
-                            value = frameGuide.label,
-                            expanded = expandedCards["assist_guides"] ?: false,
-                            animationsEnabled = animationsEnabled,
-                            accent = accent,
-                            onToggle = { toggleCard("assist_guides") }
-                        ) {
-                            BasicText(
-                                text = "Great for shooting Open Gate 4:3 video once and checking how it will crop for vertical reels or widescreen edits.",
-                                style = TextStyle(color = SettingsColors.Muted, fontSize = 11.5.sp)
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                FrameGuide.entries.take(4).forEach { g ->
-                                    TonalChip(g.label, g == frameGuide, accent, Modifier.weight(1f)) {
-                                        onSelectGuide(g)
-                                    }
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                FrameGuide.entries.drop(4).forEach { g ->
-                                    TonalChip(g.label, g == frameGuide, accent, Modifier.weight(1f)) {
-                                        onSelectGuide(g)
-                                    }
-                                }
-                            }
-                        }
-
                         TonalSettingsCard {
                             CardTitleHeader(
                                 kind = BadgeKind.GRID,
@@ -1576,8 +1524,8 @@ fun SettingsSheet(
                         CollapsibleSettingsCard(
                             kind = BadgeKind.SPARK,
                             title = "What's new",
-                            subtitle = "Highlights in Reframe v0.4.8",
-                            value = "v0.4.8",
+                            subtitle = "Highlights in Reframe v0.4.81",
+                            value = "v0.4.81",
                             expanded = expandedCards["gen_changelog"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,

@@ -106,11 +106,9 @@ import app.reframe.camera.ui.FlashAutoIcon
 import app.reframe.camera.ui.FlashIcon
 import app.reframe.camera.ui.FlipCameraIcon
 import app.reframe.camera.ui.FormatIcon
-import app.reframe.camera.ui.FrameGuide
 import app.reframe.camera.ui.GalleryAppOption
 import app.reframe.camera.ui.GridIcon
 import app.reframe.camera.ui.GridMode
-import app.reframe.camera.ui.GuideFrameIcon
 import app.reframe.camera.ui.LevelIcon
 import app.reframe.camera.ui.LookIcon
 import app.reframe.camera.ui.PeakingIcon
@@ -188,7 +186,19 @@ class MainActivity : ComponentActivity() {
                     }
                 )
             } else {
-                ReframeCameraApp(engine = cameraEngine, prefs = prefsStore, activity = this)
+                // Same layout on narrow or zoomed displays: shrink slightly below 392dp wide
+                // and cap very large system fonts, which pushed controls into each other.
+                val base = androidx.compose.ui.platform.LocalDensity.current
+                val widthDp = androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp
+                val shrink = (widthDp / 392f).coerceIn(0.85f, 1f)
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
+                        density = base.density * shrink,
+                        fontScale = base.fontScale.coerceAtMost(1.15f)
+                    )
+                ) {
+                    ReframeCameraApp(engine = cameraEngine, prefs = prefsStore, activity = this@MainActivity)
+                }
             }
         }
     }
@@ -559,7 +569,6 @@ private fun ReframeCameraApp(
     var exposure by remember { mutableStateOf(initial.exposure) }
     var userPickedProfile by remember { mutableStateOf(initial.userPickedProfile) }
 
-    var frameGuide by remember { mutableStateOf(initial.frameGuide) }
     var gridMode by remember { mutableStateOf(initial.gridMode) }
     var showHistogram by remember { mutableStateOf(initial.showHistogram) }
     var showLevel by remember { mutableStateOf(initial.showLevel) }
@@ -687,7 +696,7 @@ private fun ReframeCameraApp(
         )
     }
     LaunchedEffect(
-        mode, preset, frameGuide, gridMode, showHistogram, showLevel,
+        mode, preset, gridMode, showHistogram, showLevel,
         showFocusPeaking, showClippingZebras, autoPeakingInMf,
         animationsEnabled, showProBarInPhoto, volumeShutterEnabled, keepScreenOn,
         autoWideSelfie, accentTheme, preferredGalleryPackage, userPickedProfile,
@@ -698,7 +707,6 @@ private fun ReframeCameraApp(
             PersistedAppState(
                 mode = mode,
                 preset = preset,
-                frameGuide = frameGuide,
                 gridMode = gridMode,
                 showHistogram = showHistogram,
                 showLevel = showLevel,
@@ -723,7 +731,6 @@ private fun ReframeCameraApp(
         PersistedAppState(
             mode = mode,
             preset = preset,
-            frameGuide = frameGuide,
             gridMode = gridMode,
             showHistogram = showHistogram,
             showLevel = showLevel,
@@ -746,7 +753,6 @@ private fun ReframeCameraApp(
     val applyPersistedState: (PersistedAppState) -> Unit = { loaded ->
         mode = loaded.mode
         preset = loaded.preset
-        frameGuide = loaded.frameGuide
         gridMode = loaded.gridMode
         showHistogram = loaded.showHistogram
         showLevel = loaded.showLevel
@@ -1811,7 +1817,7 @@ private fun ReframeCameraApp(
                             clippingEnabled = showClippingZebras
                         )
 
-                        CompositionOverlay(gridMode = gridMode, frameGuide = frameGuide)
+                        CompositionOverlay(gridMode = gridMode)
 
                         if (showLevel) {
                             HorizonLevelOverlay(tiltDeg = tiltAngleDeg, accent = accentTheme)
@@ -2208,7 +2214,7 @@ private fun ReframeCameraApp(
                                                 icon = { c -> LookIcon(Modifier.size(18.dp), c) }
                                             ) {
                                                 userPickedProfile = true
-                                                val all = VideoProfile.entries
+                                                val all = VideoProfile.entries - setOf(VideoProfile.FLAT, VideoProfile.DIRECT_LOG, VideoProfile.S_LOG_STYLE, VideoProfile.SAMSUNG_LOG, VideoProfile.SLOG3_10BIT)
                                                 val next = all[(all.indexOf(exposure.videoProfile) + 1) % all.size]
                                                 applyExposure(exposure.copy(videoProfile = next))
                                             }
@@ -2247,19 +2253,6 @@ private fun ReframeCameraApp(
                                         ) {
                                             val all = GridMode.entries
                                             gridMode = all[(all.indexOf(gridMode) + 1) % all.size]
-                                        }
-                                        if (mode != ReframeMode.VIDEO) {
-                                            QuickToolTile(
-                                                label = if (frameGuide == FrameGuide.OFF) "Guide" else frameGuide.label,
-                                                active = frameGuide != FrameGuide.OFF,
-                                                accent = accentTheme,
-                                                iconRotationDeg = iconRotationDeg,
-                                                modifier = Modifier.weight(1f),
-                                                icon = { c -> GuideFrameIcon(Modifier.size(18.dp), c) }
-                                            ) {
-                                                val all = FrameGuide.entries
-                                                frameGuide = all[(all.indexOf(frameGuide) + 1) % all.size]
-                                            }
                                         }
                                     }
 
@@ -2547,7 +2540,6 @@ private fun ReframeCameraApp(
                 rawDiagnostics = rawDiagnostics,
                 reportedCameraIds = reportedCameraIds,
                 preset = preset,
-                frameGuide = frameGuide,
                 gridMode = gridMode,
                 showHistogram = showHistogram,
                 showLevel = showLevel,
@@ -2573,7 +2565,6 @@ private fun ReframeCameraApp(
                 onSelectBitrateMbps = { mbps ->
                     applyExposure(exposure.copy(videoBitrateMbps = mbps.coerceIn(10, 200)))
                 },
-                onSelectGuide = { frameGuide = it },
                 onSelectGrid = { gridMode = it },
                 onToggleHistogram = { showHistogram = !showHistogram },
                 onToggleLevel = { showLevel = !showLevel },
@@ -2795,7 +2786,7 @@ private fun QuickToolTile(
 }
 
 @Composable
-private fun CompositionOverlay(gridMode: GridMode, frameGuide: FrameGuide) {
+private fun CompositionOverlay(gridMode: GridMode) {
     Canvas(modifier = Modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
@@ -2822,21 +2813,6 @@ private fun CompositionOverlay(gridMode: GridMode, frameGuide: FrameGuide) {
             GridMode.OFF -> Unit
         }
 
-        frameGuide.ratio?.let { targetRatio ->
-            val currentRatio = w / h
-            val maskColor = Color(0x70000000)
-            if (targetRatio > currentRatio) {
-                val boxH = w / targetRatio
-                val bar = (h - boxH) / 2f
-                drawRect(maskColor, Offset(0f, 0f), androidx.compose.ui.geometry.Size(w, bar))
-                drawRect(maskColor, Offset(0f, h - bar), androidx.compose.ui.geometry.Size(w, bar))
-            } else {
-                val boxW = h * targetRatio
-                val bar = (w - boxW) / 2f
-                drawRect(maskColor, Offset(0f, 0f), androidx.compose.ui.geometry.Size(bar, h))
-                drawRect(maskColor, Offset(w - bar, 0f), androidx.compose.ui.geometry.Size(bar, h))
-            }
-        }
     }
 }
 

@@ -11,7 +11,6 @@ import app.reframe.camera.engine.ProcessingPreset
 import app.reframe.camera.engine.ReframeMode
 import app.reframe.camera.engine.VideoCodec
 import app.reframe.camera.engine.VideoProfile
-import app.reframe.camera.ui.FrameGuide
 import app.reframe.camera.ui.GridMode
 import app.reframe.camera.ui.ReframeAccent
 import org.json.JSONObject
@@ -19,7 +18,6 @@ import org.json.JSONObject
 data class PersistedAppState(
     val mode: ReframeMode,
     val preset: OpenGatePreset,
-    val frameGuide: FrameGuide,
     val gridMode: GridMode,
     val showHistogram: Boolean,
     val showLevel: Boolean,
@@ -51,7 +49,6 @@ class PreferencesStore(context: Context) {
         return try {
             val mode = readEnum("mode", ReframeMode.PHOTO)
             val preset = readEnum("preset", OpenGatePreset.OG_28K)
-            val guide = readEnum("frame_guide", FrameGuide.OFF)
             val grid = readEnum("grid_mode", GridMode.THIRDS)
             val accentTheme = readEnum("accent_theme", ReframeAccent.SNOW)
             val videoProfile = parseVideoProfile(prefs.getString("video_profile", null), VideoProfile.STANDARD)
@@ -97,7 +94,6 @@ class PreferencesStore(context: Context) {
             PersistedAppState(
                 mode = mode,
                 preset = preset,
-                frameGuide = guide,
                 gridMode = grid,
                 showHistogram = prefs.getBoolean("show_histogram", false),
                 showLevel = prefs.getBoolean("show_level", false),
@@ -126,7 +122,6 @@ class PreferencesStore(context: Context) {
             prefs.edit()
                 .putString("mode", state.mode.name)
                 .putString("preset", state.preset.name)
-                .putString("frame_guide", state.frameGuide.name)
                 .putString("grid_mode", state.gridMode.name)
                 .putBoolean("show_histogram", state.showHistogram)
                 .putBoolean("show_level", state.showLevel)
@@ -190,7 +185,6 @@ class PreferencesStore(context: Context) {
             put("appVersion", "0.4.71")
             put("mode", state.mode.name)
             put("preset", state.preset.name)
-            put("frame_guide", state.frameGuide.name)
             put("grid_mode", state.gridMode.name)
             put("show_histogram", state.showHistogram)
             put("show_level", state.showLevel)
@@ -353,7 +347,6 @@ class PreferencesStore(context: Context) {
             val imported = fallback.copy(
                 mode = parseEnumCaseInsensitive(optStringAny(root, expObj, "mode"), fallback.mode),
                 preset = parsePreset(optStringAny(root, expObj, "preset", "openGateId"), fallback.preset),
-                frameGuide = parseFrameGuide(optStringAny(root, expObj, "frame_guide", "frameGuide", "guideRatio"), fallback.frameGuide),
                 gridMode = parseGridMode(optStringAny(root, expObj, "grid_mode", "gridMode", "gridOverlay"), fallback.gridMode),
                 showHistogram = optBoolAny(root, expObj, fallback.showHistogram, "show_histogram", "showHistogram"),
                 showLevel = optBoolAny(root, expObj, fallback.showLevel, "show_level", "showLevel", "horizonLevel"),
@@ -384,7 +377,6 @@ class PreferencesStore(context: Context) {
     private fun defaultState(): PersistedAppState = PersistedAppState(
         mode = ReframeMode.PHOTO,
         preset = OpenGatePreset.OG_28K,
-        frameGuide = FrameGuide.OFF,
         gridMode = GridMode.THIRDS,
         showHistogram = false,
         showLevel = false,
@@ -548,19 +540,6 @@ class PreferencesStore(context: Context) {
             "EMERALD", "GREEN" -> ReframeAccent.EMERALD
             "CORAL", "RED", "ORANGE" -> ReframeAccent.CORAL
             "IRIS", "PURPLE", "VIOLET" -> ReframeAccent.IRIS
-            else -> parseEnumCaseInsensitive(raw, fallback)
-        }
-    }
-
-    private fun parseFrameGuide(raw: String?, fallback: FrameGuide): FrameGuide {
-        return when (normalize(raw)) {
-            "OFF", "NONE" -> FrameGuide.OFF
-            "SCOPE", "2.39:1" -> FrameGuide.SCOPE
-            "WIDE", "16:9", "17:9", "2.00:1" -> FrameGuide.WIDE
-            "CLASSIC", "3:2" -> FrameGuide.CLASSIC
-            "SQUARE", "1:1" -> FrameGuide.SQUARE
-            "PORTRAIT", "4:5" -> FrameGuide.PORTRAIT
-            "VERTICAL", "9:16" -> FrameGuide.VERTICAL
             else -> parseEnumCaseInsensitive(raw, fallback)
         }
     }

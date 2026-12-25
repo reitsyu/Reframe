@@ -99,6 +99,14 @@ enum class VideoProfile(
     val shortLabel: String,
     val description: String
 ) {
+    REC709("rec709", "Rec.709", "REC709", "Standard Rec.709 curve."),
+    SRGB("srgb", "sRGB", "sRGB", "Standard sRGB curve."),
+    LOG_FINE("log_fine", "Log (Fine)", "LOG1", "Slightly flatter, for gentle grading."),
+    LOG_LOW("log_low", "Log (Low)", "LOG2", "Lifted shadows for light grading."),
+    LOG_MEDIUM("log_medium", "Log (Medium)", "LOG3", "Balanced flat look."),
+    LOG_STRONG("log_strong", "Log (Strong)", "LOG4", "Very flat, needs grading."),
+    LOG_EXTRA("log_extra", "Log (Extra strong)", "LOG5", "Flattest; may show noise and banding."),
+    GAMMA("gamma", "Gamma 2.2", "GAMMA", "Plain 2.2 gamma curve."),
     STANDARD("standard", "Standard 709", "709", "Native Rec.709 ISP curve ready to share straight away."),
     FLAT("flat", "Flat Neutral", "FLAT", "Lifted neutral curve with open shadows for light grading."),
     DIRECT_LOG("direct_log", "DirectLog", "LOG", "Balanced flat logarithmic curve tuned to match S-Log3 brightness."),
@@ -466,10 +474,6 @@ class Camera2Engine(private val context: Context) {
         private set
     var evStep: Float = 1f / 3f
         private set
-    // Auto mode in dim rooms: hold back 2/3 EV so the scene is not forced bright
-    @Volatile
-    private var dimSceneBias = false
-    private fun dimBiasSteps(): Int = if (dimSceneBias) -((2f / 3f) / evStep).roundToInt() else 0
     var minFocusDistance: Float = 0f
         private set
 
@@ -805,7 +809,7 @@ class Camera2Engine(private val context: Context) {
         }
         val recommendedProfile = when {
             supportsHlg10 -> VideoProfile.HLG10
-            supportsToneMapCurve -> VideoProfile.DIRECT_LOG
+            supportsToneMapCurve -> VideoProfile.LOG_MEDIUM
             else -> VideoProfile.STANDARD
         }
 
@@ -2225,22 +2229,8 @@ class Camera2Engine(private val context: Context) {
                 lastAutoTelemetryMs = now
                 try {
                     lastAutoAeState = result.get(CaptureResult.CONTROL_AE_STATE)
-                    // Hysteresis (on at ISO 1200, off below 500) stops the brightness from pumping
-                    val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
-                    val dim = if (dimSceneBias) iso >= 500 else iso >= 1200
-                    val ev = request.get(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION)
-                    if (iso > 0 && ev != null && dim != dimSceneBias &&
-                        request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) {
-                        val oldBias = dimBiasSteps()
-                        dimSceneBias = dim
-                        previewRequestBuilder?.let { b ->
-                            safeSet(b, CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
-                                (ev - oldBias + dimBiasSteps()).coerceIn(evRange.lower, evRange.upper))
-                            try { session.setRepeatingRequest(b.build(), this, backgroundHandler) } catch (_: Throwable) {}
-                        }
-                    }
-                    result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (it > 0) lastAutoIso = it }
-                    result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (it > 0L) lastAutoExposureNs = it }
+                    result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (it > 0 && request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) lastAutoIso = it }
+                    result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (it > 0L && request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) lastAutoExposureNs = it }
                     if (minFocusDistance > 0.01f) {
                         result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { d ->
                             lastAutoFocusNormalized = (1f - (d / minFocusDistance)).coerceIn(0f, 1f)
@@ -2485,7 +2475,7 @@ class Camera2Engine(private val context: Context) {
                 safeSet(
                     builder,
                     CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
-                    (state.evStepIndex + dimBiasSteps()).coerceIn(evRange.lower, evRange.upper.coerceAtLeast(evRange.lower))
+                    state.evStepIndex.coerceIn(evRange.lower, evRange.upper.coerceAtLeast(evRange.lower))
                 )
             }
             safeSet(builder, CaptureRequest.CONTROL_AE_LOCK, state.aeLocked || recordLock)
@@ -2569,12 +2559,8 @@ class Camera2Engine(private val context: Context) {
         // NEVER override the phone ISP's adaptive tone curve in Photo/RAW, Rec.709 Video, or native HLG10.
         val useVideoLogCurve = mode == ReframeMode.VIDEO &&
             lens.supportsToneMapCurve &&
-            (state.videoProfile == VideoProfile.FLAT ||
-                state.videoProfile == VideoProfile.DIRECT_LOG ||
-                state.videoProfile == VideoProfile.S_LOG_STYLE ||
-                state.videoProfile == VideoProfile.SAMSUNG_LOG ||
-                state.videoProfile == VideoProfile.SLOG3_10BIT ||
-                (state.videoProfile == VideoProfile.HLG10 && !lens.supportsHlg10))
+            state.videoProfile != VideoProfile.STANDARD &&
+            !(state.videoProfile == VideoProfile.HLG10 && lens.supportsHlg10)
 
         if (useVideoLogCurve) {
             val curve = buildToneMapCurve(
@@ -2655,7 +2641,7 @@ class Camera2Engine(private val context: Context) {
      * When [logLift] == 0f, curves evaluate the pure unmodified official transfer functions.
      */
     private fun buildToneMapCurve(profile: VideoProfile, maxPoints: Int, logLift: Float = 0f): TonemapCurve? {
-        val count = maxPoints.coerceIn(16, 48)
+        val count = maxPoints.coerceIn(2, 64)
         val points = FloatArray(count * 2)
         var prevY = 0f
         val safeLift = logLift.coerceIn(-0.25f, 0.70f)
@@ -2740,6 +2726,13 @@ class Camera2Engine(private val context: Context) {
                     0.105 + pureLog * 0.77
                 }
                 VideoProfile.S_LOG_STYLE -> canonLog(x)
+                VideoProfile.REC709 -> if (x < 0.018) 4.5 * x else 1.099 * x.pow(0.45) - 0.099
+                VideoProfile.GAMMA -> x.pow(1.0 / 2.2)
+                VideoProfile.LOG_FINE -> ln(1.0 + 10.0 * x) / ln(11.0)
+                VideoProfile.LOG_LOW -> ln(1.0 + 32.0 * x) / ln(33.0)
+                VideoProfile.LOG_MEDIUM -> ln(1.0 + 100.0 * x) / ln(101.0)
+                VideoProfile.LOG_STRONG -> ln(1.0 + 224.0 * x) / ln(225.0)
+                VideoProfile.LOG_EXTRA -> ln(1.0 + 500.0 * x) / ln(501.0)
                 VideoProfile.SAMSUNG_LOG -> samsungLog(x)
                 VideoProfile.SLOG3_10BIT -> sonySLog3(x)
                 VideoProfile.HLG10 -> rec2100Hlg(xRaw.toDouble())

@@ -14,8 +14,8 @@ android {
         applicationId = "app.reframe.camera"
         minSdk = 28
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.4.8"
+        versionCode = 15
+        versionName = "0.4.81"
         resourceConfigurations += listOf("en")
     }
 
