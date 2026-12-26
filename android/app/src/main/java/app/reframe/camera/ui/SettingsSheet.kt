@@ -61,6 +61,7 @@ import app.reframe.camera.engine.ManualExposureState
 import app.reframe.camera.engine.OpenGatePreset
 import app.reframe.camera.engine.PhotoAspect
 import app.reframe.camera.engine.PhotoFormat
+import app.reframe.camera.engine.VideoAspect
 import app.reframe.camera.engine.VideoCodec
 import app.reframe.camera.engine.VideoProfile
 import app.reframe.camera.storage.MediaStorage
@@ -989,18 +990,34 @@ fun SettingsSheet(
                         }
 
                         SectionLabel("FORMAT & CAPTURE")
-                        // Frame Rate & Resolution
+                        // Frame Rate, Video Aspect Ratio & Native Resolution (fixes 2040x1536 Open Gate + expands video aspect choices)
                         val supportedFps = activeLens?.supportedFps ?: listOf(24, 30, 60)
+                        val activeVideoAspect = exposure.videoAspect
+                        val nativeAspectSizes = remember(activeLens?.key, activeVideoAspect) {
+                            activeLens?.let { Camera2Engine.videoSizesForAspect(it, activeVideoAspect) }?.take(10) ?: emptyList()
+                        }
+                        val effectiveVideoSize = remember(activeLens?.key, preset, activeVideoAspect, exposure.selectedVideoSizeKey) {
+                            activeLens?.let {
+                                Camera2Engine.pickEffectiveVideoSize(it, preset, activeVideoAspect, exposure.selectedVideoSizeKey)
+                            }
+                        }
+                        val videoSizeSubtitle = "${effectiveVideoSize?.width ?: preset.outputWidth}×${effectiveVideoSize?.height ?: preset.outputHeight} · ${activeVideoAspect.label} · ${exposure.fps} fps"
+                        val videoSizeBadge = if (exposure.selectedVideoSizeKey != null) activeVideoAspect.label else preset.shortLabel
                         CollapsibleSettingsCard(
                             kind = BadgeKind.RATIO,
                             title = "Frame rate & size",
-                            subtitle = "${preset.outputWidth}×${preset.outputHeight} · ${exposure.fps} fps",
-                            value = preset.shortLabel,
+                            subtitle = videoSizeSubtitle,
+                            value = videoSizeBadge,
                             expanded = expandedCards["video_size"] ?: false,
                             animationsEnabled = animationsEnabled,
                             accent = accent,
                             onToggle = { toggleCard("video_size") }
                         ) {
+                            BasicText(
+                                text = "FRAME RATE (FPS)",
+                                style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.SansSerif, fontSize = 10.sp)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1020,28 +1037,140 @@ fun SettingsSheet(
                             CardDivider()
                             Spacer(modifier = Modifier.height(8.dp))
                             BasicText(
+                                text = "VIDEO ASPECT RATIO",
+                                style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.SansSerif, fontSize = 10.sp)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            VideoAspect.entries.chunked(4).forEach { aspectRow ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    aspectRow.forEach { aspect ->
+                                        val supported = activeLens?.let {
+                                            Camera2Engine.videoSizesForAspect(it, aspect).isNotEmpty()
+                                        } ?: (aspect == VideoAspect.RATIO_4_3 || aspect == VideoAspect.RATIO_16_9)
+                                        TonalChip(
+                                            label = aspect.label,
+                                            active = activeVideoAspect == aspect && supported,
+                                            accent = accent,
+                                            modifier = Modifier.weight(1f),
+                                            enabled = supported
+                                        ) {
+                                            if (aspect == VideoAspect.RATIO_4_3 && !preset.isOpenGate) {
+                                                val targetPreset = activeLens?.let { lens ->
+                                                    OpenGatePreset.entries.filter { it.isOpenGate }
+                                                        .firstOrNull { Camera2Engine.isVideoPresetSupported(lens, it) }
+                                                } ?: OpenGatePreset.OG_2040
+                                                onSelectPreset(targetPreset)
+                                            } else if (aspect == VideoAspect.RATIO_16_9 && preset.isOpenGate) {
+                                                val targetPreset = activeLens?.let { lens ->
+                                                    OpenGatePreset.entries.filter { !it.isOpenGate }
+                                                        .firstOrNull { Camera2Engine.isVideoPresetSupported(lens, it) }
+                                                } ?: OpenGatePreset.VID_1080_169
+                                                onSelectPreset(targetPreset)
+                                            }
+                                            onUpdateExposure(
+                                                exposure.copy(
+                                                    videoAspect = aspect,
+                                                    selectedVideoSizeKey = null
+                                                )
+                                            )
+                                        }
+                                    }
+                                    repeat(4 - aspectRow.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+
+                            if (nativeAspectSizes.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                CardDivider()
+                                Spacer(modifier = Modifier.height(8.dp))
+                                BasicText(
+                                    text = "NATIVE ${activeVideoAspect.label} RESOLUTIONS",
+                                    style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.SansSerif, fontSize = 10.sp)
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                BasicText(
+                                    text = "Pick an exact sensor/encoder size (e.g. 2040×1536 for 2×2-binned 4:3 Open Gate). If a phone encoder rejects a custom size, Reframe tries H.264 and same-ratio fallbacks automatically.",
+                                    style = TextStyle(color = SettingsColors.Muted, fontSize = 11.sp)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                nativeAspectSizes.forEachIndexed { idx, sz ->
+                                    val key = "${sz.width}x${sz.height}"
+                                    val isSelected = if (exposure.selectedVideoSizeKey == null) {
+                                        effectiveVideoSize?.width == sz.width && effectiveVideoSize.height == sz.height
+                                    } else {
+                                        exposure.selectedVideoSizeKey == key
+                                    }
+                                    val mp = (sz.width.toLong() * sz.height.toLong()) / 1_000_000f
+                                    val note = when {
+                                        sz.width == 2040 && sz.height == 1536 -> "2×2-binned Open Gate (MotionCam match)"
+                                        sz.width == 2048 && sz.height == 1536 -> "2K Open Gate 4:3"
+                                        idx == 0 -> "Highest native ${activeVideoAspect.label} size on this lens"
+                                        else -> "${activeVideoAspect.label} native output"
+                                    }
+                                    TonalSelectRow(
+                                        title = "${sz.width}×${sz.height}",
+                                        subtitle = note,
+                                        trailing = String.format("%.1f MP", mp),
+                                        selected = isSelected,
+                                        enabled = true,
+                                        accent = accent
+                                    ) {
+                                        val matchedPreset = OpenGatePreset.entries.firstOrNull {
+                                            it.outputWidth == sz.width && it.outputHeight == sz.height
+                                        }
+                                        if (matchedPreset != null) {
+                                            onSelectPreset(matchedPreset)
+                                        }
+                                        onUpdateExposure(
+                                            exposure.copy(
+                                                videoAspect = activeVideoAspect,
+                                                selectedVideoSizeKey = key
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            CardDivider()
+                            Spacer(modifier = Modifier.height(8.dp))
+                            BasicText(
                                 text = "OPEN GATE (4:3)",
                                 style = TextStyle(color = SettingsColors.Subtle, fontFamily = FontFamily.SansSerif, fontSize = 10.sp)
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            val videoSizes = activeLens?.availableVideoSizes ?: emptyList()
                             OpenGatePreset.entries.filter { it.isOpenGate }.forEach { p ->
-                                val supported = if (videoSizes.isEmpty()) {
-                                    p.outputWidth <= maxW + 160
-                                } else {
-                                    videoSizes.any {
-                                        abs((it.width.toDouble() / it.height.toDouble()) - (4.0 / 3.0)) < 0.08 &&
-                                            it.width >= p.outputWidth - 120
-                                    }
-                                }
+                                val supported = activeLens?.let {
+                                    Camera2Engine.isVideoPresetSupported(it, p)
+                                } ?: (p.outputWidth <= maxW + 160)
                                 TonalSelectRow(
                                     title = p.shortLabel,
-                                    subtitle = if (p.isDownscaledFrom4K) "${p.outputWidth}×${p.outputHeight} · 4:3 downscaled" else "${p.outputWidth}×${p.outputHeight}",
+                                    subtitle = if (p.outputWidth == 2040 && p.outputHeight == 1536) {
+                                        "2040×1536 · 2×2-binned 4:3"
+                                    } else if (p.isDownscaledFrom4K) {
+                                        "${p.outputWidth}×${p.outputHeight} · 4:3 downscaled"
+                                    } else {
+                                        "${p.outputWidth}×${p.outputHeight}"
+                                    },
                                     trailing = if (supported) "4:3 OG" else "N/A",
-                                    selected = p == preset,
+                                    selected = p == preset && activeVideoAspect == VideoAspect.RATIO_4_3 && exposure.selectedVideoSizeKey == null,
                                     enabled = supported,
                                     accent = accent
-                                ) { onSelectPreset(p) }
+                                ) {
+                                    onSelectPreset(p)
+                                    onUpdateExposure(
+                                        exposure.copy(
+                                            videoAspect = VideoAspect.RATIO_4_3,
+                                            selectedVideoSizeKey = null
+                                        )
+                                    )
+                                }
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                             BasicText(
@@ -1050,22 +1179,68 @@ fun SettingsSheet(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             OpenGatePreset.entries.filter { !it.isOpenGate }.forEach { p ->
-                                val supported = if (videoSizes.isEmpty()) {
-                                    p.outputWidth <= maxW + 160
-                                } else {
-                                    videoSizes.any {
-                                        abs((it.width.toDouble() / it.height.toDouble()) - (16.0 / 9.0)) < 0.08 &&
-                                            it.width >= p.outputWidth - 120
-                                    }
-                                }
+                                val supported = activeLens?.let {
+                                    Camera2Engine.isVideoPresetSupported(it, p)
+                                } ?: (p.outputWidth <= maxW + 160)
                                 TonalSelectRow(
                                     title = p.shortLabel,
                                     subtitle = "${p.outputWidth}×${p.outputHeight}",
                                     trailing = if (supported) "16:9" else "N/A",
-                                    selected = p == preset,
+                                    selected = p == preset && activeVideoAspect == VideoAspect.RATIO_16_9 && exposure.selectedVideoSizeKey == null,
                                     enabled = supported,
                                     accent = accent
-                                ) { onSelectPreset(p) }
+                                ) {
+                                    onSelectPreset(p)
+                                    onUpdateExposure(
+                                        exposure.copy(
+                                            videoAspect = VideoAspect.RATIO_16_9,
+                                            selectedVideoSizeKey = null
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        // Video Shutter Unit Toggle (Speed 1/s <-> Angle °)
+                        TonalSettingsCard {
+                            CardTitleHeader(
+                                kind = BadgeKind.SPEED,
+                                title = "Shutter readout unit",
+                                subtitle = "Show normal shutter speeds (1/30, 1/60, 1/120) or cinema shutter angle (180°). You can also switch right inside the Pro shutter dial.",
+                                value = if (exposure.videoShutterAsSpeed) "1/s" else "°",
+                                accent = accent
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                TonalChip(
+                                    label = "Speed (1/s)",
+                                    active = exposure.videoShutterAsSpeed,
+                                    accent = accent,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    val fps = exposure.fps.coerceAtLeast(24).toFloat()
+                                    val rawDenom = ((fps * 360f) / exposure.shutterAngleDeg.coerceIn(1f, 360f)).roundToInt()
+                                    val videoStops = listOf(4000, 2000, 1000, 500, 250, 240, 200, 125, 120, 100, 60, 50, 48, 30, 25, 24)
+                                        .filter { it >= exposure.fps }
+                                        .ifEmpty { listOf(exposure.fps, exposure.fps * 2) }
+                                    val snapped = videoStops.minByOrNull { abs(it - rawDenom) } ?: (exposure.fps * 2)
+                                    onUpdateExposure(exposure.copy(videoShutterAsSpeed = true, shutterSpeedDenom = snapped))
+                                }
+                                TonalChip(
+                                    label = "Angle (°)",
+                                    active = !exposure.videoShutterAsSpeed,
+                                    accent = accent,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    val fps = exposure.fps.coerceAtLeast(24).toFloat()
+                                    val rawAngle = (fps / exposure.shutterSpeedDenom.coerceAtLeast(1) * 360f).coerceIn(45f, 360f)
+                                    val angleStops = listOf(45f, 60f, 90f, 120f, 144f, 172.8f, 180f, 216f, 270f, 360f)
+                                    val snapped = angleStops.minByOrNull { abs(it - rawAngle) } ?: 180f
+                                    onUpdateExposure(exposure.copy(videoShutterAsSpeed = false, shutterAngleDeg = snapped))
+                                }
                             }
                         }
 
@@ -1475,12 +1650,14 @@ fun SettingsSheet(
                             onToggle = { toggleCard("gen_changelog") }
                         ) {
                             listOf(
+                                "Fixed Open Gate 2040×1536 recording (plus 1600×1200) by probing both MediaRecorder and SurfaceTexture even-dimension sizes and retrying exact-size H.264/bitrate/same-ratio fallbacks before dropping to 16:9",
+                                "Added Video shutter speed numbers (1/24, 1/30, 1/48, 1/50, 1/60, 1/100, 1/120…) with a one-tap 1/s ↔ ° toggle inside the Video shutter dial and Settings",
+                                "Added Video aspect ratio picker (4:3, 16:9, 3:2, 5:4, 1:1, 2:1, 2.39:1) and native video resolution selector tailored to each lens",
+                                "Improved Camera2 lens detection compatibility across sensors by widening main lens detection, skipping tiny auxiliary stubs, and prioritizing RAW/video-capable lenses",
                                 "Fixed landscape AE/AF lock, auto-wide, and notice banners clipping off the edge by anchoring them cleanly along the physical top edge alongside the REC badge",
                                 "Rebuilt Auto Flash metering to wait for the real pre-flash cycle instead of firing early on stale frames, and added front fill-light settle timing so flash photos stay properly lit",
                                 "Cut background battery draw: hardware face detection now runs only on the front camera with Auto-Wide enabled, orientation polling relaxes when Horizon Level is off, live assists run lazily at ~11 fps, and Settings allows the screen to dim",
-                                "Reorganized Settings into Photo, Video, Assists, and General — moving Framing guides to Assists and Sharpening & noise (ISP) to Photo — with clearer plain-English descriptions, stronger contrast, and larger accessible touch targets",
-                                "Fixed autofocus showing FF on Redmi Note 12 4G across zoom stops and upgraded Focus Peaking and clipping zebras",
-                                "Lifted Flat, DirectLog, and Canon Log curves to match Sony S-Log3 and Samsung Log brightness on POCO F7"
+                                "Reorganized Settings into Photo, Video, Assists, and General — moving Framing guides to Assists and Sharpening & noise (ISP) to Photo — with clearer plain-English descriptions, stronger contrast, and larger accessible touch targets"
                             ).forEach { note ->
                                 Row(
                                     modifier = Modifier.padding(vertical = 3.dp),

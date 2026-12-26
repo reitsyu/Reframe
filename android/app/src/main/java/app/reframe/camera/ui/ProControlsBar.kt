@@ -81,9 +81,10 @@ fun ProControlsBar(
         !exposure.wbAuto ||
         exposure.manualFocus
 
+    val useAngleInVideo = mode == ReframeMode.VIDEO && !exposure.videoShutterAsSpeed
     val shutterLabel = when {
         exposure.shutterAuto -> "AUTO"
-        mode == ReframeMode.VIDEO -> "${exposure.shutterAngleDeg.roundToInt()}°"
+        useAngleInVideo -> "${exposure.shutterAngleDeg.roundToInt()}°"
         exposure.shutterSpeedDenom == 1 -> "1s"
         else -> "1/${exposure.shutterSpeedDenom}"
     }
@@ -166,7 +167,7 @@ fun ProControlsBar(
 
             ParamSlot(
                 value = if (exposure.shutterAuto) "AUTO" else shutterLabel,
-                label = if (mode == ReframeMode.VIDEO) "ANG" else "S",
+                label = if (useAngleInVideo) "ANG" else "S",
                 supported = manualSensor,
                 active = selectedParam == ProParameter.S || !exposure.shutterAuto,
                 selected = selectedParam == ProParameter.S,
@@ -304,8 +305,15 @@ private fun HyperOsScrollingRuler(
         val base = listOf(50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 6400)
         base.filter { it in engine.isoRange.lower..engine.isoRange.upper }.ifEmpty { listOf(100, 200, 400, 800, 1600) }
     }
-    val shutterStops = remember {
-        listOf(4000, 2000, 1000, 500, 250, 200, 125, 100, 60, 50, 48, 30, 24, 15, 8, 4, 2, 1)
+    val useAngle = mode == ReframeMode.VIDEO && !exposure.videoShutterAsSpeed
+    val videoSpeedMode = mode == ReframeMode.VIDEO && exposure.videoShutterAsSpeed
+    val shutterStops = remember(mode, videoSpeedMode, exposure.fps) {
+        if (videoSpeedMode) {
+            val base = listOf(4000, 2000, 1000, 500, 250, 240, 200, 125, 120, 100, 60, 50, 48, 30, 25, 24)
+            base.filter { it >= exposure.fps }.ifEmpty { base }
+        } else {
+            listOf(4000, 2000, 1000, 500, 250, 200, 125, 100, 60, 50, 48, 30, 24, 15, 8, 4, 2, 1)
+        }
     }
     val angleStops = remember {
         listOf(45f, 60f, 90f, 120f, 144f, 172.8f, 180f, 216f, 270f, 360f)
@@ -317,7 +325,7 @@ private fun HyperOsScrollingRuler(
         (0..20).map { it / 20f }
     }
 
-    val options = remember(param, mode, evSteps, isoStops) {
+    val options = remember(param, mode, useAngle, evSteps, isoStops, shutterStops) {
         when (param) {
             ProParameter.EV -> evSteps.map { step ->
                 val v = step * engine.evStep
@@ -327,16 +335,16 @@ private fun HyperOsScrollingRuler(
                 } else null
                 RulerOption(lbl, major)
             }
-            ProParameter.S -> if (mode == ReframeMode.VIDEO) {
+            ProParameter.S -> if (useAngle) {
                 angleStops.map { deg ->
                     val lbl = if (deg % 1f == 0f) "${deg.roundToInt()}°" else "${deg}°"
                     val major = if (deg == 90f || deg == 180f || deg == 270f || deg == 360f) lbl else null
                     RulerOption(lbl, major)
                 }
             } else {
-                shutterStops.mapIndexed { i, d ->
+                shutterStops.map { d ->
                     val lbl = if (d == 1) "1s" else "1/$d"
-                    val major = if (d in listOf(4000, 500, 125, 30, 4, 1)) lbl else null
+                    val major = if (d in listOf(4000, 500, 240, 120, 125, 60, 50, 30, 24, 4, 1)) lbl else null
                     RulerOption(lbl, major)
                 }
             }
@@ -366,13 +374,14 @@ private fun HyperOsScrollingRuler(
         }
     }
 
-    val defaultIndex = remember(param, mode, evSteps, isoStops) {
+    val defaultIndex = remember(param, mode, useAngle, evSteps, isoStops, shutterStops) {
         when (param) {
             ProParameter.EV -> evSteps.indexOf(0).coerceAtLeast(0)
-            ProParameter.S -> if (mode == ReframeMode.VIDEO) {
+            ProParameter.S -> if (useAngle) {
                 angleStops.indexOfFirst { abs(it - 180f) < 1f }.coerceAtLeast(0)
             } else {
-                shutterStops.indexOf(60).let { if (it >= 0) it else 7 }
+                val target = if (videoSpeedMode) (exposure.fps * 2) else 60
+                shutterStops.indices.minByOrNull { abs(shutterStops[it] - target) } ?: 0
             }
             ProParameter.ISO -> isoStops.indices.minByOrNull { abs(isoStops[it] - 400) } ?: 0
             ProParameter.WB -> wbStops.indices.minByOrNull { abs(wbStops[it] - 5200) } ?: 14
@@ -382,13 +391,17 @@ private fun HyperOsScrollingRuler(
 
     val currentIndex = when (param) {
         ProParameter.EV -> evSteps.indexOf(exposure.evStepIndex).coerceAtLeast(0)
-        ProParameter.S -> if (mode == ReframeMode.VIDEO) {
-            angleStops.indexOfFirst { abs(it - exposure.shutterAngleDeg) < 1f }.let { if (it >= 0) it else 6 }
+        ProParameter.S -> if (useAngle) {
+            val targetDeg = if (exposure.shutterAuto) {
+                (exposure.fps * (engine.lastAutoExposureNs.coerceAtLeast(250_000L) / 1_000_000_000f) * 360f)
+                    .coerceIn(45f, 360f)
+            } else exposure.shutterAngleDeg
+            angleStops.indices.minByOrNull { abs(angleStops[it] - targetDeg) } ?: 6
         } else {
             val targetDenom = if (exposure.shutterAuto) {
                 (1_000_000_000.0 / engine.lastAutoExposureNs.coerceAtLeast(250_000L)).roundToInt().coerceIn(1, 4000)
             } else exposure.shutterSpeedDenom
-            shutterStops.indices.minByOrNull { abs(shutterStops[it] - targetDenom) } ?: 7
+            shutterStops.indices.minByOrNull { abs(shutterStops[it] - targetDenom) } ?: 0
         }
         ProParameter.ISO -> {
             val targetIso = if (exposure.isoAuto) engine.lastAutoIso else exposure.iso
@@ -418,8 +431,8 @@ private fun HyperOsScrollingRuler(
     }
 
     val maxIdx = (options.size - 1).coerceAtLeast(1)
-    var dragPos by remember(param, mode) { mutableFloatStateOf(currentIndex.toFloat()) }
-    var isDragging by remember(param, mode) { mutableStateOf(false) }
+    var dragPos by remember(param, mode, useAngle, shutterStops.size) { mutableFloatStateOf(currentIndex.toFloat()) }
+    var isDragging by remember(param, mode, useAngle, shutterStops.size) { mutableStateOf(false) }
 
     val latestExposure by rememberUpdatedState(exposure)
     val latestOnChange by rememberUpdatedState(onChange)
@@ -442,12 +455,12 @@ private fun HyperOsScrollingRuler(
                     )
                 )
             }
-            ProParameter.S -> if (mode == ReframeMode.VIDEO) {
+            ProParameter.S -> if (useAngle) {
                 val deg = angleStops.getOrNull(clamped) ?: 180f
                 // Keep ISO auto if untouched -> true shutter priority!
                 latestOnChange(ex.copy(shutterAngleDeg = deg, shutterAuto = false, aeLocked = false))
             } else {
-                val denom = shutterStops.getOrNull(clamped) ?: 60
+                val denom = shutterStops.getOrNull(clamped) ?: (ex.fps * 2)
                 latestOnChange(ex.copy(shutterSpeedDenom = denom, shutterAuto = false, aeLocked = false))
             }
             ProParameter.ISO -> {
@@ -475,18 +488,72 @@ private fun HyperOsScrollingRuler(
             .padding(top = 6.dp, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Large centered HyperOS value readout floating above the needle
-        BasicText(
-            text = readoutText,
+        // Large centered HyperOS value readout floating above the needle (+ compact 1/s <-> ° toggle in Video)
+        Row(
             modifier = Modifier.graphicsLayer { rotationZ = iconRotationDeg },
-            style = TextStyle(
-                color = if (isAuto && param != ProParameter.EV) Color(0xCCFFFFFF) else accent.primary,
-                fontFamily = FontFamily.SansSerif,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.4.sp
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BasicText(
+                text = readoutText,
+                style = TextStyle(
+                    color = if (isAuto && param != ProParameter.EV) Color(0xCCFFFFFF) else accent.primary,
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.4.sp
+                )
             )
-        )
+            if (mode == ReframeMode.VIDEO && param == ProParameter.S) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0x22FFFFFF))
+                        .border(0.75.dp, Color(0x36FFFFFF), RoundedCornerShape(6.dp))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    listOf(true to "1/s", false to "°").forEach { (asSpeed, label) ->
+                        val active = exposure.videoShutterAsSpeed == asSpeed
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (active) accent.primary else Color.Transparent)
+                                .clickable {
+                                    if (!active) {
+                                        ReframeHaptics.tick(context, view)
+                                        val fps = exposure.fps.coerceAtLeast(24).toFloat()
+                                        if (asSpeed) {
+                                            val rawDenom = ((fps * 360f) / exposure.shutterAngleDeg.coerceIn(1f, 360f)).roundToInt()
+                                            val videoStops = listOf(4000, 2000, 1000, 500, 250, 240, 200, 125, 120, 100, 60, 50, 48, 30, 25, 24)
+                                                .filter { it >= exposure.fps }
+                                                .ifEmpty { listOf(exposure.fps, exposure.fps * 2) }
+                                            val snappedDenom = videoStops.minByOrNull { abs(it - rawDenom) } ?: (exposure.fps * 2)
+                                            onChange(exposure.copy(videoShutterAsSpeed = true, shutterSpeedDenom = snappedDenom))
+                                        } else {
+                                            val rawAngle = (fps / exposure.shutterSpeedDenom.coerceAtLeast(1) * 360f).coerceIn(45f, 360f)
+                                            val snappedAngle = angleStops.minByOrNull { abs(it - rawAngle) } ?: 180f
+                                            onChange(exposure.copy(videoShutterAsSpeed = false, shutterAngleDeg = snappedAngle))
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                text = label,
+                                style = TextStyle(
+                                    color = if (active) accent.onPrimary else Color(0xCCFFFFFF),
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
         Spacer(modifier = Modifier.height(2.dp))
 
         Row(
@@ -536,7 +603,7 @@ private fun HyperOsScrollingRuler(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .pointerInput(param, mode, maxIdx) {
+                    .pointerInput(param, mode, useAngle, maxIdx) {
                         detectTapGestures { offset ->
                             val spacingPx = 24f
                             val cx = size.width / 2f
@@ -548,7 +615,7 @@ private fun HyperOsScrollingRuler(
                             }
                         }
                     }
-                    .pointerInput(param, mode, maxIdx) {
+                    .pointerInput(param, mode, useAngle, maxIdx) {
                         detectHorizontalDragGestures(
                             onDragStart = {
                                 isDragging = true

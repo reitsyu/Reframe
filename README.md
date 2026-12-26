@@ -68,11 +68,14 @@ Every build is signed with the same deterministic keystore, so you can install n
 
 ## What's New in v0.4.81
 
+- **2040×1536 Open Gate & Native Video Resolutions** — Added `2040 OG` (`2040×1536`) and `1600 OG` (`1600×1200`), merged `SurfaceTexture` even-dimension sizes when HAL omits them from `MediaRecorder`, and upgraded fallback recording to retry H.264, bitrate, and same-ratio sizes before dropping to 16:9.
+- **Video Aspect Ratios** — Choose from `4:3`, `16:9`, `3:2`, `5:4`, `1:1`, `2:1`, and `2.39:1` video framing with an exact per-lens native resolution picker in **Settings → Video**.
+- **Video Shutter Speed (`1/s` ↔ `°`)** — Control video exposure with regular shutter speed numbers (`1/24`, `1/30`, `1/48`, `1/50`, `1/60`, `1/100`, `1/120`…) or switch anytime to cinema shutter angle (`°`) right inside the shutter dial or Settings.
+- **Better Lens Compatibility** — Widened main back lens detection, skipped tiny auxiliary stubs, and prioritized RAW/video-capable lenses when ordering detected cameras.
 - **Cleaner Profile Lineup** — Streamlined video profile switching to Standard 709, Flat Neutral, Log, and HLG 10-bit with smoother curve math and automatic fallback for older saved selections.
 - **Responsive Viewfinder & Scaling** — Better layout scaling on compact or zoomed displays, capped font scaling, live face-detection boxes aligned to the preview crop, and a toggleable WYSIWYG viewfinder mode.
 - **Landscape Layout & Flash Fixes** — Status, REC, AE/AF lock, and auto-wide badges anchor along the physical top edge without clipping; Auto Flash waits for the real pre-flash metering cycle instead of firing early.
-- **Reorganized Settings** — Grouped into **Photo**, **Video**, **Assists**, and **General** with plain-English descriptions, stronger contrast, and larger touch targets.
-- **Lower Battery Draw** — Orientation polling relaxes when Horizon Level is off, hardware face detection runs only on the front camera with Auto-Wide enabled, and Settings allows the screen to dim.
+- **Reorganized Settings & Lower Battery Draw** — Grouped into **Photo**, **Video**, **Assists**, and **General** with plain-English descriptions, relaxed sensor polling when Horizon Level is off, and front-only face detection.
 - **Versioned APK Releases** — GitHub Actions builds are now named `reframe-v<version>.apk` automatically from `build.gradle.kts`.
 
 ## Tested Devices

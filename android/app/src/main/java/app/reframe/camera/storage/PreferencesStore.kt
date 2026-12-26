@@ -9,6 +9,7 @@ import app.reframe.camera.engine.PhotoAspect
 import app.reframe.camera.engine.PhotoFormat
 import app.reframe.camera.engine.ProcessingPreset
 import app.reframe.camera.engine.ReframeMode
+import app.reframe.camera.engine.VideoAspect
 import app.reframe.camera.engine.VideoCodec
 import app.reframe.camera.engine.VideoProfile
 import app.reframe.camera.ui.GridMode
@@ -56,6 +57,7 @@ class PreferencesStore(context: Context) {
             val photoFormat = parsePhotoFormat(prefs.getString("photo_format", null), PhotoFormat.JPEG)
             val filePrefix = MediaStorage.sanitizePrefix(prefs.getString("file_prefix", "RF") ?: "RF")
             val photoAspect = readEnum("photo_aspect", PhotoAspect.RATIO_4_3)
+            val videoAspect = readEnum("video_aspect", VideoAspect.RATIO_4_3)
             val procPreset = readEnum("processing_preset", ProcessingPreset.NATURAL)
             val nrMode = readEnum("nr_mode", IspLevel.FAST)
             val edgeMode = readEnum("edge_mode", IspLevel.OFF)
@@ -73,6 +75,9 @@ class PreferencesStore(context: Context) {
                 videoProfile = videoProfile,
                 videoCodec = videoCodec,
                 videoBitrateMbps = prefs.getInt("video_bitrate_mbps", 30).coerceIn(10, 200),
+                videoAspect = videoAspect,
+                selectedVideoSizeKey = prefs.getString("video_size_key", null),
+                videoShutterAsSpeed = prefs.getBoolean("video_shutter_as_speed", true),
                 photoFormat = photoFormat,
                 filePrefix = filePrefix,
                 photoAspect = photoAspect,
@@ -144,6 +149,9 @@ class PreferencesStore(context: Context) {
                 .putString("video_profile", e.videoProfile.name)
                 .putString("video_codec", e.videoCodec.name)
                 .putInt("video_bitrate_mbps", e.videoBitrateMbps)
+                .putString("video_aspect", e.videoAspect.name)
+                .putString("video_size_key", e.selectedVideoSizeKey)
+                .putBoolean("video_shutter_as_speed", e.videoShutterAsSpeed)
                 .putString("photo_format", e.photoFormat.name)
                 .putString("file_prefix", MediaStorage.sanitizePrefix(e.filePrefix))
                 .putString("photo_aspect", e.photoAspect.name)
@@ -181,8 +189,8 @@ class PreferencesStore(context: Context) {
         val e = state.exposure
         return JSONObject().apply {
             put("app", "Reframe")
-            put("schemaVersion", 3)
-            put("appVersion", "0.4.71")
+            put("schemaVersion", 4)
+            put("appVersion", "0.4.81")
             put("mode", state.mode.name)
             put("preset", state.preset.name)
             put("grid_mode", state.gridMode.name)
@@ -211,6 +219,11 @@ class PreferencesStore(context: Context) {
                     put("video_profile", e.videoProfile.name)
                     put("video_codec", e.videoCodec.name)
                     put("video_bitrate_mbps", e.videoBitrateMbps)
+                    put("video_aspect", e.videoAspect.name)
+                    if (e.selectedVideoSizeKey != null) {
+                        put("video_size_key", e.selectedVideoSizeKey)
+                    }
+                    put("video_shutter_as_speed", e.videoShutterAsSpeed)
                     put("photo_format", e.photoFormat.name)
                     put("file_prefix", MediaStorage.sanitizePrefix(e.filePrefix))
                     put("photo_aspect", e.photoAspect.name)
@@ -266,6 +279,22 @@ class PreferencesStore(context: Context) {
                     "video_bitrate_mbps",
                     "videoBitrateMbps"
                 ).coerceIn(10, 200),
+                videoAspect = parseVideoAspect(
+                    optStringAny(expObj, root, "video_aspect", "videoAspect"),
+                    eFallback.videoAspect
+                ),
+                selectedVideoSizeKey = if (expObj.has("video_size_key") || expObj.has("videoSizeKey") || expObj.has("selectedVideoSizeKey")) {
+                    optNullableString(expObj, "video_size_key", "videoSizeKey", "selectedVideoSizeKey")
+                } else {
+                    eFallback.selectedVideoSizeKey
+                },
+                videoShutterAsSpeed = optBoolAny(
+                    expObj,
+                    root,
+                    eFallback.videoShutterAsSpeed,
+                    "video_shutter_as_speed",
+                    "videoShutterAsSpeed"
+                ),
                 photoFormat = parsePhotoFormat(
                     optStringAny(expObj, root, "photo_format", "photoFormat"),
                     eFallback.photoFormat
@@ -507,7 +536,24 @@ class PreferencesStore(context: Context) {
             "RATIO_4_3", "4:3", "4_3" -> PhotoAspect.RATIO_4_3
             "RATIO_16_9", "16:9", "16_9" -> PhotoAspect.RATIO_16_9
             "RATIO_1_1", "1:1", "1_1" -> PhotoAspect.RATIO_1_1
+            "RATIO_3_2", "3:2", "3_2" -> PhotoAspect.RATIO_3_2
+            "RATIO_5_4", "5:4", "5_4" -> PhotoAspect.RATIO_5_4
+            "RATIO_2_1", "2:1", "2_1" -> PhotoAspect.RATIO_2_1
+            "RATIO_SCOPE", "2.39:1", "239_1", "SCOPE" -> PhotoAspect.RATIO_SCOPE
             "RATIO_FULL", "FULL" -> PhotoAspect.RATIO_FULL
+            else -> parseEnumCaseInsensitive(raw, fallback)
+        }
+    }
+
+    private fun parseVideoAspect(raw: String?, fallback: VideoAspect): VideoAspect {
+        return when (normalize(raw)) {
+            "RATIO_4_3", "4:3", "4_3", "OG", "OPEN_GATE" -> VideoAspect.RATIO_4_3
+            "RATIO_16_9", "16:9", "16_9" -> VideoAspect.RATIO_16_9
+            "RATIO_3_2", "3:2", "3_2" -> VideoAspect.RATIO_3_2
+            "RATIO_5_4", "5:4", "5_4" -> VideoAspect.RATIO_5_4
+            "RATIO_1_1", "1:1", "1_1" -> VideoAspect.RATIO_1_1
+            "RATIO_2_1", "2:1", "2_1" -> VideoAspect.RATIO_2_1
+            "RATIO_SCOPE", "2.39:1", "239_1", "SCOPE" -> VideoAspect.RATIO_SCOPE
             else -> parseEnumCaseInsensitive(raw, fallback)
         }
     }
@@ -560,7 +606,9 @@ class PreferencesStore(context: Context) {
             "OG_32K", "3.2K_OG" -> OpenGatePreset.OG_32K
             "OG_28K", "2.8K_OG", "28K" -> OpenGatePreset.OG_28K
             "OG_2K", "2K_OG" -> OpenGatePreset.OG_2K
+            "OG_2040", "2040_OG", "2040X1536" -> OpenGatePreset.OG_2040
             "OG_1440", "1440_OG" -> OpenGatePreset.OG_1440
+            "OG_1600", "1600_OG", "1600X1200" -> OpenGatePreset.OG_1600
             "OG_1080", "1080_OG" -> OpenGatePreset.OG_1080
             "CROP_4K_169", "4K_169" -> OpenGatePreset.CROP_4K_169
             "VID_1440_169", "1440P_169" -> OpenGatePreset.VID_1440_169

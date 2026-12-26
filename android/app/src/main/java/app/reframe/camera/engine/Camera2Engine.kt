@@ -73,6 +73,29 @@ enum class PhotoAspect(val label: String, val landscapeRatio: Float?) {
         get() = landscapeRatio?.let { 1f / it }
 }
 
+enum class VideoAspect(val label: String, val landscapeRatio: Float) {
+    RATIO_4_3("4:3", 4f / 3f),
+    RATIO_16_9("16:9", 16f / 9f),
+    RATIO_3_2("3:2", 3f / 2f),
+    RATIO_5_4("5:4", 5f / 4f),
+    RATIO_1_1("1:1", 1f),
+    RATIO_2_1("2:1", 2f),
+    RATIO_SCOPE("2.39:1", 2.39f);
+
+    val portraitViewRatio: Float
+        get() = 1f / landscapeRatio
+
+    fun toPhotoAspect(): PhotoAspect = when (this) {
+        RATIO_4_3 -> PhotoAspect.RATIO_4_3
+        RATIO_16_9 -> PhotoAspect.RATIO_16_9
+        RATIO_3_2 -> PhotoAspect.RATIO_3_2
+        RATIO_5_4 -> PhotoAspect.RATIO_5_4
+        RATIO_1_1 -> PhotoAspect.RATIO_1_1
+        RATIO_2_1 -> PhotoAspect.RATIO_2_1
+        RATIO_SCOPE -> PhotoAspect.RATIO_SCOPE
+    }
+}
+
 enum class OpenGatePreset(
     val shortLabel: String,
     val outputWidth: Int,
@@ -85,7 +108,9 @@ enum class OpenGatePreset(
     OG_32K("3.2K OG", 3200, 2400, 105, true, true),
     OG_28K("2.8K OG", 2816, 2112, 82, true, true),
     OG_2K("2K OG", 2048, 1536, 54, true, true),
+    OG_2040("2040 OG", 2040, 1536, 50, true, true),
     OG_1440("1440 OG", 1920, 1440, 42, true, true),
+    OG_1600("1600 OG", 1600, 1200, 32, true, true),
     OG_1080("1080 OG", 1440, 1080, 26, true, true),
     CROP_4K_169("4K 16:9", 3840, 2160, 112, false, false),
     VID_1440_169("1440p 16:9", 2560, 1440, 68, false, false),
@@ -262,8 +287,9 @@ data class ManualExposureState(
     val iso: Int = 400,
     val isoAuto: Boolean = true,
     val shutterAngleDeg: Float = 180f,
-    val shutterSpeedDenom: Int = 48,
+    val shutterSpeedDenom: Int = 60,
     val shutterAuto: Boolean = true,
+    val videoShutterAsSpeed: Boolean = true, // true = 1/60s numbers, false = 180° shutter angle
     val fps: Int = 30,
     val evStepIndex: Int = 0,
     val kelvin: Int = 5200,
@@ -283,6 +309,8 @@ data class ManualExposureState(
     val logLift: Float = 0.0f, // -0.25..+0.45 fine-tune brightness/flatness of Log curves per device
     val videoCodec: VideoCodec = VideoCodec.AUTO,
     val videoBitrateMbps: Int = 30,
+    val videoAspect: VideoAspect = VideoAspect.RATIO_4_3,
+    val selectedVideoSizeKey: String? = null, // explicit "WxH" native video size, null = auto from preset/aspect
     // Photo format, filename prefix, aspect ratio & chosen resolution ("WxH", null = largest supported for aspect)
     val photoFormat: PhotoFormat = PhotoFormat.JPEG,
     val filePrefix: String = "RF",
@@ -480,6 +508,8 @@ class Camera2Engine(private val context: Context) {
         private set
     var minFocusDistance: Float = 0f
         private set
+    var exposureTimeRange: Range<Long> = Range(100_000L, 1_000_000_000L)
+        private set
 
     /** Complete diagnostic list of every camera ID seen (including probed OEM IDs). */
     var rawCameraDiagnostics: List<DetectedLens> = emptyList()
@@ -634,19 +664,22 @@ class Camera2Engine(private val context: Context) {
         val allFound = standaloneList + physicalFallback
         val backCandidates = allFound.filter { it.facing == CameraCharacteristics.LENS_FACING_BACK }
 
-        // Determine main back lens (21..32mm eq, strongly preferring official standalone AF sensors with highest resolution)
+        // Determine main back lens (19..34mm eq, strongly preferring official standalone AF sensors with highest resolution)
         val mainBack = backCandidates
-            .filter { it.eq35mm in 21..32 }
+            .filter { it.eq35mm in 19..34 }
             .sortedWith(
                 compareBy<DetectedLens> { it.physicalCameraId != null }
                     .thenBy { it.isProbed }
                     .thenByDescending { it.supportsManualFocus }
+                    .thenByDescending { it.supportsRaw }
+                    .thenByDescending { it.availableVideoSizes.size }
                     .thenByDescending { it.maxOpenGateSize.width * it.maxOpenGateSize.height }
             )
             .firstOrNull()
             ?: backCandidates
                 .sortedWith(
                     compareByDescending<DetectedLens> { it.supportsManualFocus }
+                        .thenByDescending { it.supportsRaw }
                         .thenBy { abs(it.eq35mm - 25) }
                 )
                 .firstOrNull()
@@ -679,14 +712,16 @@ class Camera2Engine(private val context: Context) {
                 .thenBy { it.isProbed }
                 .thenByDescending { it.supportsManualFocus }
                 .thenByDescending { it.minZoom < 0.8f }
+                .thenByDescending { it.supportsRaw }
+                .thenByDescending { it.availableVideoSizes.size }
                 .thenByDescending { it.maxOpenGateSize.width * it.maxOpenGateSize.height }
         )
 
         val uniqueBack = mutableListOf<DetectedLens>()
         val hasAfMainRange = orderedBack.any { it.eq35mm in 19..34 && it.supportsManualFocus }
         for (lens in orderedBack) {
-            // Skip fixed-focus macro/aux lenses in the main focal range when a true autofocus main lens exists
-            // (still visible and selectable in Settings -> Camera diagnostics)
+            // Skip tiny unusable depth/IR sensors or fixed-focus macro lenses competing with AF main
+            if (lens.activeArraySize.width < 640 || lens.activeArraySize.height < 480) continue
             if (hasAfMainRange && !lens.supportsManualFocus && lens.eq35mm in 19..34 && lens.minZoom >= 0.85f) {
                 continue
             }
@@ -908,13 +943,20 @@ class Camera2Engine(private val context: Context) {
             emptyList()
         }
         val supportsHeic = heicSizes.isNotEmpty()
+        // Merge MediaRecorder outputs with compatible even-dimension SurfaceTexture sizes (up to 4K)
+        // so HAL-omitted Open Gate resolutions like 2040x1536 / 2048x1536 / 3:2 / 1:1 / 2:1 are selectable.
         val videoSizes = try {
-            map?.getOutputSizes(MediaRecorder::class.java)
-                ?.filter { it.width >= 640 && it.height >= 480 }
-                ?.distinctBy { "${it.width}x${it.height}" }
-                ?.sortedByDescending { it.width.toLong() * it.height.toLong() }
-                ?.toList()
+            val recorderList = map?.getOutputSizes(MediaRecorder::class.java)
+                ?.filter { it.width >= 640 && it.height >= 480 && (it.width % 2 == 0) && (it.height % 2 == 0) }
                 ?: emptyList()
+            val surfaceList = previewSizes
+                .filter {
+                    it.width in 640..4096 && it.height in 480..3072 &&
+                        (it.width % 2 == 0) && (it.height % 2 == 0)
+                }
+            (recorderList + surfaceList)
+                .distinctBy { "${it.width}x${it.height}" }
+                .sortedByDescending { it.width.toLong() * it.height.toLong() }
         } catch (_: Throwable) {
             emptyList()
         }
@@ -988,6 +1030,12 @@ class Camera2Engine(private val context: Context) {
 
     /** Picks an optimal preview buffer size matching the selected aspect ratio for smooth framing. */
     fun pickOptimalPreviewSize(lens: DetectedLens, aspect: PhotoAspect = PhotoAspect.RATIO_4_3): Size {
+        val targetAspect = if (aspect.needsCrop) 4.0 / 3.0 else aspect.landscapeRatio?.toDouble() ?: (16.0 / 9.0)
+        return pickOptimalPreviewSizeForRatio(lens, targetAspect)
+    }
+
+    /** Picks an optimal preview buffer size matching an arbitrary landscape width/height ratio. */
+    fun pickOptimalPreviewSizeForRatio(lens: DetectedLens, targetAspect: Double): Size {
         return try {
             val activeId = lens.physicalCameraId ?: lens.cameraId
             val chars = try {
@@ -1000,9 +1048,15 @@ class Camera2Engine(private val context: Context) {
             val sizes = map.getOutputSizes(SurfaceTexture::class.java)
                 ?.filter { it.width > 0 && it.height > 0 }
                 ?: return Size(1440, 1080)
-            val targetAspect = if (aspect.needsCrop) 4.0 / 3.0 else aspect.landscapeRatio?.toDouble() ?: (16.0 / 9.0)
             val matched = sizes.filter { abs((it.width.toDouble() / it.height.toDouble()) - targetAspect) < 0.06 }
-            val pool = matched.ifEmpty { sizes }
+            val pool = matched.ifEmpty {
+                // Closest aspect match fallback (never falls back to wildly wrong aspect if close option exists)
+                val bestRatio = sizes.minByOrNull { abs((it.width.toDouble() / it.height.toDouble()) - targetAspect) }
+                if (bestRatio != null) {
+                    val br = bestRatio.width.toDouble() / bestRatio.height.toDouble()
+                    sizes.filter { abs((it.width.toDouble() / it.height.toDouble()) - br) < 0.05 }
+                } else sizes
+            }
             pool.filter { it.width in 1080..1920 }.maxByOrNull { it.width * it.height }
                 ?: pool.minByOrNull { abs(it.width - 1440) }
                 ?: Size(1440, 1080)
@@ -1031,19 +1085,6 @@ class Camera2Engine(private val context: Context) {
             pool.firstOrNull { "${it.width}x${it.height}" == preferredKey }?.let { return it }
         }
         return pool.firstOrNull() ?: lens.maxStillSize
-    }
-
-    /** Checks if a Video preset size is genuinely supported by this lens's MediaRecorder outputs. */
-    fun isVideoPresetSupported(lens: DetectedLens, preset: OpenGatePreset): Boolean {
-        val sizes = lens.availableVideoSizes
-        if (sizes.isEmpty()) return preset.outputWidth <= lens.maxOpenGateSize.width + 160
-        val targetAspect = if (preset.isOpenGate) 4.0 / 3.0 else 16.0 / 9.0
-        val matching = sizes.filter {
-            it.width > 0 && it.height > 0 &&
-                abs((it.width.toDouble() / it.height.toDouble()) - targetAspect) < 0.08
-        }
-        if (matching.isEmpty()) return false
-        return matching.any { it.width >= preset.outputWidth - 120 }
     }
 
     @SuppressLint("MissingPermission")
@@ -1100,6 +1141,8 @@ class Camera2Engine(private val context: Context) {
         currentActiveRect = safeCharGet(chars, CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         activeArraySize = lens.activeArraySize
         isoRange = safeCharGet(chars, CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: Range(50, 6400)
+        exposureTimeRange = safeCharGet(chars, CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+            ?: Range(100_000L, 1_000_000_000L)
         evRange = safeCharGet(chars, CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
         val rawStep = safeCharGet(chars, CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: (1f / 3f)
         evStep = if (rawStep > 0.001f) rawStep else (1f / 3f)
@@ -1730,18 +1773,30 @@ class Camera2Engine(private val context: Context) {
         physicalOrientationDeg: Int,
         onSaved: (Uri, Boolean, String) -> Unit,
         onStarted: () -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        onNotice: (String) -> Unit = {}
     ) {
         val camera = cameraDevice ?: return onError("Camera not ready")
         val lens = currentLens ?: return onError("Lens not ready")
         val previewSurface = currentPreviewSurface ?: return onError("Preview unavailable")
         onCaptureSavedCallback = onSaved
 
-        val videoSize = pickSupportedVideoSize(lens, preset)
+        val videoSize = pickEffectiveVideoSize(
+            lens = lens,
+            preset = preset,
+            aspect = exposure.videoAspect,
+            selectedKey = exposure.selectedVideoSizeKey
+        )
+        val activeRatio = (videoSize.width.toDouble() / videoSize.height.toDouble()).coerceIn(0.8, 2.8)
+        val sizeLabel = if (exposure.selectedVideoSizeKey != null) {
+            "${videoSize.width}x${videoSize.height}"
+        } else {
+            preset.shortLabel
+        }
         val outFile = MediaStorage.createTempVideoFile(
             context = context,
             prefix = exposure.filePrefix,
-            presetLabel = preset.shortLabel,
+            presetLabel = sizeLabel,
             fps = exposure.fps,
             profileLabel = exposure.videoProfile.shortLabel
         )
@@ -1755,16 +1810,33 @@ class Camera2Engine(private val context: Context) {
         val fps = exposure.fps.coerceIn(24, 60)
         val detectedCodecs = detectSupportedVideoCodecs()
         val chosenCodec = resolveEffectiveVideoCodec(exposure.videoCodec, detectedCodecs)
-        val safeSizes = lens.availableVideoSizes.filter { it.width > 0 && it.height > 0 }
+        val safeSizes = lens.availableVideoSizes.filter {
+            it.width >= 640 && it.height >= 480 && (it.width % 2 == 0) && (it.height % 2 == 0)
+        }
+
+        // Preserve exact requested aspect ratio (e.g. 4:3 Open Gate 2040x1536 -> 1920x1440 -> 1600x1200 -> 1440x1080)
+        // before ever dropping down to 16:9!
+        val sameAspectFallbacks = safeSizes
+            .filter {
+                abs((it.width.toDouble() / it.height.toDouble()) - activeRatio) < 0.08 &&
+                    it.width <= videoSize.width &&
+                    (it.width != videoSize.width || it.height != videoSize.height)
+            }
+            .sortedByDescending { it.width.toLong() * it.height.toLong() }
+            .take(3)
+
         val fallback1080 = safeSizes.firstOrNull { it.width == 1920 && it.height == 1080 }
             ?: safeSizes.filter { it.width <= 1920 && it.height <= 1088 }
                 .maxByOrNull { it.width.toLong() * it.height.toLong() }
             ?: safeSizes.firstOrNull { it.width == 1280 && it.height == 720 }
             ?: videoSize
         val fallback720 = safeSizes.firstOrNull { it.width == 1280 && it.height == 720 } ?: fallback1080
+
         val safeBitrateFor: (Size) -> Int = { sz ->
             val px = sz.width.toLong() * sz.height.toLong()
             when {
+                px >= 3840L * 2000L -> minOf(targetBitrateBps, 45_000_000)
+                px >= 2000L * 1500L -> minOf(targetBitrateBps, 24_000_000)
                 px >= 1920L * 1000L -> minOf(targetBitrateBps, 16_000_000)
                 else -> minOf(targetBitrateBps, 8_000_000)
             }
@@ -1785,26 +1857,44 @@ class Camera2Engine(private val context: Context) {
             MediaRecorder.AudioSource.CAMCORDER
         }
         val audioBitrate = if (exposure.vocalClarityAudio) 256_000 else 192_000
+        val altCodec = if (chosenCodec == VideoCodec.H264) VideoCodec.HEVC else VideoCodec.H264
 
         val attempts = linkedSetOf<RecorderAttempt>()
+        val audioPrimary: Int? = if (recordAudio) preferredAudioSrc else null
+        val audioSafe: Int? = if (recordAudio) MediaRecorder.AudioSource.MIC else null
+
+        // 1. Exact requested Open Gate / video size across audio, bitrate, fps & codec combos FIRST
+        attempts.add(RecorderAttempt(chosenCodec, videoSize, targetBitrateBps, true, audioPrimary))
+        if (audioPrimary != audioSafe) {
+            attempts.add(RecorderAttempt(chosenCodec, videoSize, targetBitrateBps, true, audioSafe))
+        }
+        attempts.add(RecorderAttempt(chosenCodec, videoSize, safeBitrateFor(videoSize), false, audioSafe))
+        attempts.add(RecorderAttempt(altCodec, videoSize, targetBitrateBps, true, audioSafe))
+        attempts.add(RecorderAttempt(altCodec, videoSize, safeBitrateFor(videoSize), false, audioSafe))
         if (recordAudio) {
-            attempts.add(RecorderAttempt(chosenCodec, videoSize, targetBitrateBps, true, preferredAudioSrc))
-            if (preferredAudioSrc != MediaRecorder.AudioSource.MIC) {
-                attempts.add(RecorderAttempt(chosenCodec, videoSize, targetBitrateBps, true, MediaRecorder.AudioSource.MIC))
+            attempts.add(RecorderAttempt(VideoCodec.H264, videoSize, safeBitrateFor(videoSize), false, null))
+        }
+
+        // 2. Same-aspect-ratio fallbacks (keeps 4:3 Open Gate intact instead of silently cropping to 16:9!)
+        for (altSize in sameAspectFallbacks) {
+            attempts.add(RecorderAttempt(chosenCodec, altSize, safeBitrateFor(altSize), true, audioSafe))
+            attempts.add(RecorderAttempt(VideoCodec.H264, altSize, safeBitrateFor(altSize), false, audioSafe))
+            if (recordAudio) {
+                attempts.add(RecorderAttempt(VideoCodec.H264, altSize, safeBitrateFor(altSize), false, null))
             }
-            attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), true, MediaRecorder.AudioSource.MIC))
-            attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), false, MediaRecorder.AudioSource.MIC))
-            attempts.add(RecorderAttempt(VideoCodec.H264, fallback720, safeBitrateFor(fallback720), false, MediaRecorder.AudioSource.MIC))
-            attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), false, null))
-            attempts.add(RecorderAttempt(VideoCodec.H264, fallback720, safeBitrateFor(fallback720), false, null))
-        } else {
-            attempts.add(RecorderAttempt(chosenCodec, videoSize, targetBitrateBps, true, null))
-            attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), true, null))
+        }
+
+        // 3. Universal 16:9 fallback (only if every same-aspect hardware encoder configuration failed)
+        attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), true, audioSafe))
+        attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), false, audioSafe))
+        attempts.add(RecorderAttempt(VideoCodec.H264, fallback720, safeBitrateFor(fallback720), false, audioSafe))
+        if (recordAudio) {
             attempts.add(RecorderAttempt(VideoCodec.H264, fallback1080, safeBitrateFor(fallback1080), false, null))
             attempts.add(RecorderAttempt(VideoCodec.H264, fallback720, safeBitrateFor(fallback720), false, null))
         }
 
         var preparedRecorder: MediaRecorder? = null
+        var chosenAttempt: RecorderAttempt? = null
         var usedFallbackAudioOff = false
         var lastSetupError: Exception? = null
 
@@ -1852,6 +1942,7 @@ class Camera2Engine(private val context: Context) {
                     prepare()
                 }
                 preparedRecorder = candidate
+                chosenAttempt = attempt
                 usedFallbackAudioOff = recordAudio && attempt.audioSource == null
                 break
             } catch (e: Exception) {
@@ -1881,7 +1972,8 @@ class Camera2Engine(private val context: Context) {
             return
         }
 
-        val previewAspect = if (preset.isOpenGate) PhotoAspect.RATIO_4_3 else PhotoAspect.RATIO_16_9
+        val recSize = chosenAttempt?.size ?: videoSize
+        val recAspect = (recSize.width.toDouble() / recSize.height.toDouble()).coerceIn(0.8, 2.8)
         mediaRecorder = recorder
         createPreviewSession(
             camera = camera,
@@ -1889,7 +1981,7 @@ class Camera2Engine(private val context: Context) {
             lens = lens,
             mode = ReframeMode.VIDEO,
             previewSurface = previewSurface,
-            previewSize = pickOptimalPreviewSize(lens, previewAspect),
+            previewSize = pickOptimalPreviewSizeForRatio(lens, recAspect),
             exposure = exposure,
             recorderSurface = recorder.surface,
             onReady = {
@@ -1907,7 +1999,9 @@ class Camera2Engine(private val context: Context) {
                     }
                     onStarted()
                     if (usedFallbackAudioOff) {
-                        onError("Recording muted (mic unavailable)")
+                        onNotice("Recording muted (mic unavailable)")
+                    } else if (recSize.width != videoSize.width || recSize.height != videoSize.height) {
+                        onNotice("Recording ${recSize.width}×${recSize.height} (fallback)")
                     }
                 } catch (e: Exception) {
                     isRecordingVideo = false
@@ -1929,7 +2023,7 @@ class Camera2Engine(private val context: Context) {
                         lens = lens,
                         mode = ReframeMode.VIDEO,
                         previewSurface = previewSurface,
-                        previewSize = pickOptimalPreviewSize(lens, previewAspect),
+                        previewSize = pickOptimalPreviewSizeForRatio(lens, activeRatio),
                         exposure = exposure,
                         recorderSurface = null,
                         onReady = {},
@@ -2001,10 +2095,10 @@ class Camera2Engine(private val context: Context) {
         val camera = cameraDevice ?: return
         val lens = currentLens ?: return
         val previewSurface = currentPreviewSurface ?: return
-        val previewAspect = if (mode == ReframeMode.VIDEO && preset != null) {
-            if (preset.isOpenGate) PhotoAspect.RATIO_4_3 else PhotoAspect.RATIO_16_9
+        val previewSize = if (mode == ReframeMode.VIDEO) {
+            pickOptimalPreviewSizeForRatio(lens, exposure.videoAspect.landscapeRatio.toDouble())
         } else {
-            exposure.photoAspect
+            pickOptimalPreviewSize(lens, exposure.photoAspect)
         }
         val unlockedExposure = exposure.copy(aeLocked = false)
         createPreviewSession(
@@ -2013,7 +2107,7 @@ class Camera2Engine(private val context: Context) {
             lens = lens,
             mode = mode,
             previewSurface = previewSurface,
-            previewSize = pickOptimalPreviewSize(lens, previewAspect),
+            previewSize = previewSize,
             exposure = unlockedExposure,
             recorderSurface = null,
             onReady = {
@@ -2026,28 +2120,13 @@ class Camera2Engine(private val context: Context) {
         )
     }
 
-    private fun pickSupportedVideoSize(lens: DetectedLens, preset: OpenGatePreset): Size {
-        val sizes = lens.availableVideoSizes.ifEmpty {
-            val map = characteristics?.let { safeCharGet(it, CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) }
-            try {
-                map?.getOutputSizes(MediaRecorder::class.java)?.toList() ?: emptyList()
-            } catch (_: Throwable) {
-                emptyList()
-            }
-        }
-        if (sizes.isEmpty()) return Size(preset.outputWidth, preset.outputHeight)
-        val targetAspect = if (preset.isOpenGate) 4.0 / 3.0 else 16.0 / 9.0
-        val matchingAspect = sizes.filter { s ->
-            s.width > 0 && s.height > 0 &&
-                abs((s.width.toDouble() / s.height.toDouble()) - targetAspect) < 0.08
-        }.ifEmpty { sizes.filter { it.width > 0 && it.height > 0 } }.ifEmpty { listOf(Size(1920, 1440)) }
-
-        return matchingAspect
-            .filter { it.width <= preset.outputWidth + 64 }
-            .maxByOrNull { it.width.toLong() * it.height.toLong() }
-            ?: matchingAspect.minByOrNull { abs(it.width - preset.outputWidth) }
-            ?: Size(1920, 1440)
-    }
+    private fun pickSupportedVideoSize(lens: DetectedLens, preset: OpenGatePreset): Size =
+        pickEffectiveVideoSize(
+            lens = lens,
+            preset = preset,
+            aspect = if (preset.isOpenGate) VideoAspect.RATIO_4_3 else VideoAspect.RATIO_16_9,
+            selectedKey = null
+        )
 
     /**
      * Official Android Camera2 formula for OrientationEventListener physical rotation (0, 90, 180, 270):
@@ -2430,16 +2509,23 @@ class Camera2Engine(private val context: Context) {
             safeSet(builder, CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_OFF_KEEP_STATE)
             safeSet(builder, CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
 
-            val desiredExposureNs = if (mode == ReframeMode.VIDEO) {
+            val rawMinExp = exposureTimeRange.lower.coerceAtLeast(10_000L)
+            val rawMaxExp = exposureTimeRange.upper.coerceAtLeast(rawMinExp)
+            val maxVideoExp = if (mode == ReframeMode.VIDEO) {
+                (1_000_000_000L / state.fps.coerceAtLeast(24)).coerceIn(rawMinExp, rawMaxExp)
+            } else {
+                rawMaxExp
+            }
+            val desiredExposureNs = if (mode == ReframeMode.VIDEO && !state.videoShutterAsSpeed) {
                 ((state.shutterAngleDeg / 360f) / state.fps.coerceAtLeast(24) * 1_000_000_000f).roundToLong()
             } else {
                 (1_000_000_000.0 / state.shutterSpeedDenom.coerceAtLeast(1)).roundToLong()
-            }.coerceAtLeast(100_000L)
+            }.coerceIn(rawMinExp, maxVideoExp)
 
             val minIso = isoRange.lower
             val maxIso = isoRange.upper.coerceAtLeast(minIso)
             val baseAutoIso = lastAutoIso.coerceIn(minIso, maxIso).toDouble()
-            val baseAutoExp = lastAutoExposureNs.coerceAtLeast(100_000L).toDouble()
+            val baseAutoExp = lastAutoExposureNs.coerceAtLeast(rawMinExp).toDouble()
             val evMult = 2.0.pow((state.evStepIndex * evStep).toDouble())
 
             val resolvedIso: Int
@@ -2454,11 +2540,11 @@ class Camera2Engine(private val context: Context) {
                     resolvedIso = state.iso.coerceIn(minIso, maxIso)
                     val targetNs = (baseAutoExp * (baseAutoIso / resolvedIso.toDouble()) * evMult)
                     val maxShutterNs = if (mode == ReframeMode.VIDEO) {
-                        (1_000_000_000L / state.fps.coerceAtLeast(24))
+                        maxVideoExp
                     } else {
-                        250_000_000L // cap handheld auto-compensated shutter at 1/4s
+                        250_000_000L.coerceIn(rawMinExp, rawMaxExp) // cap handheld auto-compensated shutter at 1/4s
                     }
-                    resolvedExposureNs = targetNs.roundToLong().coerceIn(100_000L, maxShutterNs)
+                    resolvedExposureNs = targetNs.roundToLong().coerceIn(rawMinExp, maxShutterNs)
                 }
                 else -> {
                     // Shutter priority: automatically balance ISO around live metered exposure
@@ -2884,6 +2970,58 @@ class Camera2Engine(private val context: Context) {
         fun companionPhotoSizesForAspect(lens: DetectedLens, aspect: PhotoAspect): List<Size> {
             val all = lens.availablePhotoSizes.ifEmpty { listOf(lens.maxStillSize) }
             return filterSizesForAspect(all, aspect)
+        }
+
+        /** Lists hardware-supported video sizes matching the requested video aspect ratio (even dimensions only). */
+        fun videoSizesForAspect(lens: DetectedLens, aspect: VideoAspect): List<Size> {
+            val target = aspect.landscapeRatio.toDouble()
+            return lens.availableVideoSizes
+                .filter {
+                    it.width >= 640 && it.height >= 480 &&
+                        (it.width % 2 == 0) && (it.height % 2 == 0) &&
+                        abs((it.width.toDouble() / it.height.toDouble()) - target) < 0.08
+                }
+                .distinctBy { "${it.width}x${it.height}" }
+                .sortedByDescending { it.width.toLong() * it.height.toLong() }
+        }
+
+        /** Returns only video aspect ratios that this lens natively supports at >= 640x480. */
+        fun supportedVideoAspects(lens: DetectedLens): List<VideoAspect> =
+            VideoAspect.entries.filter { videoSizesForAspect(lens, it).isNotEmpty() }
+                .ifEmpty { listOf(VideoAspect.RATIO_4_3, VideoAspect.RATIO_16_9) }
+
+        /** Picks the exact native video size to record (respects explicit user key like "2040x1536" first). */
+        fun pickEffectiveVideoSize(
+            lens: DetectedLens,
+            preset: OpenGatePreset,
+            aspect: VideoAspect,
+            selectedKey: String?
+        ): Size {
+            val aspectPool = videoSizesForAspect(lens, aspect)
+            if (selectedKey != null) {
+                aspectPool.firstOrNull { "${it.width}x${it.height}" == selectedKey }?.let { return it }
+                lens.availableVideoSizes.firstOrNull { "${it.width}x${it.height}" == selectedKey }?.let { return it }
+            }
+            val pool = aspectPool.ifEmpty { lens.availableVideoSizes }
+            if (pool.isEmpty()) return Size(preset.outputWidth, preset.outputHeight)
+            return pool
+                .filter { it.width <= preset.outputWidth + 64 }
+                .maxByOrNull { it.width.toLong() * it.height.toLong() }
+                ?: pool.minByOrNull { abs(it.width - preset.outputWidth) }
+                ?: Size(1920, 1440)
+        }
+
+        /** Checks if a Video preset size is genuinely supported by this lens's video outputs. */
+        fun isVideoPresetSupported(lens: DetectedLens, preset: OpenGatePreset): Boolean {
+            val sizes = lens.availableVideoSizes
+            if (sizes.isEmpty()) return preset.outputWidth <= lens.maxOpenGateSize.width + 160
+            val targetAspect = if (preset.isOpenGate) 4.0 / 3.0 else 16.0 / 9.0
+            val matching = sizes.filter {
+                it.width > 0 && it.height > 0 &&
+                    abs((it.width.toDouble() / it.height.toDouble()) - targetAspect) < 0.08
+            }
+            if (matching.isEmpty()) return false
+            return matching.any { it.width >= preset.outputWidth - 120 }
         }
 
         fun resolveSupportedIspLevel(

@@ -93,6 +93,7 @@ import app.reframe.camera.engine.OpenGatePreset
 import app.reframe.camera.engine.PhotoAspect
 import app.reframe.camera.engine.PhotoFormat
 import app.reframe.camera.engine.ReframeMode
+import app.reframe.camera.engine.VideoAspect
 import app.reframe.camera.engine.VideoProfile
 import app.reframe.camera.storage.MediaStorage
 import app.reframe.camera.storage.PersistedAppState
@@ -689,11 +690,12 @@ private fun ReframeCameraApp(
     val persistedExposureKey = remember(exposure) {
         listOf(
             exposure.iso, exposure.isoAuto, exposure.shutterAngleDeg, exposure.shutterSpeedDenom,
-            exposure.shutterAuto, exposure.fps, exposure.kelvin, exposure.tint, exposure.wbAuto,
+            exposure.shutterAuto, exposure.videoShutterAsSpeed, exposure.fps, exposure.kelvin, exposure.tint, exposure.wbAuto,
             exposure.manualFocus, exposure.flashMode, exposure.oisEnabled, exposure.audioEnabled,
             exposure.vocalClarityAudio, exposure.lockWbExposureOnRecord, exposure.videoProfile,
             exposure.logLift, exposure.videoCodec, exposure.videoBitrateMbps, exposure.photoFormat,
             exposure.filePrefix, exposure.photoAspect, exposure.selectedPhotoSizeKey,
+            exposure.videoAspect, exposure.selectedVideoSizeKey,
             exposure.processingPreset, exposure.noiseReductionMode, exposure.edgeMode,
             exposure.shadingMode, exposure.distortionMode, exposure.hotPixelMode,
             exposure.aberrationMode, exposure.colorCorrectionMode, exposure.jpegQuality
@@ -952,6 +954,15 @@ private fun ReframeCameraApp(
         if (next.fps !in lens.supportedFps) {
             next = next.copy(fps = lens.supportedFps.first())
         }
+        if (next.selectedVideoSizeKey != null &&
+            lens.availableVideoSizes.none { "${it.width}x${it.height}" == next.selectedVideoSizeKey }
+        ) {
+            next = next.copy(selectedVideoSizeKey = null)
+        }
+        val supportedAspects = Camera2Engine.supportedVideoAspects(lens)
+        if (next.videoAspect !in supportedAspects) {
+            next = next.copy(videoAspect = supportedAspects.first(), selectedVideoSizeKey = null)
+        }
         exposure = next
     }
 
@@ -1131,7 +1142,7 @@ private fun ReframeCameraApp(
     }
 
     val activeAspect = if (mode == ReframeMode.VIDEO) {
-        if (preset.isOpenGate) PhotoAspect.RATIO_4_3 else PhotoAspect.RATIO_16_9
+        exposure.videoAspect.toPhotoAspect()
     } else {
         exposure.photoAspect
     }
@@ -1160,7 +1171,7 @@ private fun ReframeCameraApp(
         exposure.videoProfile == VideoProfile.HLG10 &&
         selectedLens?.supportsHlg10 == true
 
-    // Reopen camera when lens, mode, surface, permission, photo format/aspect/size, native HLG10, or resumeTrigger changes
+    // Reopen camera when lens, mode, surface, permission, photo/video format/aspect/size, native HLG10, or resumeTrigger changes
     LaunchedEffect(
         hasPermissions,
         selectedLens?.key,
@@ -1170,6 +1181,8 @@ private fun ReframeCameraApp(
         exposure.photoFormat,
         exposure.photoAspect,
         exposure.selectedPhotoSizeKey,
+        exposure.videoAspect,
+        exposure.selectedVideoSizeKey,
         useNativeHlgSession
     ) {
         val lens = selectedLens ?: return@LaunchedEffect
@@ -1178,7 +1191,22 @@ private fun ReframeCameraApp(
         errorText = null
         framesToReveal[0] = 0
         previewSwitching = !showZoomArc
-        val optimalSize = engine.pickOptimalPreviewSize(lens, activeAspect)
+        val optimalSize = if (mode == ReframeMode.VIDEO) {
+            val eff = Camera2Engine.pickEffectiveVideoSize(
+                lens = lens,
+                preset = preset,
+                aspect = latestExposure.videoAspect,
+                selectedKey = latestExposure.selectedVideoSizeKey
+            )
+            val ratio = if (eff.height > 0) {
+                eff.width.toDouble() / eff.height.toDouble()
+            } else {
+                latestExposure.videoAspect.landscapeRatio.toDouble()
+            }
+            engine.pickOptimalPreviewSizeForRatio(lens, ratio)
+        } else {
+            engine.pickOptimalPreviewSize(lens, activeAspect)
+        }
         try {
             textureViewRef?.surfaceTexture?.setDefaultBufferSize(optimalSize.width, optimalSize.height)
             previewBufferSize = IntSize(optimalSize.width, optimalSize.height)
@@ -1262,6 +1290,9 @@ private fun ReframeCameraApp(
                         },
                         onError = { msg ->
                             scope.launch { errorText = msg }
+                        },
+                        onNotice = { msg ->
+                            scope.launch { noticeText = msg }
                         }
                     )
                 }
@@ -1561,7 +1592,12 @@ private fun ReframeCameraApp(
                             }
                         }
                         val badgeLabel = if (mode == ReframeMode.VIDEO) {
-                            "${preset.shortLabel.replace(" OG", "")}·${exposure.fps}·${exposure.videoProfile.shortLabel}"
+                            val resTag = when {
+                                exposure.selectedVideoSizeKey != null -> exposure.selectedVideoSizeKey!!.replace("x", "×")
+                                exposure.videoAspect != VideoAspect.RATIO_4_3 && exposure.videoAspect != VideoAspect.RATIO_16_9 -> exposure.videoAspect.label
+                                else -> preset.shortLabel.replace(" OG", "")
+                            }
+                            "$resTag·${exposure.fps}·${exposure.videoProfile.shortLabel}"
                         } else {
                             "${exposure.photoAspect.label}·${if (mode == ReframeMode.RAW) "DNG" else exposure.photoFormat.shortLabel}"
                         }
@@ -2562,7 +2598,14 @@ private fun ReframeCameraApp(
                 accent = accentTheme,
                 exposure = exposure,
                 onSelectPreset = { preset = it },
-                onSelectFps = { fps -> applyExposure(exposure.copy(fps = fps)) },
+                onSelectFps = { fps ->
+                    val nextDenom = if (exposure.videoShutterAsSpeed && !exposure.shutterAuto && exposure.shutterSpeedDenom < fps) {
+                        fps
+                    } else {
+                        exposure.shutterSpeedDenom
+                    }
+                    applyExposure(exposure.copy(fps = fps, shutterSpeedDenom = nextDenom))
+                },
                 onSelectVideoProfile = { p ->
                     userPickedProfile = true
                     applyExposure(exposure.copy(videoProfile = p))
