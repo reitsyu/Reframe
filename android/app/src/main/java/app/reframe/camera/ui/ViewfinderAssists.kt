@@ -1,6 +1,5 @@
 package app.reframe.camera.ui
 
-import androidx.compose.ui.draw.clipToBounds
 import android.graphics.Bitmap
 import android.view.TextureView
 import androidx.compose.foundation.Canvas
@@ -13,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -33,14 +33,16 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Battery-conscious, high-clarity viewfinder overlay providing:
- *  - Focus Peaking: 200px adaptive Sobel + Laplacian edge detector with dynamic noise floor
- *    so only genuinely sharp in-focus edges glow crisply in #FF2D55
- *  - Sensor Clipping Zebras: native-resolution 45-degree diagonal broadcast stripes rendered
- *    via GPU Canvas and masked by smooth highlight (luma >= 235) and shadow (luma <= 6) masks
+ * High-clarity, aspect-exact viewfinder assists overlay:
+ *  - Focus Peaking: aspect-preserved (maxDim = 512px) 3x3 Gaussian-smoothed isotropic Sobel edge
+ *    detector with directional non-maximum suppression and Log-aware percentile thresholding.
+ *    Renders crisp, anti-aliased Neon Green (#18FF6D) focus lines — completely distinct from zebras
+ *    and never squashed/offset across portrait Full, 4:3, 16:9, or landscape framing.
+ *  - Highlight Clipping Zebras (luma >= 244): fine 45° diagonal Vivid Red-Orange (#FF453A) stripes.
+ *  - Shadow Crush Zebras (luma <= 7): fine -45° diagonal Electric Blue (#3B82F6) stripes.
  *
- * Allocates ping-pong buffers lazily per enabled assist, recycles them immediately when turned off,
- * and samples at ~11 fps (90 ms) to cut CPU/GPU readback power draw roughly in half.
+ * Allocates buffers lazily per enabled assist, recycles immediately when turned off,
+ * and samples at ~15 fps (66 ms) for responsive focus racking with minimal battery draw.
  */
 @Composable
 fun ViewfinderAssistsOverlay(
@@ -48,7 +50,7 @@ fun ViewfinderAssistsOverlay(
     active: Boolean,
     peakingEnabled: Boolean,
     clippingEnabled: Boolean,
-    peakingColorArgb: Int = 0xFFFF2D55.toInt(),
+    peakingColorArgb: Int = 0xFF18FF6D.toInt(),
     modifier: Modifier = Modifier
 ) {
     var peakingImage by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -70,11 +72,14 @@ fun ViewfinderAssistsOverlay(
         }
 
         var inPixels = IntArray(0)
-        var lumaBuf = IntArray(0)
-        var gradBuf = IntArray(0)
+        var rawLuma = IntArray(0)
+        var smoothLuma = IntArray(0)
+        var gradMag = IntArray(0)
+        var gradDir = ByteArray(0) // 0=H, 1=V, 2=D1, 3=D2
         var peakPixels = IntArray(0)
         var hiMaskPixels = IntArray(0)
         var loMaskPixels = IntArray(0)
+        val hist = IntArray(256)
 
         var peakBmpA: Bitmap? = null
         var peakBmpB: Bitmap? = null
@@ -91,6 +96,8 @@ fun ViewfinderAssistsOverlay(
         var loImgA: ImageBitmap? = null
         var loImgB: ImageBitmap? = null
 
+        var frameBmp: Bitmap? = null
+
         fun recycleAll() {
             listOf(peakBmpA, peakBmpB, hiBmpA, hiBmpB, loBmpA, loBmpB).forEach { bmp ->
                 if (bmp != null && !bmp.isRecycled) bmp.recycle()
@@ -106,19 +113,33 @@ fun ViewfinderAssistsOverlay(
         var lastSampleH = 0
 
         try {
-            var frameBmp: Bitmap? = null
             while (isActive) {
                 val tvW = textureView.width
                 val tvH = textureView.height
                 if (textureView.isAvailable && tvW > 32 && tvH > 32) {
-                    val sampleW = 360
-                    val sampleH = ((sampleW.toFloat() * tvH.toFloat()) / tvW.toFloat())
-                        .roundToInt()
-                        .coerceIn(112, 280)
+                    // Preserve EXACT viewfinder aspect ratio so peaking never stretches or drifts!
+                    // Clamp only the longest side to keep resolution sharp yet fast on mobile CPUs.
+                    val maxDim = if (peakingEnabled) 512 else 320
+                    val sampleW: Int
+                    val sampleH: Int
+                    if (tvW >= tvH) {
+                        sampleW = tvW.coerceAtMost(maxDim)
+                        sampleH = ((sampleW.toFloat() * tvH.toFloat()) / tvW.toFloat())
+                            .roundToInt()
+                            .coerceAtLeast(64)
+                    } else {
+                        sampleH = tvH.coerceAtMost(maxDim)
+                        sampleW = ((sampleH.toFloat() * tvW.toFloat()) / tvH.toFloat())
+                            .roundToInt()
+                            .coerceAtLeast(64)
+                    }
 
                     val sampled = try {
                         val reuse = frameBmp?.takeIf { it.width == sampleW && it.height == sampleH }
-                            ?: Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888).also { frameBmp = it }
+                            ?: Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888).also {
+                                frameBmp?.takeIf { old -> !old.isRecycled }?.recycle()
+                                frameBmp = it
+                            }
                         textureView.getBitmap(reuse)
                     } catch (_: Throwable) {
                         null
@@ -131,17 +152,21 @@ fun ViewfinderAssistsOverlay(
                             lastSampleW = sampleW
                             lastSampleH = sampleH
                             inPixels = IntArray(count)
-                            lumaBuf = IntArray(count)
+                            rawLuma = IntArray(count)
 
                             if (peakingEnabled) {
-                                gradBuf = IntArray(count)
+                                smoothLuma = IntArray(count)
+                                gradMag = IntArray(count)
+                                gradDir = ByteArray(count)
                                 peakPixels = IntArray(count)
                                 peakBmpA = Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888)
                                 peakBmpB = Bitmap.createBitmap(sampleW, sampleH, Bitmap.Config.ARGB_8888)
                                 peakImgA = peakBmpA!!.asImageBitmap()
                                 peakImgB = peakBmpB!!.asImageBitmap()
                             } else {
-                                gradBuf = IntArray(0)
+                                smoothLuma = IntArray(0)
+                                gradMag = IntArray(0)
+                                gradDir = ByteArray(0)
                                 peakPixels = IntArray(0)
                             }
 
@@ -173,10 +198,7 @@ fun ViewfinderAssistsOverlay(
                         val targetLoImg = if (clippingEnabled) (if (useA) loImgA else loImgB) else null
 
                         val stats = withContext(Dispatchers.Default) {
-                            try {
-                                sampled.getPixels(inPixels, 0, sampleW, 0, 0, sampleW, sampleH)
-                            } finally {
-                            }
+                            sampled.getPixels(inPixels, 0, sampleW, 0, 0, sampleW, sampleH)
 
                             var hiCount = 0
                             var loCount = 0
@@ -186,20 +208,21 @@ fun ViewfinderAssistsOverlay(
                                 val r = (px shr 16) and 0xFF
                                 val g = (px shr 8) and 0xFF
                                 val b = px and 0xFF
+                                // Rec.709 luminance scaled 0..255
                                 val yVal = (r * 54 + g * 183 + b * 19) shr 8
-                                lumaBuf[i] = yVal
+                                rawLuma[i] = yVal
 
                                 if (clippingEnabled) {
-                                    if (yVal >= 245) {
-                                        val a = (90 + (yVal - 245) * 6).coerceIn(90, 150)
+                                    if (yVal >= 244) {
+                                        val a = (115 + (yVal - 244) * 9).coerceIn(115, 195)
                                         hiMaskPixels[i] = a shl 24
                                         hiCount++
                                     } else {
                                         hiMaskPixels[i] = 0
                                     }
 
-                                    if (yVal <= 6) {
-                                        val a = (90 + (6 - yVal) * 10).coerceIn(90, 150)
+                                    if (yVal <= 7) {
+                                        val a = (110 + (7 - yVal) * 12).coerceIn(110, 185)
                                         loMaskPixels[i] = a shl 24
                                         loCount++
                                     } else {
@@ -219,60 +242,108 @@ fun ViewfinderAssistsOverlay(
 
                             if (peakingEnabled && targetPeakBmp != null) {
                                 val peakRgb = peakingColorArgb and 0x00FFFFFF
-                                var gradSum = 0L
-                                var gradSamples = 0
 
+                                // Step 1: 3x3 Gaussian blur eliminates YUV/sensor noise and staircase aliasing
                                 for (y in 1 until sampleH - 1) {
                                     val rowUp = (y - 1) * sampleW
                                     val row = y * sampleW
                                     val rowDn = (y + 1) * sampleW
                                     for (x in 1 until sampleW - 1) {
-                                        val tl = lumaBuf[rowUp + x - 1]
-                                        val tc = lumaBuf[rowUp + x]
-                                        val tr = lumaBuf[rowUp + x + 1]
-                                        val ml = lumaBuf[row + x - 1]
-                                        val mc = lumaBuf[row + x]
-                                        val mr = lumaBuf[row + x + 1]
-                                        val bl = lumaBuf[rowDn + x - 1]
-                                        val bc = lumaBuf[rowDn + x]
-                                        val br = lumaBuf[rowDn + x + 1]
-
-                                        val gx = (tr + (mr shl 1) + br) - (tl + (ml shl 1) + bl)
-                                        val gy = (bl + (bc shl 1) + br) - (tl + (tc shl 1) + tr)
-                                        val sobel = abs(gx) + abs(gy)
-                                        val lap = abs((tc + bc + ml + mr) - (mc shl 2))
-                                        val score = sobel + (lap shl 1)
-
-                                        val idx = row + x
-                                        gradBuf[idx] = score
-                                        if ((x and 3) == 0 && (y and 3) == 0) {
-                                            gradSum += score
-                                            gradSamples++
-                                        }
-                                        peakPixels[idx] = 0
+                                        val s = rawLuma[rowUp + x - 1] + (rawLuma[rowUp + x] shl 1) + rawLuma[rowUp + x + 1] +
+                                            (rawLuma[row + x - 1] shl 1) + (rawLuma[row + x] shl 2) + (rawLuma[row + x + 1] shl 1) +
+                                            rawLuma[rowDn + x - 1] + (rawLuma[rowDn + x] shl 1) + rawLuma[rowDn + x + 1]
+                                        smoothLuma[row + x] = s shr 4
                                     }
                                 }
 
-                                val meanGrad = if (gradSamples > 0) (gradSum / gradSamples).toInt() else 30
-                                val threshold = (meanGrad * 3.4f).toInt().coerceIn(130, 420)
-
-                                for (y in 1 until sampleH - 1) {
+                                // Step 2: Isotropic Sobel gradient magnitude + 4-direction quantization + histogram
+                                hist.fill(0)
+                                var histSamples = 0
+                                for (y in 2 until sampleH - 2) {
+                                    val rowUp = (y - 1) * sampleW
                                     val row = y * sampleW
-                                    for (x in 1 until sampleW - 1) {
+                                    val rowDn = (y + 1) * sampleW
+                                    for (x in 2 until sampleW - 2) {
+                                        val tl = smoothLuma[rowUp + x - 1]
+                                        val tc = smoothLuma[rowUp + x]
+                                        val tr = smoothLuma[rowUp + x + 1]
+                                        val ml = smoothLuma[row + x - 1]
+                                        val mr = smoothLuma[row + x + 1]
+                                        val bl = smoothLuma[rowDn + x - 1]
+                                        val bc = smoothLuma[rowDn + x]
+                                        val br = smoothLuma[rowDn + x + 1]
+
+                                        val gx = (tr + (mr shl 1) + br) - (tl + (ml shl 1) + bl)
+                                        val gy = (bl + (bc shl 1) + br) - (tl + (tc shl 1) + tr)
+                                        val ax = abs(gx)
+                                        val ay = abs(gy)
+                                        // Smooth fast Euclidean norm approximation (normalized roughly 0..255)
+                                        val mag = (maxOf(ax, ay) + ((minOf(ax, ay) * 3) shr 3)) shr 2
+
                                         val idx = row + x
-                                        val score = gradBuf[idx]
-                                        if (score > threshold) {
-                                            val isRealEdge =
- (score >= gradBuf[idx - 1] && score > gradBuf[idx + 1]) ||
- (score >= gradBuf[idx - sampleW] && score > gradBuf[idx + sampleW])
-                                            if (isRealEdge) {
-                                                val strength = ((score - threshold).toFloat() / threshold.toFloat())
-                                                    .coerceIn(0f, 1.5f)
-                                                val alpha = (170 + (strength * 40f).toInt()).coerceIn(170, 230)
-                                                peakPixels[idx] = (alpha shl 24) or peakRgb
-                                            }
+                                        gradMag[idx] = mag
+                                        peakPixels[idx] = 0
+
+                                        // Quantize edge normal direction into 4 bins for crisp NMS thinning
+                                        gradDir[idx] = when {
+                                            ax > ay * 2 -> 0 // horizontal normal (vertical edge)
+                                            ay > ax * 2 -> 1 // vertical normal (horizontal edge)
+                                            (gx >= 0) == (gy >= 0) -> 2 // 45 deg diagonal
+                                            else -> 3 // 135 deg diagonal
+                                        }
+
+                                        if ((x and 1) == 0 && (y and 1) == 0) {
+                                            hist[mag.coerceIn(0, 255)]++
+                                            histSamples++
                                         }
                                     }
+                                }
+
+                                // Step 3: Log-aware percentile threshold (~93.5th percentile) with gentle noise floor
+                                // Ensures peaking stays crisp in flat Log footage AND clean in high-contrast sunlight.
+                                val targetCount = (histSamples * 0.935f).toInt()
+                                var running = 0
+                                var p93 = 28
+                                for (bin in 0..255) {
+                                    running += hist[bin]
+                                    if (running >= targetCount) {
+                                        p93 = bin
+                                        break
+                                    }
+                                }
+                                val threshold = p93.coerceIn(18, 95)
+                                val softSpan = (threshold * 0.85f).coerceAtLeast(16f)
+
+                                // Step 4: Directional non-maximum suppression with soft anti-aliased edge alpha
+                                for (y in 2 until sampleH - 2) {
+                                    val row = y * sampleW
+                                    for (x in 2 until sampleW - 2) {
+                                        val idx = row + x
+                                        val m = gradMag[idx]
+                                        if (m <= threshold) continue
+
+                                        val isLocalMax = when (gradDir[idx].toInt()) {
+                                            0 -> m >= gradMag[idx - 1] && m >= gradMag[idx + 1]
+                                            1 -> m >= gradMag[idx - sampleW] && m >= gradMag[idx + sampleW]
+                                            2 -> m >= gradMag[idx - sampleW - 1] && m >= gradMag[idx + sampleW + 1]
+                                            else -> m >= gradMag[idx - sampleW + 1] && m >= gradMag[idx + sampleW - 1]
+                                        }
+                                        if (!isLocalMax) continue
+
+                                        val t = ((m - threshold) / softSpan).coerceIn(0f, 1f)
+                                        // Smooth S-curve falloff produces clean cinema-EVF edge glow without blocky edges
+                                        val smooth = t * t * (3f - 2f * t)
+                                        val alpha = (95 + (smooth * 155f).toInt()).coerceIn(95, 250)
+                                        peakPixels[idx] = (alpha shl 24) or peakRgb
+                                    }
+                                }
+
+                                // Clear thin outer border pixels explicitly
+                                for (x in 0 until sampleW) {
+                                    peakPixels[x] = 0
+                                    peakPixels[sampleW + x] = 0
+                                    peakPixels[(sampleH - 1) * sampleW + x] = 0
+                                    peakPixels[(sampleH - 2) * sampleW + x] = 0
                                 }
 
                                 targetPeakBmp.setPixels(peakPixels, 0, sampleW, 0, 0, sampleW, sampleH)
@@ -293,7 +364,7 @@ fun ViewfinderAssistsOverlay(
                         frameTick++
                     }
                 }
-                delay(90L)
+                delay(if (peakingEnabled) 66L else 95L)
             }
         } finally {
             peakingImage = null
@@ -301,20 +372,23 @@ fun ViewfinderAssistsOverlay(
             shadowMaskImage = null
             hasHighlights = false
             hasShadows = false
+            frameBmp?.takeIf { !it.isRecycled }?.recycle()
+            frameBmp = null
             recycleAll()
         }
     }
 
     if (active && (peakingEnabled || clippingEnabled)) {
         val layerPaint = remember { Paint() }
-        val hiStripeColor = remember { Color(0xD8FF3B30) }
-        val loStripeColor = remember { Color(0xC83B82F6) }
+        // Vivid Red-Orange highlight zebras & Electric Blue shadow zebras — completely distinct from Neon Green peaking!
+        val hiStripeColor = remember { Color(0xE0FF453A) }
+        val loStripeColor = remember { Color(0xD83B82F6) }
         val dstInPaint = remember {
             Paint().apply { blendMode = BlendMode.DstIn }
         }
         val layerBoundsCache = remember { arrayOf(Rect.Zero) }
 
-        Canvas(modifier = modifier.fillMaxSize()) {
+        Canvas(modifier = modifier.fillMaxSize().clipToBounds()) {
             @Suppress("UNUSED_EXPRESSION")
             frameTick
 
@@ -330,11 +404,11 @@ fun ViewfinderAssistsOverlay(
                 Rect(0f, 0f, w, h).also { layerBoundsCache[0] = it }
             }
 
-            // 1. Crisp native-resolution 45-degree Highlight Clipping Zebras masked smoothly via DstIn
+            // 1. Fine native-resolution +45° Highlight Clipping Zebras masked smoothly via DstIn
             val hiMask = highlightMaskImage
             if (clippingEnabled && hasHighlights && hiMask != null) {
-                val spacing = 22f
-                val strokeW = 7f
+                val spacing = 18f
+                val strokeW = 4.5f
                 val phase = (stripeOffsetPx.toFloat() / 28f) * spacing
                 drawIntoCanvas { canvas ->
                     canvas.saveLayer(layerRect, layerPaint)
@@ -361,11 +435,11 @@ fun ViewfinderAssistsOverlay(
                 }
             }
 
-            // 2. Crisp native-resolution opposite-angle Shadow Crush Zebras
+            // 2. Fine native-resolution -45° Shadow Crush Zebras
             val loMask = shadowMaskImage
             if (clippingEnabled && hasShadows && loMask != null) {
-                val spacing = 24f
-                val strokeW = 6f
+                val spacing = 20f
+                val strokeW = 4.0f
                 val phase = (stripeOffsetPx.toFloat() / 28f) * spacing
                 drawIntoCanvas { canvas ->
                     canvas.saveLayer(layerRect, layerPaint)
@@ -392,7 +466,7 @@ fun ViewfinderAssistsOverlay(
                 }
             }
 
-            // 3. Sharp adaptive Focus Peaking edge map
+            // 3. Smooth high-clarity Focus Peaking edge map (exact aspect match, high filter quality)
             val peakImg = peakingImage
             if (peakingEnabled && peakImg != null) {
                 drawImage(
@@ -401,7 +475,7 @@ fun ViewfinderAssistsOverlay(
                     srcSize = IntSize(peakImg.width, peakImg.height),
                     dstOffset = IntOffset.Zero,
                     dstSize = dstSize,
-                    filterQuality = FilterQuality.Medium
+                    filterQuality = FilterQuality.High
                 )
             }
         }
@@ -409,10 +483,10 @@ fun ViewfinderAssistsOverlay(
 }
 
 /** Draws a box around each detected face, matching the preview's center crop. */
-@androidx.compose.runtime.Composable
-fun FaceBoxOverlay(engine: app.reframe.camera.engine.Camera2Engine, buffer: androidx.compose.ui.unit.IntSize) {
-    val faces = androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf(Triple(emptyList<FloatArray>(), 90, false))
+@Composable
+fun FaceBoxOverlay(engine: app.reframe.camera.engine.Camera2Engine, buffer: IntSize) {
+    val faces = remember {
+        mutableStateOf(Triple(emptyList<FloatArray>(), 90, false))
     }
     androidx.compose.runtime.DisposableEffect(engine) {
         engine.onFaces = { list, rotation, front -> faces.value = Triple(list, rotation, front) }
@@ -422,7 +496,7 @@ fun FaceBoxOverlay(engine: app.reframe.camera.engine.Camera2Engine, buffer: andr
     val longSide = maxOf(buffer.width, buffer.height).toFloat()
     val shortSide = minOf(buffer.width, buffer.height).toFloat()
     engine.previewAspect = longSide / shortSide
-    androidx.compose.foundation.Canvas(androidx.compose.ui.Modifier.fillMaxSize().clipToBounds()) {
+    Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
         val (list, rotation, front) = faces.value
         val scale = maxOf(size.width / shortSide, size.height / longSide)
         val w = shortSide * scale
@@ -438,13 +512,13 @@ fun FaceBoxOverlay(engine: app.reframe.camera.engine.Camera2Engine, buffer: andr
             val x = minOf(a.first, b.first) * w - (w - size.width) / 2f
             val y = minOf(a.second, b.second) * h - (h - size.height) / 2f
             drawRoundRect(
-                color = androidx.compose.ui.graphics.Color(0xFFFFD60A),
-                topLeft = androidx.compose.ui.geometry.Offset(x, y),
+                color = Color(0xFFFFD60A),
+                topLeft = Offset(x, y),
                 size = androidx.compose.ui.geometry.Size(
-                    kotlin.math.abs(a.first - b.first) * w, kotlin.math.abs(a.second - b.second) * h
+                    abs(a.first - b.first) * w, abs(a.second - b.second) * h
                 ),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4f)
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.5f)
             )
         }
     }

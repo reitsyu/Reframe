@@ -76,6 +76,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -1617,13 +1618,15 @@ private fun ReframeCameraApp(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             BasicText(
-                                // "1080p·24·S-LOG3" becomes "1080p / 24" when the phone is sideways
+                                // "1080p·24·S-LOG3" becomes "1080p\n24" when the phone is sideways
                                 text = if (sideways) badgeLabel.split("·").take(2).joinToString("\n") else badgeLabel,
                                 style = TextStyle(
                                     color = if (mode == ReframeMode.VIDEO) accentTheme.primary else ReframeColors.Ink,
                                     fontFamily = FontFamily.SansSerif,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    lineHeight = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
                                 )
                             )
                             if (storageLabel != null && !sideways) {
@@ -1849,7 +1852,7 @@ private fun ReframeCameraApp(
                             )
                         }
 
-                        val peakingActive = showFocusPeaking
+                        val peakingActive = showFocusPeaking || (autoPeakingInMf && exposure.manualFocus)
                         app.reframe.camera.ui.FaceBoxOverlay(engine, previewBufferSize)
                         ViewfinderAssistsOverlay(
                             textureView = textureViewRef,
@@ -1861,16 +1864,21 @@ private fun ReframeCameraApp(
                         CompositionOverlay(gridMode = gridMode)
 
                         if (showLevel) {
-                            HorizonLevelOverlay(tiltDeg = tiltAngleDeg, accent = accentTheme)
+                            HorizonLevelOverlay(
+                                tiltDeg = tiltAngleDeg,
+                                accent = accentTheme,
+                                iconRotationDeg = iconRotationDeg
+                            )
                         }
 
                         if (showHistogram) {
                             MiniExposureBadge(
                                 exposure = exposure,
                                 engine = engine,
+                                iconRotationDeg = iconRotationDeg,
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
-                                    .padding(10.dp)
+                                    .padding(if (isSideways) 16.dp else 10.dp)
                             )
                         }
 
@@ -2010,8 +2018,6 @@ private fun ReframeCameraApp(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .zIndex(5f)
-                                // stay clear of the quick settings drawer while it is open
-                                .padding(bottom = if (drawerExpanded) 210.dp else 0.dp)
                                 .layout { measurable, constraints ->
                                     val w = constraints.maxWidth
                                     val h = constraints.maxHeight
@@ -2196,22 +2202,26 @@ private fun ReframeCameraApp(
                             )
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = drawerExpanded,
- modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 62.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(start = 12.dp, end = 12.dp, bottom = 62.dp),
                                 enter = fadeIn(tween(if (animationsEnabled) 130 else 0)),
                                 exit = fadeOut(tween(if (animationsEnabled) 100 else 0))
                             ) {
+                                // Calm frosted glass floating card — borderless inactive tiles keep viewfinder uncluttered
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(Color(0xD80A0A0C))
-                                        .border(0.75.dp, Color(0x1EFFFFFF))
-                                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color(0xCC111115))
+                                        .border(0.5.dp, Color(0x22FFFFFF), RoundedCornerShape(16.dp))
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     // Row 1: Framing & Capture
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         if (mode != ReframeMode.VIDEO) {
                                             QuickToolTile(
@@ -2219,8 +2229,9 @@ private fun ReframeCameraApp(
                                                 active = exposure.photoAspect != PhotoAspect.RATIO_4_3,
                                                 accent = accentTheme,
                                                 iconRotationDeg = iconRotationDeg,
+                                                isSideways = isSideways,
                                                 modifier = Modifier.weight(1f),
-                                                icon = { c -> AspectIcon(Modifier.size(18.dp), c) }
+                                                icon = { c -> AspectIcon(Modifier.size(16.dp), c) }
                                             ) {
                                                 val all = PhotoAspect.entries
                                                 val next = all[(all.indexOf(exposure.photoAspect) + 1) % all.size]
@@ -2231,8 +2242,9 @@ private fun ReframeCameraApp(
                                                 active = exposure.photoFormat != PhotoFormat.JPEG,
                                                 accent = accentTheme,
                                                 iconRotationDeg = iconRotationDeg,
+                                                isSideways = isSideways,
                                                 modifier = Modifier.weight(1f),
-                                                icon = { c -> FormatIcon(Modifier.size(18.dp), c) }
+                                                icon = { c -> FormatIcon(Modifier.size(16.dp), c) }
                                             ) {
                                                 val avail = PhotoFormat.entries.filter { fmt ->
                                                     when (fmt) {
@@ -2251,8 +2263,9 @@ private fun ReframeCameraApp(
                                                 active = exposure.videoProfile != VideoProfile.STANDARD,
                                                 accent = accentTheme,
                                                 iconRotationDeg = iconRotationDeg,
+                                                isSideways = isSideways,
                                                 modifier = Modifier.weight(1f),
-                                                icon = { c -> LookIcon(Modifier.size(18.dp), c) }
+                                                icon = { c -> LookIcon(Modifier.size(16.dp), c) }
                                             ) {
                                                 userPickedProfile = true
                                                 val all = listOf(VideoProfile.STANDARD, VideoProfile.FLAT, VideoProfile.LOG_MEDIUM, VideoProfile.HLG10)
@@ -2264,8 +2277,9 @@ private fun ReframeCameraApp(
                                                 active = exposure.videoBitrateMbps >= 80,
                                                 accent = accentTheme,
                                                 iconRotationDeg = iconRotationDeg,
+                                                isSideways = isSideways,
                                                 modifier = Modifier.weight(1f),
-                                                icon = { c -> FormatIcon(Modifier.size(18.dp), c) }
+                                                icon = { c -> FormatIcon(Modifier.size(16.dp), c) }
                                             ) {
                                                 drawerExpanded = false
                                                 settingsOpenVideoTab = true
@@ -2276,8 +2290,9 @@ private fun ReframeCameraApp(
                                                 active = exposure.fps >= 60,
                                                 accent = accentTheme,
                                                 iconRotationDeg = iconRotationDeg,
+                                                isSideways = isSideways,
                                                 modifier = Modifier.weight(1f),
-                                                icon = { c -> AspectIcon(Modifier.size(18.dp), c) }
+                                                icon = { c -> AspectIcon(Modifier.size(16.dp), c) }
                                             ) {
                                                 val list = activeLens?.supportedFps ?: listOf(24, 30, 60)
                                                 val idx = list.indexOf(exposure.fps).coerceAtLeast(0)
@@ -2289,76 +2304,109 @@ private fun ReframeCameraApp(
                                             active = gridMode != GridMode.OFF,
                                             accent = accentTheme,
                                             iconRotationDeg = iconRotationDeg,
+                                            isSideways = isSideways,
                                             modifier = Modifier.weight(1f),
-                                            icon = { c -> GridIcon(Modifier.size(18.dp), c) }
+                                            icon = { c -> GridIcon(Modifier.size(16.dp), c) }
                                         ) {
                                             val all = GridMode.entries
                                             gridMode = all[(all.indexOf(gridMode) + 1) % all.size]
                                         }
                                     }
 
-                                    // Row 2: Live Shooting Assists (Focus Peaking, Clipping Zebras, Level, EV Info)
+                                    // Subtle hairline divider separates capture settings from live assists
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp)
+                                            .height(0.5.dp)
+                                            .background(Color(0x18FFFFFF))
+                                    )
+
+                                    // Row 2: Live Shooting Assists (color-coded dots match overlay hues!)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         val peakingNow = showFocusPeaking || (autoPeakingInMf && exposure.manualFocus)
                                         QuickToolTile(
                                             label = "Peak",
                                             active = peakingNow,
                                             accent = accentTheme,
+                                            activeTint = Color(0xFF18FF6D),
                                             iconRotationDeg = iconRotationDeg,
+                                            isSideways = isSideways,
                                             modifier = Modifier.weight(1f),
-                                            icon = { c -> PeakingIcon(Modifier.size(18.dp), c) }
-                                        ) { showFocusPeaking = !showFocusPeaking }
+                                            icon = { c -> PeakingIcon(Modifier.size(16.dp), c) }
+                                        ) {
+                                            if (peakingNow && !showFocusPeaking && autoPeakingInMf && exposure.manualFocus) {
+                                                autoPeakingInMf = false
+                                                noticeText = "Auto-peak off"
+                                            } else {
+                                                showFocusPeaking = !showFocusPeaking
+                                                if (!showFocusPeaking && autoPeakingInMf && exposure.manualFocus) {
+                                                    autoPeakingInMf = false
+                                                }
+                                            }
+                                        }
                                         QuickToolTile(
                                             label = "Clip",
                                             active = showClippingZebras,
                                             accent = accentTheme,
+                                            activeTint = Color(0xFFFF453A),
                                             iconRotationDeg = iconRotationDeg,
+                                            isSideways = isSideways,
                                             modifier = Modifier.weight(1f),
-                                            icon = { c -> ClippingIcon(Modifier.size(18.dp), c) }
+                                            icon = { c -> ClippingIcon(Modifier.size(16.dp), c) }
                                         ) { showClippingZebras = !showClippingZebras }
                                         QuickToolTile(
                                             label = "Level",
                                             active = showLevel,
                                             accent = accentTheme,
                                             iconRotationDeg = iconRotationDeg,
+                                            isSideways = isSideways,
                                             modifier = Modifier.weight(1f),
-                                            icon = { c -> LevelIcon(Modifier.size(18.dp), c) }
+                                            icon = { c -> LevelIcon(Modifier.size(16.dp), c) }
                                         ) { showLevel = !showLevel }
                                         QuickToolTile(
                                             label = "EV Info",
                                             active = showHistogram,
                                             accent = accentTheme,
                                             iconRotationDeg = iconRotationDeg,
+                                            isSideways = isSideways,
                                             modifier = Modifier.weight(1f),
-                                            icon = { c -> ExposureBadgeIcon(Modifier.size(18.dp), c) }
+                                            icon = { c -> ExposureBadgeIcon(Modifier.size(16.dp), c) }
                                         ) { showHistogram = !showHistogram }
                                     }
                                 }
                             }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 12.dp, bottom = 12.dp)
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(if (drawerExpanded) Color(0x30FFFFFF) else ReframeColors.Circle)
-                            .clickable {
-                                showFlashBar = false
-                                drawerExpanded = !drawerExpanded
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ChevronIcon(
-                            modifier = Modifier
-                                .size(15.dp)
-                                .graphicsLayer { rotationZ = iconRotationDeg },
-                            color = ReframeColors.Ink,
-                            down = !drawerExpanded
-                        )
-                    }
+                            val anyAssistOn = (showFocusPeaking || (autoPeakingInMf && exposure.manualFocus)) ||
+                                showClippingZebras || showLevel || showHistogram
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = 12.dp, bottom = 16.dp)
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(if (drawerExpanded) Color(0x40FFFFFF) else ReframeColors.Circle)
+                                    .border(
+                                        width = if (anyAssistOn && !drawerExpanded) 0.75.dp else 0.dp,
+                                        color = if (anyAssistOn && !drawerExpanded) accentTheme.primary.copy(alpha = 0.65f) else Color.Transparent,
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        showFlashBar = false
+                                        drawerExpanded = !drawerExpanded
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ChevronIcon(
+                                    modifier = Modifier
+                                        .size(15.dp)
+                                        .graphicsLayer { rotationZ = iconRotationDeg },
+                                    color = if (anyAssistOn) accentTheme.primary else ReframeColors.Ink,
+                                    down = !drawerExpanded
+                                )
+                            }
                         }
                     }
                 }
@@ -2788,28 +2836,27 @@ private fun QuickToolTile(
     label: String,
     active: Boolean,
     accent: ReframeAccent,
+    activeTint: Color? = null,
     iconRotationDeg: Float = 0f,
+    isSideways: Boolean = false,
     modifier: Modifier = Modifier,
     icon: @Composable (Color) -> Unit,
     onClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val view = LocalView.current
-    val fg = if (active) accent.primary else Color.White
+    val activeColor = activeTint ?: accent.primary
+    val fg = if (active) activeColor else Color(0xE0FFFFFF)
+    val bg = when {
+        active && activeTint != null -> activeTint.copy(alpha = 0.16f)
+        active -> accent.container
+        else -> Color.Transparent
+    }
     Box(
         modifier = modifier
-            .height(52.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (active) accent.container else Color(0x1BFFFFFF))
-            .border(
-                width = if (active) 0.9.dp else 0.5.dp,
-                color = if (active) accent.primary.copy(alpha = 0.85f) else Color(0x1AFFFFFF),
-                shape = RoundedCornerShape(9.dp)
-            )
-            .clickable {
-                onClick()
-            }
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .height(if (isSideways) 48.dp else 44.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -2818,16 +2865,28 @@ private fun QuickToolTile(
             verticalArrangement = Arrangement.Center
         ) {
             icon(fg)
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(if (isSideways) 2.dp else 3.dp))
             BasicText(
                 text = label,
                 maxLines = 1,
+                softWrap = false,
                 style = TextStyle(
                     color = fg,
                     fontFamily = FontFamily.SansSerif,
-                    fontSize = 9.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                    fontSize = if (isSideways) 8.5.sp else 9.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    textAlign = TextAlign.Center
                 )
+            )
+        }
+        if (active && activeTint != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = 6.dp)
+                    .size(4.5.dp)
+                    .clip(CircleShape)
+                    .background(activeTint)
             )
         }
     }
@@ -2838,7 +2897,7 @@ private fun CompositionOverlay(gridMode: GridMode) {
     Canvas(modifier = Modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
-        val lineColor = Color(0x55FFFFFF)
+        val lineColor = Color(0x48FFFFFF)
 
         when (gridMode) {
             GridMode.THIRDS -> {
@@ -2860,40 +2919,57 @@ private fun CompositionOverlay(gridMode: GridMode) {
             }
             GridMode.OFF -> Unit
         }
-
     }
 }
 
 @Composable
-private fun HorizonLevelOverlay(tiltDeg: Float, accent: ReframeAccent) {
+private fun HorizonLevelOverlay(
+    tiltDeg: Float,
+    accent: ReframeAccent,
+    iconRotationDeg: Float = 0f
+) {
     val isLevel = abs(tiltDeg) < 1.8f
-    Canvas(modifier = Modifier.fillMaxSize()) {
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { rotationZ = iconRotationDeg }
+    ) {
         val cx = size.width / 2f
         val cy = size.height / 2f
-        val halfSpan = size.width * 0.14f
-        val color = if (isLevel) accent.primary else Color(0x66FFFFFF)
+        val halfSpan = minOf(size.width, size.height) * 0.16f
+        val color = if (isLevel) accent.primary else Color(0x70FFFFFF)
         val rad = Math.toRadians((-tiltDeg).toDouble())
         val dx = (kotlin.math.cos(rad) * halfSpan).toFloat()
         val dy = (kotlin.math.sin(rad) * halfSpan).toFloat()
 
-        drawLine(color, Offset(cx - halfSpan - 18f, cy), Offset(cx - halfSpan - 6f, cy), 1.5f, StrokeCap.Round)
-        drawLine(color, Offset(cx + halfSpan + 6f, cy), Offset(cx + halfSpan + 18f, cy), 1.5f, StrokeCap.Round)
-        drawLine(color, Offset(cx - dx, cy - dy), Offset(cx + dx, cy + dy), if (isLevel) 2.4f else 1.5f, StrokeCap.Round)
+        val gap = 6.dp.toPx()
+        val tick = 10.dp.toPx()
+        drawLine(color, Offset(cx - halfSpan - gap - tick, cy), Offset(cx - halfSpan - gap, cy), 1.5.dp.toPx(), StrokeCap.Round)
+        drawLine(color, Offset(cx + halfSpan + gap, cy), Offset(cx + halfSpan + gap + tick, cy), 1.5.dp.toPx(), StrokeCap.Round)
+        drawLine(color, Offset(cx - dx, cy - dy), Offset(cx + dx, cy + dy), (if (isLevel) 2.2.dp else 1.4.dp).toPx(), StrokeCap.Round)
     }
 }
 
 @Composable
-private fun MiniExposureBadge(exposure: ManualExposureState, engine: Camera2Engine, modifier: Modifier = Modifier) {
+private fun MiniExposureBadge(
+    exposure: ManualExposureState,
+    engine: Camera2Engine,
+    iconRotationDeg: Float = 0f,
+    modifier: Modifier = Modifier
+) {
     val ev = exposure.evStepIndex * engine.evStep
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(0x90000000))
+            .graphicsLayer { rotationZ = iconRotationDeg }
+            .clip(RoundedCornerShape(7.dp))
+            .background(Color(0x9E000000))
             .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         BasicText(
             text = String.format("EV %+.1f · %s", ev, if (exposure.isoAuto) "ISO A" else "ISO ${exposure.iso}"),
-            style = TextStyle(color = Color.White, fontFamily = FontFamily.SansSerif, fontSize = 9.sp)
+            maxLines = 1,
+            softWrap = false,
+            style = TextStyle(color = Color.White, fontFamily = FontFamily.SansSerif, fontSize = 9.sp, fontWeight = FontWeight.Medium)
         )
     }
 }
@@ -2915,9 +2991,15 @@ private fun FocusReticleWithEv(
             onTimeout()
         }
     }
-    val boxSize = if (locked) 76.dp else 72.dp
-    val leftPx = (point.x - 108f).roundToInt().coerceIn(8, (containerSize.width - 220).coerceAtLeast(8))
-    val topPx = (point.y - 108f).roundToInt().coerceIn(8, (containerSize.height - 220).coerceAtLeast(8))
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val boxSize = if (locked) 72.dp else 68.dp
+    val boxPx = with(density) { boxSize.toPx() }
+    val totalWPx = with(density) { (boxSize + 24.dp).toPx() }
+    val padPx = with(density) { 8.dp.toPx() }
+    val leftPx = (point.x - boxPx / 2f).roundToInt()
+        .coerceIn(padPx.roundToInt(), (containerSize.width - totalWPx).roundToInt().coerceAtLeast(padPx.roundToInt()))
+    val topPx = (point.y - boxPx / 2f).roundToInt()
+        .coerceIn(padPx.roundToInt(), (containerSize.height - boxPx).roundToInt().coerceAtLeast(padPx.roundToInt()))
     val latestOnDrag by rememberUpdatedState(onDragEvDelta)
 
     Row(
@@ -2936,14 +3018,14 @@ private fun FocusReticleWithEv(
         Box(
             modifier = Modifier
                 .size(boxSize)
-                .border(if (locked) 2.2.dp else 1.4.dp, ReframeColors.Yellow),
+                .border(if (locked) 2.dp else 1.3.dp, ReframeColors.Yellow),
             contentAlignment = Alignment.Center
         ) {
             if (locked) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
-                        .border(1.dp, ReframeColors.Yellow.copy(alpha = 0.70f))
+                        .size(44.dp)
+                        .border(1.dp, ReframeColors.Yellow.copy(alpha = 0.72f))
                 )
             }
         }

@@ -1347,7 +1347,7 @@ fun SettingsSheet(
                             CardDivider()
                             M3SwitchRow(
                                 title = "Focus peaking",
-                                subtitle = "Outlines sharp in-focus edges live in the viewfinder. Uses extra battery while active.",
+                                subtitle = "Outlines sharp in-focus edges in green (distinct from red/blue zebras). Works in both AF and MF.",
                                 checked = showFocusPeaking,
                                 accent = accent,
                                 animationsEnabled = animationsEnabled,
@@ -1356,7 +1356,7 @@ fun SettingsSheet(
                             CardDivider()
                             M3SwitchRow(
                                 title = "Highlight & shadow zebras",
-                                subtitle = "Diagonal stripes mark blown-out highlights (red) and crushed blacks (blue) before you press record.",
+                                subtitle = "Fine diagonal stripes mark blown-out highlights (red) and crushed blacks (blue) before you press record.",
                                 checked = showClippingZebras,
                                 accent = accent,
                                 animationsEnabled = animationsEnabled,
