@@ -680,7 +680,7 @@ fun SettingsSheet(
                             onToggle = { toggleCard("photo_isp") }
                         ) {
                             BasicText(
-                                text = "Applies directly to JPG/HEIC/PNG photos and recorded video. RAW DNG skips all of these. Tip: leave Edge sharpening Off for softer, more film-like Log footage.",
+                                text = "Applies directly via Camera2 to JPG/HEIC/PNG photos, recorded video, and live preview (when WYSIWYG is on). RAW DNG stores unprocessed sensor data, so gallery apps apply their own darker raw tone curve. Tip: set Noise reduction to High for cleaner dim indoor JPGs, or leave Edge sharpening Off for softer film-like video.",
                                 style = TextStyle(color = SettingsColors.Muted, fontSize = 11.5.sp)
                             )
                             Spacer(modifier = Modifier.height(8.dp))
@@ -1492,7 +1492,7 @@ fun SettingsSheet(
                             CardDivider()
                             M3SwitchRow(
                                 title = "WYSIWYG viewfinder",
-                                subtitle = "Processes the live preview like the saved photo. Saved photos are not changed. May make the preview less smooth.",
+                                subtitle = "Applies your chosen tone map and ISP processing (noise reduction, sharpening, lens fixes) to the live preview for Photo and Video. Saved captures always use your full settings.",
                                 checked = wysiwyg,
                                 accent = accent,
                                 animationsEnabled = animationsEnabled,
@@ -1650,6 +1650,7 @@ fun SettingsSheet(
                             onToggle = { toggleCard("gen_changelog") }
                         ) {
                             listOf(
+                                "Fixed Camera2 WYSIWYG parity across Preview, Photo, and Video: WYSIWYG now applies your exact ISP modes and HQ tone mapping consistently on live preview and captures, live COLOR_CORRECTION_TRANSFORM is captured for accurate manual WB, and RAW/DNG viewfinder framing now locks to uncropped 4:3 with a live lens shading map",
                                 "Fixed Open Gate 2040×1536 recording (plus 1600×1200) by probing both MediaRecorder and SurfaceTexture even-dimension sizes and retrying exact-size H.264/bitrate/same-ratio fallbacks before dropping to 16:9",
                                 "Added Video shutter speed numbers (1/24, 1/30, 1/48, 1/50, 1/60, 1/100, 1/120…) with a one-tap 1/s ↔ ° toggle inside the Video shutter dial and Settings",
                                 "Added Video aspect ratio picker (4:3, 16:9, 3:2, 5:4, 1:1, 2:1, 2.39:1) and native video resolution selector tailored to each lens",

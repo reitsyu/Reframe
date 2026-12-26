@@ -401,6 +401,8 @@ class Camera2Engine(private val context: Context) {
     @Volatile
     private var pendingCropRatio: Float? = null
     @Volatile
+    private var pendingJpegQuality: Int = 96
+    @Volatile
     private var pendingPhotoInfo: String = ""
 
     /** Adds app, phone and capture settings to a JPEG. The camera's own EXIF tags are kept. */
@@ -440,7 +442,13 @@ class Camera2Engine(private val context: Context) {
             val cropped = android.graphics.Bitmap.createBitmap(full, (full.width - w) / 2, (full.height - h) / 2, w, h)
             val temp = File.createTempFile("crop", ".jpg", context.cacheDir)
             try {
-                temp.outputStream().use { cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 97, it) }
+                temp.outputStream().use {
+                    cropped.compress(
+                        android.graphics.Bitmap.CompressFormat.JPEG,
+                        pendingJpegQuality.coerceIn(85, 100),
+                        it
+                    )
+                }
                 // Keep rotation and shooting data, which re-encoding would otherwise drop
                 val old = ExifInterface(ByteArrayInputStream(source))
                 val new = ExifInterface(temp.absolutePath)
@@ -1101,7 +1109,11 @@ class Camera2Engine(private val context: Context) {
         mode: ReframeMode,
         previewSurface: Surface,
         exposure: ManualExposureState,
-        activeAspect: PhotoAspect = exposure.photoAspect,
+        activeAspect: PhotoAspect = if (mode == ReframeMode.RAW || exposure.photoFormat == PhotoFormat.DNG) {
+            PhotoAspect.RATIO_4_3
+        } else {
+            exposure.photoAspect
+        },
         retryAttempt: Int = 0,
         onReady: (Size) -> Unit,
         onError: (String) -> Unit
@@ -1426,7 +1438,13 @@ class Camera2Engine(private val context: Context) {
                 if (recorderSurface != null) addTarget(recorderSurface)
             }
             previewRequestBuilder = builder
-            applyManualControls(builder, exposure, mode, lens)
+            applyManualControls(
+                builder = builder,
+                state = exposure,
+                mode = mode,
+                lens = lens,
+                isVideoRecording = recorderSurface != null
+            )
 
             val sessionConfig = SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR,
@@ -1531,12 +1549,16 @@ class Camera2Engine(private val context: Context) {
         } catch (_: Throwable) {
             "?"
         }
+        val effectiveAspect = if (wantRaw) PhotoAspect.RATIO_4_3 else exposure.photoAspect
+        pendingJpegQuality = exposure.jpegQuality.coerceIn(85, 100)
         pendingPhotoInfo = "Reframe $appVersion; ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; " +
             "camera=${lens.cameraId}/${lens.physicalCameraId ?: "-"}; lens=${lens.zoomLabel} ${lens.eq35mm}mm; " +
-            "zoom=${exposure.zoomRatio}; aspect=${exposure.photoAspect.label}; evStep=${exposure.evStepIndex}; " +
+            "zoom=${exposure.zoomRatio}; aspect=${effectiveAspect.label}; evStep=${exposure.evStepIndex}; " +
             "isoAuto=${exposure.isoAuto}; shutterAuto=${exposure.shutterAuto}; " +
-            "nr=${exposure.noiseReductionMode}; edge=${exposure.edgeMode}; manualFocus=${exposure.manualFocus}"
-        pendingCropRatio = exposure.photoAspect.takeIf { it.needsCrop }?.landscapeRatio
+            "nr=${exposure.noiseReductionMode}; edge=${exposure.edgeMode}; shading=${exposure.shadingMode}; " +
+            "dist=${exposure.distortionMode}; hp=${exposure.hotPixelMode}; ab=${exposure.aberrationMode}; " +
+            "cc=${exposure.colorCorrectionMode}; wysiwyg=$matchPreview; q=$pendingJpegQuality; manualFocus=${exposure.manualFocus}"
+        pendingCropRatio = if (wantRaw) null else exposure.photoAspect.takeIf { it.needsCrop }?.landscapeRatio
         onSaveError = onError
 
         val executeStillCapture: (Boolean) -> Unit = { forceMainFlash ->
@@ -1544,13 +1566,15 @@ class Camera2Engine(private val context: Context) {
                 val genAtCapture = sessionGeneration
                 val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                     addTarget(targetSurface)
-                    safeSet(this, CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens, physicalOrientationDeg))
-                    safeSet(this, CaptureRequest.JPEG_QUALITY, exposure.jpegQuality.coerceIn(85, 100).toByte())
+                    if (!wantRaw) {
+                        safeSet(this, CaptureRequest.JPEG_ORIENTATION, computeJpegOrientation(lens, physicalOrientationDeg))
+                        safeSet(this, CaptureRequest.JPEG_QUALITY, pendingJpegQuality.toByte())
+                    }
                 }
                 // Apply exact same ISP, tone curve, WB, zoom, NR, edge, shading, distortion -> TRUE WYSIWYG!
                 applyManualControls(builder, exposure, mode, lens, isStillCapture = true, forceFlashOn = forceMainFlash)
                 if (wantRaw) {
-                    // Lets DngCreator embed the vignetting / corner color-cast correction map
+                    // Lets DngCreator embed a fresh vignetting / corner color-cast correction map
                     safeSet(builder, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
                         CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
                 }
@@ -2098,7 +2122,12 @@ class Camera2Engine(private val context: Context) {
         val previewSize = if (mode == ReframeMode.VIDEO) {
             pickOptimalPreviewSizeForRatio(lens, exposure.videoAspect.landscapeRatio.toDouble())
         } else {
-            pickOptimalPreviewSize(lens, exposure.photoAspect)
+            val targetAspect = if (mode == ReframeMode.RAW || exposure.photoFormat == PhotoFormat.DNG) {
+                PhotoAspect.RATIO_4_3
+            } else {
+                exposure.photoAspect
+            }
+            pickOptimalPreviewSize(lens, targetAspect)
         }
         val unlockedExposure = exposure.copy(aeLocked = false)
         createPreviewSession(
@@ -2314,6 +2343,9 @@ class Camera2Engine(private val context: Context) {
                     lastAutoAeState = result.get(CaptureResult.CONTROL_AE_STATE)
                     result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (it > 0 && request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) lastAutoIso = it }
                     result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (it > 0L && request.get(CaptureRequest.CONTROL_AE_MODE) != CaptureRequest.CONTROL_AE_MODE_OFF) lastAutoExposureNs = it }
+                    if (request.get(CaptureRequest.CONTROL_AWB_MODE) != CaptureRequest.CONTROL_AWB_MODE_OFF) {
+                        result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { lastAutoColorTransform = it }
+                    }
                     if (minFocusDistance > 0.01f) {
                         result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { d ->
                             lastAutoFocusNormalized = (1f - (d / minFocusDistance)).coerceIn(0f, 1f)
@@ -2360,7 +2392,7 @@ class Camera2Engine(private val context: Context) {
     fun updateExposure(exposure: ManualExposureState, mode: ReframeMode, lens: DetectedLens) {
         val builder = previewRequestBuilder ?: return
         val session = captureSession ?: return
-        applyManualControls(builder, exposure, mode, lens)
+        applyManualControls(builder, exposure, mode, lens, isVideoRecording = isRecordingVideo)
         try {
             session.setRepeatingRequest(builder.build(), repeatingCaptureCallback, backgroundHandler)
         } catch (_: Throwable) {
@@ -2434,6 +2466,7 @@ class Camera2Engine(private val context: Context) {
         mode: ReframeMode,
         lens: DetectedLens,
         isStillCapture: Boolean = false,
+        isVideoRecording: Boolean = false,
         forceFlashOn: Boolean = false
     ) {
         val clampedZoom = state.zoomRatio.coerceIn(lens.minZoom, lens.maxZoom.coerceAtLeast(lens.minZoom))
@@ -2553,6 +2586,7 @@ class Camera2Engine(private val context: Context) {
                     resolvedIso = targetIso.roundToInt().coerceIn(minIso, maxIso)
                 }
             }
+            safeSet(builder, CaptureRequest.CONTROL_AE_LOCK, false)
             safeSet(builder, CaptureRequest.SENSOR_SENSITIVITY, resolvedIso)
             safeSet(builder, CaptureRequest.SENSOR_EXPOSURE_TIME, resolvedExposureNs)
         } else {
@@ -2565,21 +2599,6 @@ class Camera2Engine(private val context: Context) {
             if (lens.supportedSceneModes.isNotEmpty()) {
                 safeSet(builder, CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED)
             }
-            safeSet(
-                builder,
-                CaptureRequest.CONTROL_CAPTURE_INTENT,
-                when {
-                    isStillCapture -> CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
-                    mode == ReframeMode.VIDEO -> CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
-                    else -> CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW
-                }
-            )
-            applyIfSupported(
-                builder,
-                CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
-                CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO,
-                lens.supportedAntibandingModes
-            )
             if (lens.supportsEvCompensation) {
                 safeSet(
                     builder,
@@ -2590,8 +2609,33 @@ class Camera2Engine(private val context: Context) {
             safeSet(builder, CaptureRequest.CONTROL_AE_LOCK, state.aeLocked || recordLock)
         }
 
+        // Always declare the exact Camera2 intent and antibanding in BOTH Auto and Manual ISO/Shutter modes
+        safeSet(
+            builder,
+            CaptureRequest.CONTROL_CAPTURE_INTENT,
+            when {
+                isStillCapture -> CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE
+                mode == ReframeMode.VIDEO -> CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
+                else -> CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW
+            }
+        )
+        applyIfSupported(
+            builder,
+            CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
+            CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO,
+            lens.supportedAntibandingModes
+        )
+
         // Keep color effect pinned OFF so zooming to 2x on multi-cam HALs never inherits a stray B&W mode.
         applyIfSupported(builder, CaptureRequest.CONTROL_EFFECT_MODE, CameraMetadata.CONTROL_EFFECT_MODE_OFF, lens.supportedEffectModes)
+
+        // WYSIWYG parity: every capture (still photo or active video recording) and live preview when
+        // WYSIWYG is ON applies the exact user-selected ISP modes & HQ tone mapping. When WYSIWYG is OFF
+        // during idle preview only, relax HIGH_QUALITY -> FAST for smoother preview without altering captures.
+        val applyFullIsp = isStillCapture || isVideoRecording || matchPreview
+        val previewRelax: (IspLevel) -> IspLevel = { lvl ->
+            if (!applyFullIsp && lvl == IspLevel.HIGH_QUALITY) IspLevel.FAST else lvl
+        }
 
         if (lens.supportsManualWhiteBalance && !state.wbAuto) {
             safeSet(builder, CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
@@ -2605,18 +2649,18 @@ class Camera2Engine(private val context: Context) {
                 CaptureRequest.COLOR_CORRECTION_GAINS,
                 kelvinToRggb(state.kelvin, state.tint)
             )
-            // TRANSFORM_MATRIX mode needs a matrix, otherwise preview and still can differ
+            // TRANSFORM_MATRIX mode needs the live sensor color matrix so preview & capture stay color-matched
             lastAutoColorTransform?.let {
                 safeSet(builder, CaptureRequest.COLOR_CORRECTION_TRANSFORM, it)
             }
         } else {
             safeSet(builder, CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
-            val ccMode = if (state.colorCorrectionMode == IspLevel.HIGH_QUALITY) {
+            val desiredCc = if (previewRelax(state.colorCorrectionMode) == IspLevel.HIGH_QUALITY) {
                 CaptureRequest.COLOR_CORRECTION_MODE_HIGH_QUALITY
             } else {
                 CaptureRequest.COLOR_CORRECTION_MODE_FAST
             }
-            safeSet(builder, CaptureRequest.COLOR_CORRECTION_MODE, ccMode)
+            applyIfSupported(builder, CaptureRequest.COLOR_CORRECTION_MODE, desiredCc, lens.supportedColorModes)
         }
 
         when {
@@ -2664,6 +2708,15 @@ class Camera2Engine(private val context: Context) {
             safeSet(builder, CaptureRequest.STATISTICS_FACE_DETECT_MODE, CameraMetadata.STATISTICS_FACE_DETECT_MODE_OFF)
         }
 
+        // Keep lens shading map active during RAW/DNG sessions so DngCreator always gets a fresh map
+        if (lens.supportsRaw && (mode == ReframeMode.RAW || state.photoFormat == PhotoFormat.DNG)) {
+            safeSet(
+                builder,
+                CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
+                CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON
+            )
+        }
+
         // Clean Open Camera–style tone handling:
         // NEVER override the phone ISP's adaptive tone curve in Photo/RAW, Rec.709 Video, or native HLG10.
         val useVideoLogCurve = mode == ReframeMode.VIDEO &&
@@ -2686,8 +2739,7 @@ class Camera2Engine(private val context: Context) {
                 }
             }
         } else {
-            val hqPreview = matchPreview && mode != ReframeMode.VIDEO
-            val targetToneMap = if (isStillCapture || hqPreview) {
+            val targetToneMap = if (applyFullIsp) {
                 CameraMetadata.TONEMAP_MODE_HIGH_QUALITY
             } else {
                 CameraMetadata.TONEMAP_MODE_FAST
@@ -2703,18 +2755,18 @@ class Camera2Engine(private val context: Context) {
             }
         }
 
-        // Unified Camera2 ISP processing (applies identically to BOTH Photo & Video — strictly hardware-gated)
-        val nrInt = mapNrMode(resolveSupportedIspLevel(state.noiseReductionMode, lens.supportedNrModes, ::mapNrMode))
-        val edgeInt = mapEdgeMode(resolveSupportedIspLevel(state.edgeMode, lens.supportedEdgeModes, ::mapEdgeMode))
-        val shadingInt = mapShadingMode(resolveSupportedIspLevel(state.shadingMode, lens.supportedShadingModes, ::mapShadingMode))
-        val hotPixelInt = mapHotPixelMode(resolveSupportedIspLevel(state.hotPixelMode, lens.supportedHotPixelModes, ::mapHotPixelMode))
-        val aberrationInt = mapAberrationMode(resolveSupportedIspLevel(state.aberrationMode, lens.supportedAberrationModes, ::mapAberrationMode))
+        // Unified Camera2 ISP processing (applies identically to Photo, Video & WYSIWYG preview — hardware-gated)
+        val nrInt = mapNrMode(resolveSupportedIspLevel(previewRelax(state.noiseReductionMode), lens.supportedNrModes, ::mapNrMode))
+        val edgeInt = mapEdgeMode(resolveSupportedIspLevel(previewRelax(state.edgeMode), lens.supportedEdgeModes, ::mapEdgeMode))
+        val shadingInt = mapShadingMode(resolveSupportedIspLevel(previewRelax(state.shadingMode), lens.supportedShadingModes, ::mapShadingMode))
+        val hotPixelInt = mapHotPixelMode(resolveSupportedIspLevel(previewRelax(state.hotPixelMode), lens.supportedHotPixelModes, ::mapHotPixelMode))
+        val aberrationInt = mapAberrationMode(resolveSupportedIspLevel(previewRelax(state.aberrationMode), lens.supportedAberrationModes, ::mapAberrationMode))
 
         applyIfSupported(builder, CaptureRequest.NOISE_REDUCTION_MODE, nrInt, lens.supportedNrModes)
         applyIfSupported(builder, CaptureRequest.EDGE_MODE, edgeInt, lens.supportedEdgeModes)
         applyIfSupported(builder, CaptureRequest.SHADING_MODE, shadingInt, lens.supportedShadingModes)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val distInt = mapDistortionMode(resolveSupportedIspLevel(state.distortionMode, lens.supportedDistortionModes, ::mapDistortionMode))
+            val distInt = mapDistortionMode(resolveSupportedIspLevel(previewRelax(state.distortionMode), lens.supportedDistortionModes, ::mapDistortionMode))
             applyIfSupported(builder, CaptureRequest.DISTORTION_CORRECTION_MODE, distInt, lens.supportedDistortionModes)
         }
         applyIfSupported(builder, CaptureRequest.HOT_PIXEL_MODE, hotPixelInt, lens.supportedHotPixelModes)

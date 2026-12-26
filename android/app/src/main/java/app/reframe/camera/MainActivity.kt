@@ -1142,10 +1142,11 @@ private fun ReframeCameraApp(
         }
     }
 
-    val activeAspect = if (mode == ReframeMode.VIDEO) {
-        exposure.videoAspect.toPhotoAspect()
-    } else {
-        exposure.photoAspect
+    val isRawCapture = mode == ReframeMode.RAW || exposure.photoFormat == PhotoFormat.DNG
+    val activeAspect = when {
+        mode == ReframeMode.VIDEO -> exposure.videoAspect.toPhotoAspect()
+        isRawCapture -> PhotoAspect.RATIO_4_3
+        else -> exposure.photoAspect
     }
 
     // Keep TextureView buffer & center-crop matrix synced immediately across Photo <-> Video & aspect changes
@@ -1599,8 +1600,10 @@ private fun ReframeCameraApp(
                                 else -> preset.shortLabel.replace(" OG", "")
                             }
                             "$resTag·${exposure.fps}·${exposure.videoProfile.shortLabel}"
+                        } else if (isRawCapture) {
+                            "4:3·DNG"
                         } else {
-                            "${exposure.photoAspect.label}·${if (mode == ReframeMode.RAW) "DNG" else exposure.photoFormat.shortLabel}"
+                            "${exposure.photoAspect.label}·${exposure.photoFormat.shortLabel}"
                         }
                         val sideways = kotlin.math.abs(kotlin.math.sin(Math.toRadians(iconRotationDeg.toDouble()))) > 0.7
                         Row(
@@ -2225,17 +2228,21 @@ private fun ReframeCameraApp(
                                     ) {
                                         if (mode != ReframeMode.VIDEO) {
                                             QuickToolTile(
-                                                label = exposure.photoAspect.label,
-                                                active = exposure.photoAspect != PhotoAspect.RATIO_4_3,
+                                                label = if (isRawCapture) "4:3" else exposure.photoAspect.label,
+                                                active = !isRawCapture && exposure.photoAspect != PhotoAspect.RATIO_4_3,
                                                 accent = accentTheme,
                                                 iconRotationDeg = iconRotationDeg,
                                                 isSideways = isSideways,
                                                 modifier = Modifier.weight(1f),
                                                 icon = { c -> AspectIcon(Modifier.size(16.dp), c) }
                                             ) {
-                                                val all = PhotoAspect.entries
-                                                val next = all[(all.indexOf(exposure.photoAspect) + 1) % all.size]
-                                                applyExposure(exposure.copy(photoAspect = next, selectedPhotoSizeKey = null))
+                                                if (isRawCapture) {
+                                                    noticeText = "RAW DNG always captures uncropped 4:3"
+                                                } else {
+                                                    val all = PhotoAspect.entries
+                                                    val next = all[(all.indexOf(exposure.photoAspect) + 1) % all.size]
+                                                    applyExposure(exposure.copy(photoAspect = next, selectedPhotoSizeKey = null))
+                                                }
                                             }
                                             QuickToolTile(
                                                 label = exposure.photoFormat.shortLabel,
