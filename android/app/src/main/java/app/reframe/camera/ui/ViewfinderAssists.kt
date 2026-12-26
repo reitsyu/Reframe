@@ -1,5 +1,6 @@
 package app.reframe.camera.ui
 
+import androidx.compose.ui.draw.clipToBounds
 import android.graphics.Bitmap
 import android.view.TextureView
 import androidx.compose.foundation.Canvas
@@ -110,7 +111,7 @@ fun ViewfinderAssistsOverlay(
                 val tvW = textureView.width
                 val tvH = textureView.height
                 if (textureView.isAvailable && tvW > 32 && tvH > 32) {
-                    val sampleW = 200
+                    val sampleW = 360
                     val sampleH = ((sampleW.toFloat() * tvH.toFloat()) / tvW.toFloat())
                         .roundToInt()
                         .coerceIn(112, 280)
@@ -403,6 +404,48 @@ fun ViewfinderAssistsOverlay(
                     filterQuality = FilterQuality.Medium
                 )
             }
+        }
+    }
+}
+
+/** Draws a box around each detected face, matching the preview's center crop. */
+@androidx.compose.runtime.Composable
+fun FaceBoxOverlay(engine: app.reframe.camera.engine.Camera2Engine, buffer: androidx.compose.ui.unit.IntSize) {
+    val faces = androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(Triple(emptyList<FloatArray>(), 90, false))
+    }
+    androidx.compose.runtime.DisposableEffect(engine) {
+        engine.onFaces = { list, rotation, front -> faces.value = Triple(list, rotation, front) }
+        onDispose { engine.onFaces = null }
+    }
+    if (buffer.width <= 0 || buffer.height <= 0) return
+    val longSide = maxOf(buffer.width, buffer.height).toFloat()
+    val shortSide = minOf(buffer.width, buffer.height).toFloat()
+    engine.previewAspect = longSide / shortSide
+    androidx.compose.foundation.Canvas(androidx.compose.ui.Modifier.fillMaxSize().clipToBounds()) {
+        val (list, rotation, front) = faces.value
+        val scale = maxOf(size.width / shortSide, size.height / longSide)
+        val w = shortSide * scale
+        val h = longSide * scale
+        list.forEach { f ->
+            // Turn sensor coordinates upright, then mirror for the selfie preview
+            fun upright(u: Float, v: Float): Pair<Float, Float> {
+                val p = if (rotation == 270) v to 1f - u else 1f - v to u
+                return (if (front) 1f - p.first else p.first) to p.second
+            }
+            val a = upright(f[0], f[1])
+            val b = upright(f[2], f[3])
+            val x = minOf(a.first, b.first) * w - (w - size.width) / 2f
+            val y = minOf(a.second, b.second) * h - (h - size.height) / 2f
+            drawRoundRect(
+                color = androidx.compose.ui.graphics.Color(0xFFFFD60A),
+                topLeft = androidx.compose.ui.geometry.Offset(x, y),
+                size = androidx.compose.ui.geometry.Size(
+                    kotlin.math.abs(a.first - b.first) * w, kotlin.math.abs(a.second - b.second) * h
+                ),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4f)
+            )
         }
     }
 }

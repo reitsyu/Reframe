@@ -829,7 +829,7 @@ fun SettingsSheet(
                             accent = accent,
                             onToggle = { toggleCard("video_profile") }
                         ) {
-                            (VideoProfile.entries - setOf(VideoProfile.FLAT, VideoProfile.DIRECT_LOG, VideoProfile.S_LOG_STYLE, VideoProfile.SAMSUNG_LOG, VideoProfile.SLOG3_10BIT)).forEach { profile ->
+                            listOf(VideoProfile.STANDARD, VideoProfile.FLAT, VideoProfile.LOG_MEDIUM, VideoProfile.HLG10).forEach { profile ->
                                 val selected = profile == exposure.videoProfile
                                 val isBest = profile == rec
                                 val supportNote = when (profile) {
@@ -913,63 +913,6 @@ fun SettingsSheet(
                                         )
                                     }
                                 }
-                            }
-                            if (exposure.videoProfile != VideoProfile.STANDARD && exposure.videoProfile != VideoProfile.HLG10) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                CardDivider()
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    BasicText(
-                                        text = "Log lift / brightness",
-                                        style = TextStyle(color = SettingsColors.Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        BasicText(
-                                            text = String.format("%+.2f", exposure.logLift),
-                                            style = TextStyle(
-                                                color = accent.primary,
-                                                fontFamily = FontFamily.SansSerif,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        )
-                                        if (abs(exposure.logLift) > 0.005f) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(SettingsColors.SurfaceElevated)
-                                                    .clickable {
-                                                        ReframeHaptics.tick(context, view)
-                                                        onChangeLogLift(0f)
-                                                    }
-                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                                            ) {
-                                                BasicText(
-                                                    text = "Reset",
-                                                    style = TextStyle(color = SettingsColors.Muted, fontSize = 10.sp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                BasicText(
-                                    text = "Raise shadows/midtones if Log looks too dark on your device.",
-                                    style = TextStyle(color = SettingsColors.Subtle, fontSize = 10.5.sp)
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                ExpressiveLogLiftSlider(
-                                    lift = exposure.logLift,
-                                    accent = accent,
-                                    onChange = onChangeLogLift
-                                )
                             }
                         }
 

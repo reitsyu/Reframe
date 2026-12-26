@@ -103,7 +103,7 @@ enum class VideoProfile(
     SRGB("srgb", "sRGB", "sRGB", "Standard sRGB curve."),
     LOG_FINE("log_fine", "Log (Fine)", "LOG1", "Slightly flatter, for gentle grading."),
     LOG_LOW("log_low", "Log (Low)", "LOG2", "Lifted shadows for light grading."),
-    LOG_MEDIUM("log_medium", "Log (Medium)", "LOG3", "Balanced flat look."),
+    LOG_MEDIUM("log_medium", "Log", "LOG", "Very flat with lifted blacks, for grading."),
     LOG_STRONG("log_strong", "Log (Strong)", "LOG4", "Very flat, needs grading."),
     LOG_EXTRA("log_extra", "Log (Extra strong)", "LOG5", "Flattest; may show noise and banding."),
     GAMMA("gamma", "Gamma 2.2", "GAMMA", "Plain 2.2 gamma curve."),
@@ -360,6 +360,10 @@ class Camera2Engine(private val context: Context) {
     var onFaceCountChanged: ((Int) -> Unit)? = null
     @Volatile
     var faceDetectActive: Boolean = true
+    /** Faces as [left, top, right, bottom] in 0..1 of the sensor crop matching the preview shape. */
+    var onFaces: ((List<FloatArray>, Int, Boolean) -> Unit)? = null
+    var previewAspect: Float = 4f / 3f
+    private var lastFaceBoxMs = 0L
     @Volatile
     private var lastFaceCount: Int = -1
     private var lastFaceSeenMs = 0L
@@ -2241,6 +2245,25 @@ class Camera2Engine(private val context: Context) {
                 }
             }
 
+            val boxes = onFaces
+            val lensNow = currentLens
+            if (boxes != null && lensNow != null && now - lastFaceBoxMs >= 100L) {
+                lastFaceBoxMs = now
+                val region = request.get(CaptureRequest.SCALER_CROP_REGION)
+                    ?: characteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                if (region != null) {
+                    var w = region.width().toFloat()
+                    var h = region.height().toFloat()
+                    if (w / h > previewAspect) w = h * previewAspect else h = w / previewAspect
+                    val left = region.exactCenterX() - w / 2f
+                    val top = region.exactCenterY() - h / 2f
+                    val found = result.get(CaptureResult.STATISTICS_FACES)?.map { face ->
+                        val r = face.bounds
+                        floatArrayOf((r.left - left) / w, (r.top - top) / h, (r.right - left) / w, (r.bottom - top) / h)
+                    } ?: emptyList()
+                    boxes(found, lensNow.sensorOrientation, lensNow.facing == CameraCharacteristics.LENS_FACING_FRONT)
+                }
+            }
             val cb = onFaceCountChanged ?: return
             if (!faceDetectActive) return
             if (now - lastFaceReportMs < 450L) return
@@ -2644,7 +2667,7 @@ class Camera2Engine(private val context: Context) {
         val count = maxPoints.coerceIn(2, 64)
         val points = FloatArray(count * 2)
         var prevY = 0f
-        val safeLift = logLift.coerceIn(-0.25f, 0.70f)
+        val safeLift = 0f
         // Optional exposure shift in stops when user adjusts Log lift slider (0f = pure official spec)
         val exposureScale = 1.0
         val liftGamma = 2f.pow(-safeLift * 1.1f)
@@ -2713,7 +2736,6 @@ class Camera2Engine(private val context: Context) {
         val evalCurve: (Float) -> Float = { xRaw ->
             val x = (xRaw.toDouble() * exposureScale).coerceAtLeast(0.0)
             val y = when (profile) {
-                VideoProfile.FLAT -> {
                     // Lifted neutral curve so shadows stay open across Qualcomm/MediaTek ISPs
                     // 0.0 -> 0.085, 0.18 -> ~0.508, 0.90 -> ~0.930
                     val base = 0.52 * srgb(x) + 0.48 * (ln(1.0 + 18.0 * x) / ln(19.0))
@@ -2730,7 +2752,8 @@ class Camera2Engine(private val context: Context) {
                 VideoProfile.GAMMA -> x.pow(1.0 / 2.2)
                 VideoProfile.LOG_FINE -> ln(1.0 + 10.0 * x) / ln(11.0)
                 VideoProfile.LOG_LOW -> ln(1.0 + 32.0 * x) / ln(33.0)
-                VideoProfile.LOG_MEDIUM -> ln(1.0 + 100.0 * x) / ln(101.0)
+                VideoProfile.LOG_MEDIUM -> 0.09 + 0.86 * ln(1.0 + 60.0 * x) / ln(61.0)
+                VideoProfile.FLAT -> 0.07 + 0.90 * ln(1.0 + 8.0 * x) / ln(9.0)
                 VideoProfile.LOG_STRONG -> ln(1.0 + 224.0 * x) / ln(225.0)
                 VideoProfile.LOG_EXTRA -> ln(1.0 + 500.0 * x) / ln(501.0)
                 VideoProfile.SAMSUNG_LOG -> samsungLog(x)

@@ -567,6 +567,10 @@ private fun ReframeCameraApp(
     var mode by remember { mutableStateOf(initial.mode) }
     var preset by remember { mutableStateOf(initial.preset) }
     var exposure by remember { mutableStateOf(initial.exposure) }
+    // Move people off profiles that no longer exist
+    LaunchedEffect(exposure.videoProfile) {
+        if (exposure.videoProfile !in listOf(VideoProfile.STANDARD, VideoProfile.FLAT, VideoProfile.LOG_MEDIUM, VideoProfile.HLG10)) exposure = exposure.copy(videoProfile = VideoProfile.LOG_MEDIUM)
+    }
     var userPickedProfile by remember { mutableStateOf(initial.userPickedProfile) }
 
     var gridMode by remember { mutableStateOf(initial.gridMode) }
@@ -1810,6 +1814,7 @@ private fun ReframeCameraApp(
                         }
 
                         val peakingActive = showFocusPeaking
+                        app.reframe.camera.ui.FaceBoxOverlay(engine, previewBufferSize)
                         ViewfinderAssistsOverlay(
                             textureView = textureViewRef,
                             active = isAppResumed && !showSettings && !previewSwitching,
@@ -2214,7 +2219,7 @@ private fun ReframeCameraApp(
                                                 icon = { c -> LookIcon(Modifier.size(18.dp), c) }
                                             ) {
                                                 userPickedProfile = true
-                                                val all = VideoProfile.entries - setOf(VideoProfile.FLAT, VideoProfile.DIRECT_LOG, VideoProfile.S_LOG_STYLE, VideoProfile.SAMSUNG_LOG, VideoProfile.SLOG3_10BIT)
+                                                val all = listOf(VideoProfile.STANDARD, VideoProfile.FLAT, VideoProfile.LOG_MEDIUM, VideoProfile.HLG10)
                                                 val next = all[(all.indexOf(exposure.videoProfile) + 1) % all.size]
                                                 applyExposure(exposure.copy(videoProfile = next))
                                             }
