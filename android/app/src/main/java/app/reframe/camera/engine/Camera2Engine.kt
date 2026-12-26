@@ -2736,11 +2736,6 @@ class Camera2Engine(private val context: Context) {
         val evalCurve: (Float) -> Float = { xRaw ->
             val x = (xRaw.toDouble() * exposureScale).coerceAtLeast(0.0)
             val y = when (profile) {
-                    // Lifted neutral curve so shadows stay open across Qualcomm/MediaTek ISPs
-                    // 0.0 -> 0.085, 0.18 -> ~0.508, 0.90 -> ~0.930
-                    val base = 0.52 * srgb(x) + 0.48 * (ln(1.0 + 18.0 * x) / ln(19.0))
-                    0.085 + base * 0.89
-                }
                 VideoProfile.DIRECT_LOG -> {
                     // Lifted flat log curve matched to Samsung Log / Sony S-Log3 midtone brightness
                     // 0.0 -> 0.105, 0.01 -> ~0.172, 0.18 -> ~0.529, 0.90 -> ~0.853

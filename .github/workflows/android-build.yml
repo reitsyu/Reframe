@@ -52,9 +52,22 @@ jobs:
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace
 
+      - name: Prepare versioned APK
+        id: version
+        run: |
+          VERSION="$(grep -E 'versionName[[:space:]]*=' android/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ -z "$VERSION" ]; then
+            echo "ERROR: Could not read versionName from android/app/build.gradle.kts"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/debug/*.apk "dist-apk/reframe-v${VERSION}.apk"
+          ls -lh "dist-apk/reframe-v${VERSION}.apk"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: reframe-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: reframe-v${{ steps.version.outputs.version }}
+          path: dist-apk/reframe-v${{ steps.version.outputs.version }}.apk
           if-no-files-found: error
